@@ -156,8 +156,8 @@ describe('Story 4.2: inga statusbyten väntar på David', () => {
     expect(actual).toEqual(expected);
     expect([...actual, `POST ${prefix}/leverabel/overlamna`].sort()).not.toEqual(expected);
   });
-  it('4.2-U4: undantagsvyn har bara sina sex tillåtna postslag (regression)', async () => {
-    expect([...POSTSLAG].sort()).toEqual(['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut', 'scopeavgorande', 'ny_bedomning'].sort());
+  it('4.2-U4: undantagsvyn har bara sina sju tillåtna postslag (regression)', async () => {
+    expect([...POSTSLAG].sort()).toEqual(['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut', 'scopeavgorande', 'ny_bedomning', 'fallt_statusbyte'].sort());
     const res = await act('las_undantag', {});
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     for (const p of res.body.result.poster) expect(POSTSLAG).toContain(p.slag);

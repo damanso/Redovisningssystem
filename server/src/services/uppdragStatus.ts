@@ -1,7 +1,8 @@
 // Story 4.2 (FR-12/FR-13/FR-26): överlämningen registreras ur handlingen.
 // De tre människovägarna bär kravManniska. Rutinvägen (Story 14.1) registrerar
-// bara det som rutinregeln medger ur en källhändelse; det fällda svarar med
-// skälen och skriver ingenting.
+// bara det som rutinregeln medger ur en källhändelse. Det fällda med
+// förslagsbara skäl köas som ett beslutsförslag till David (Story 14.4); övrigt
+// fällt svarar med skälen och skriver ingenting.
 // Transmittalen kommer ur handlingen och kontraktet: handlingen blir en
 // referens, datumet läses ur den och mottagaren förifylls ur avtalet och kan
 // anges, men gissas aldrig. Saknas mottagaren skrivs ingenting.
@@ -10,12 +11,18 @@
 // Svepets förslag krävs inte längre (FR-13, Struket). Påbörjande och godkännande
 // behåller sina kanaler och sitt datumfönster: aldrig framtid, aldrig före avtalet.
 import type { PoolClient } from 'pg';
+import { z } from 'zod';
 import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
+import { IsoDateSchema, UuidSchema, safeText } from '../lib/validation.js';
 import { koaRegisterkopia, skapaReferens } from './uppdragReferens.js';
-import { kanonisktReferensId, type Referenssort } from '../lib/referens.js';
+import { kanonisktReferensId, referensFormFel, type Referenssort } from '../lib/referens.js';
 import {
-  provaRutinhandelse, type Kallhandelsetyp, type Rutinindata, type Rutinskal, type Rutinutfall,
+  FORSLAGSBARA_SKAL, KALLHANDELSETYPER, OVERGANGAR, RUTINSKAL,
+  arForslagsbart, provaRutinhandelse, type Kallhandelsetyp, type Rutinindata, type Rutinskal, type Rutinutfall,
 } from '../lib/rutinregel.js';
+import { createApproval } from './approvals.js';
+import { writeAudit } from './auditService.js';
+import type { Actor } from '../http/middleware/authenticate.js';
 
 /** De två registrerade utfallen. Ett fritt statusfält vore en andra skrivväg. */
 export const STATUSUTFALL = ['bekraftad', 'retur'] as const;
@@ -426,15 +433,20 @@ export interface RutinhandelseInput {
   kallhandelse: Kallhandelse;
 }
 
-/** Svaret har inget fält som pekar på en människoväg eller ett förslag (Story 14.4). */
+/**
+ * Rutinvägens svar. Ett köat förslag (Story 14.4) pekas ut med köpostens id,
+ * men svaret pekar aldrig på en människoväg: förslaget avgörs bara av David.
+ */
 export type Rutinstatusutfall =
   | {
     utfall: 'registrerad'; handelse_id: string; leverabel_kod: string; fran: string; status: string;
-    revision: number | null; mottagare: string; referens_id: string; registrerad_av: 'system';
+    revision: number | null; mottagare: string; referens_id: string; registrerad_av: 'system' | 'manniska';
     kallhandelse_typ: Kallhandelsetyp; kallhandelse_ref: string; kallhandelse_aktor: string | null;
     ko_status: string | null;
   }
   | { utfall: 'redan_registrerad'; handelse_id: string; leverabel_kod: string; status: string }
+  | { utfall: 'foreslagen'; leverabel_kod: string; status: string; skal: Rutinskal[]; approval_id: string }
+  | { utfall: 'redan_foreslagen'; leverabel_kod: string; status: string; approval_id: string }
   | { utfall: 'falld'; leverabel_kod: string; status: string; skal: Rutinskal[] };
 
 /** Svepets cachenyckel för tröskellarmet. Läses här, skrivs bara av svepet. */
@@ -443,6 +455,57 @@ const TROSKELLARMNYCKEL = 'troskellarm';
 /** Källhändelsens stabila nyckel: sort och kanoniskt id, t.ex. `mejl:godkant-L2@nvr.se`. */
 function kallhandelsensNyckel(handling: Overlamningshandling): string {
   return `${handling.sort}:${kanonisktReferensId(handling.sort, handling.extern_id)}`;
+}
+
+const ICKE_BLANK = safeText(200).refine((v) => v.trim().length > 0, 'texten får inte vara blank');
+
+/**
+ * Köpostens indata när ett fällt rutinbyte blir ett beslutsförslag till David
+ * (Story 14.4): källhändelsen platt, med regelns skäl. Platt, så att varje nyckel
+ * får en egen etikett på förslagskortet och mandatprovets regel om skalära värden
+ * håller; den enda listan är skälen. Samma objekt prövar köposten i rutinvägen
+ * före `createApproval`, i undantagsvyns tjänst och som åtgärdens indata, så att
+ * en köpost som inte går igenom aldrig blir en post eller ett ja. Formen på
+ * handlingen prövas som i rutinvägens schema, och nyckeln måste vara handlingens
+ * egen, så att förslaget och raden ett ja skriver bär samma källhändelse.
+ */
+export const RutinforslagSchema = z
+  .object({
+    contract_id: UuidSchema,
+    leverabel_kod: safeText(50),
+    kallhandelse_typ: z.enum(KALLHANDELSETYPER),
+    handling_sort: z.enum(OVERLAMNINGSHANDLINGAR),
+    handling_identitet: safeText(200),
+    handling_kalla: safeText(200),
+    handelse_datum: IsoDateSchema,
+    godkand_av: ICKE_BLANK.optional(),
+    godkannandekanal: z.enum(GODKANNANDEKANALER).optional(),
+    kallhandelse_ref: safeText(240),
+    rutinskal: z.array(z.enum(FORSLAGSBARA_SKAL)).min(1),
+  })
+  .strict()
+  .superRefine((f, ctx) => {
+    const fel = (path: string, message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
+    const arGodkannande = f.kallhandelse_typ === 'godkannande';
+    if (arGodkannande !== (f.godkand_av !== undefined)) fel('godkand_av', 'avsändaren hör till godkännandet och bara till det');
+    if (arGodkannande !== (f.godkannandekanal !== undefined)) fel('godkannandekanal', 'kanalen hör till godkännandet och bara till det');
+    const formfel = referensFormFel(f.handling_sort, kanonisktReferensId(f.handling_sort, f.handling_identitet));
+    if (formfel) fel('handling_identitet', formfel);
+    const handling = { sort: f.handling_sort, extern_id: f.handling_identitet, extern_kalla: f.handling_kalla };
+    if (f.kallhandelse_ref !== kallhandelsensNyckel(handling)) fel('kallhandelse_ref', 'nyckeln är inte handlingens');
+    const ordning = f.rutinskal.map((s) => RUTINSKAL.indexOf(s));
+    if (ordning.some((n, i) => i > 0 && n <= ordning[i - 1]!)) fel('rutinskal', 'skälen står i regelns ordning, utan dubbletter');
+  });
+export type Rutinforslag = z.infer<typeof RutinforslagSchema>;
+
+/** Källhändelsen i 14.1:s form ur förslagets platta fält. Ren. */
+export function kallhandelseUrForslag(f: Rutinforslag): Kallhandelse {
+  const handling: Overlamningshandling = { sort: f.handling_sort, extern_id: f.handling_identitet, extern_kalla: f.handling_kalla };
+  if (f.kallhandelse_typ === 'transmittal') return { typ: 'transmittal', handling, handelse_datum: f.handelse_datum };
+  if (f.godkand_av === undefined || f.godkannandekanal === undefined) {
+    throw new Error('godkännandet saknar avsändare eller kanal');
+  }
+  return { typ: 'godkannande', handling, handelse_datum: f.handelse_datum, godkand_av: f.godkand_av, kanal: f.godkannandekanal };
 }
 
 /**
@@ -524,17 +587,22 @@ async function lasRutinunderlag(
   };
 }
 
+/** Vem raden registreras av: systemet (rutinvägen) eller David genom sitt ja (Story 14.4). */
+type Registrering = { av: 'system' } | { av: 'manniska'; userId: string };
+
 /**
  * Den enda koden som skriver en rad med källhändelse. Anroparen har låst
- * leverabeln och avtalet och fått stegets medgivande av rutinregeln; `steg` är
- * regelns medgivna steg ur `OVERGANGAR`, med mottagaren. Raden registreras av
- * systemet och tillskrivs aldrig någon: `bekraftat_av` är NULL, och källans
- * aktör står i sin egen kolumn. Story 14.4 skriver Davids ja genom samma
- * funktion (B21).
+ * leverabeln och avtalet; `steg` är ett steg ur `OVERGANGAR`, med mottagaren.
+ * Rutinvägen registrerar det regeln medgett som systemet, och raden tillskrivs
+ * då aldrig någon: `bekraftat_av` är NULL. Davids ja på ett fällt byte
+ * (`verkstallRutinforslag`, Story 14.4, B21) registrerar som människa med hans id
+ * i `bekraftat_av`. Källans aktör står i båda fallen i sin egen kolumn och blir
+ * aldrig en signatur.
  */
 async function skrivKallhandelse(
   client: PoolClient, companyId: string, contractId: string,
   leverabel: { id: string; kod: string }, steg: Extract<Rutinutfall, { medges: true }>, kallhandelse: Kallhandelse,
+  registrering: Registrering,
 ): Promise<Extract<Rutinstatusutfall, { utfall: 'registrerad' }>> {
   // (1) Handlingen blir en referens först nu, när bytet är medgivet. Fel form,
   // en krock eller en fil utanför spärrmappen kastas här, före varje skrivning.
@@ -563,12 +631,13 @@ async function skrivKallhandelse(
     `INSERT INTO uppdrag_leverabel_handelse
        (company_id, contract_id, leverabel_id, fran, till, registrerad_av, bekraftat_av, bekraftat_nar,
         revision, mottagare, kanal, notering, referens_id, kallhandelse_typ, kallhandelse_ref, kallhandelse_aktor)
-     VALUES ($1, $2, $3, $4, $5, 'system', NULL, $6::date::timestamptz, $7, $8, $9, NULL, $10, $11, $12, $13)
+     VALUES ($1, $2, $3, $4, $5, $14, $15, $6::date::timestamptz, $7, $8, $9, NULL, $10, $11, $12, $13)
      RETURNING id, revision, mottagare, referens_id, kallhandelse_aktor`,
     [
       companyId, contractId, leverabel.id, steg.fran, steg.till, kallhandelse.handelse_datum, revision, steg.mottagare,
       arGodkannande ? kallhandelse.kanal : null, referensId, kallhandelse.typ, kallhandelsensNyckel(kallhandelse.handling),
       arGodkannande ? kallhandelse.godkand_av.trim() : null,
+      registrering.av, registrering.av === 'manniska' ? registrering.userId : null,
     ],
   );
 
@@ -592,7 +661,7 @@ async function skrivKallhandelse(
     revision: rad.revision,
     mottagare: rad.mottagare,
     referens_id: rad.referens_id,
-    registrerad_av: 'system',
+    registrerad_av: registrering.av,
     kallhandelse_typ: kallhandelse.typ,
     kallhandelse_ref: kallhandelsensNyckel(kallhandelse.handling),
     kallhandelse_aktor: rad.kallhandelse_aktor,
@@ -606,16 +675,19 @@ async function skrivKallhandelse(
  *
  * Regeln avgör, inte anroparen: tjänsten läser regelns underlag i en sats efter
  * leverabelns och avtalets lås och skickar utfallet vidare oförändrat. Det
- * fällda svarar `falld` med regelns skäl och skriver ingenting — ingen händelse,
- * ingen status, ingen referens, ingen registerkopia, ingen köpost och ingen
- * cache — så det blir aldrig ett tyst byte. Att det fällda blir ett
- * beslutsförslag till David är Story 14.4. Samma källhändelse registreras
- * aldrig två gånger.
+ * fällda blir aldrig ett tyst byte. Är varje skäl förslagsbart (`arForslagsbart`)
+ * köas ett beslutsförslag till David (Story 14.4): köposten och dess auditrad
+ * skrivs och ingenting annat — ingen händelse, ingen status, ingen referens,
+ * ingen registerkopia och ingen cache — och svaret är `foreslagen`. Övrigt fällt
+ * svarar `falld` med regelns skäl och skriver ingenting. Samma källhändelse
+ * registreras aldrig två gånger och köas aldrig två gånger; finns ett förslag
+ * avgör bara David den (`redan_foreslagen`), också efter hans nej.
  *
- * Ingen `userId`: raden tillskrivs aldrig anroparen.
+ * `koande` blir bara köpostens begärare och tillskrivs aldrig en händelse:
+ * rutinvägens rad registreras av systemet, och Davids ja bär hans id.
  */
 export async function registreraRutinstatus(
-  client: PoolClient, companyId: string, input: RutinhandelseInput,
+  client: PoolClient, companyId: string, input: RutinhandelseInput, koande: { userId: string; actor: Actor },
 ): Promise<Rutinstatusutfall> {
   const { kallhandelse } = input;
 
@@ -642,6 +714,22 @@ export async function registreraRutinstatus(
   const registrerad = fanns.rows[0];
   if (registrerad) {
     return { utfall: 'redan_registrerad', handelse_id: registrerad.id, leverabel_kod: leverabel.kod, status: leverabel.status };
+  }
+
+  // (2b) Samma källhändelse med ett förslag, i alla statusar och under radlåset:
+  // förslaget är Davids, så ingenting skrivs, och hans nej förbigås aldrig av att
+  // regeln senare medger källhändelsen. Före regeln, av samma skäl.
+  const foreslagen = await client.query<{ id: string }>(
+    `SELECT id FROM action_approvals
+      WHERE company_id = $1 AND action = $2 AND lower(input->>'contract_id') = lower($3)
+        AND input->>'leverabel_kod' = $4 AND input->>'kallhandelse_typ' = $5 AND input->>'kallhandelse_ref' = $6
+      ORDER BY created_at, id LIMIT 1`,
+    [companyId, 'registrera_fallt_rutinbyte', input.contract_id, leverabel.kod, kallhandelse.typ,
+      kallhandelsensNyckel(kallhandelse.handling)],
+  );
+  const forslaget = foreslagen.rows[0];
+  if (forslaget) {
+    return { utfall: 'redan_foreslagen', leverabel_kod: leverabel.kod, status: leverabel.status, approval_id: forslaget.id };
   }
 
   // (3) Avtalet, låst före regelns underlag, så att parterna står stilla till
@@ -682,11 +770,91 @@ export async function registreraRutinstatus(
     ...(kallhandelse.typ === 'godkannande' ? { godkand_av: kallhandelse.godkand_av } : {}),
   });
 
-  // (6) Fälld: svaret bär skälen, och ingenting skrivs.
+  // (6) Fälld med förslagsbara skäl: ett beslutsförslag till David i husets kö,
+  // prövat mot samma schema som åtgärden och undantagsvyn läser det med. Köposten
+  // och dess auditrad i samma form som `executeAction`, och ingenting annat.
+  // Källhändelsens nyckel står i köpostens indata och aldrig i auditradens
+  // `details`, eftersom den är en extern identifierare som kan bära ett namn.
+  if (!utfall.medges && arForslagsbart(utfall.skal)) {
+    const indata = RutinforslagSchema.parse({
+      contract_id: input.contract_id, leverabel_kod: leverabel.kod, kallhandelse_typ: kallhandelse.typ,
+      handling_sort: kallhandelse.handling.sort, handling_identitet: kallhandelse.handling.extern_id,
+      handling_kalla: kallhandelse.handling.extern_kalla, handelse_datum: kallhandelse.handelse_datum,
+      ...(kallhandelse.typ === 'godkannande' ? { godkand_av: kallhandelse.godkand_av, godkannandekanal: kallhandelse.kanal } : {}),
+      kallhandelse_ref: kallhandelsensNyckel(kallhandelse.handling), rutinskal: utfall.skal,
+    });
+    const kopost = await createApproval(client, companyId, koande.userId, koande.actor, 'registrera_fallt_rutinbyte', indata);
+    await writeAudit(client, {
+      companyId, userId: koande.userId, action: 'action.approval_requested', entityType: 'approval', entityId: kopost.id,
+      details: { action: 'registrera_fallt_rutinbyte', actor: koande.actor, contract_id: input.contract_id },
+    });
+    return { utfall: 'foreslagen', leverabel_kod: leverabel.kod, status: underlag.status, skal: utfall.skal, approval_id: kopost.id };
+  }
+
+  // (7) Övrigt fällt: svaret bär skälen, och ingenting skrivs.
   if (!utfall.medges) {
     return { utfall: 'falld', leverabel_kod: leverabel.kod, status: underlag.status, skal: utfall.skal };
   }
 
-  // (7) Medgiven.
-  return skrivKallhandelse(client, companyId, input.contract_id, { id: leverabel.id, kod: leverabel.kod }, utfall, kallhandelse);
+  // (8) Medgiven.
+  return skrivKallhandelse(client, companyId, input.contract_id, { id: leverabel.id, kod: leverabel.kod }, utfall, kallhandelse,
+    { av: 'system' });
+}
+
+/**
+ * Davids ja på ett fällt rutinbyte (Story 14.4, FR-41): statusbytet skrivs genom
+ * rutinvägens skrivfunktion med `registrerad_av = 'manniska'` och hans id i
+ * `bekraftat_av`, med handlingen som referens och källhändelsens nyckel.
+ *
+ * Anropas bara av verkställigheten efter mottagandet; `userId` är köpostens
+ * `decided_by` ur åtgärdskontexten, aldrig indata. Jaet är beslutet över regelns
+ * skäl, så regeln prövas inte igen. Det som ett ja inte kan undanröja prövas
+ * däremot före varje skrivning: leverabeln ska stå i stegets utgångsläge och
+ * avtalet ha en mottagare. Annars kastas 409, verkställighetens transaktion
+ * rullas tillbaka och köposten står kvar som mottagen utan att visas som
+ * genomförd (B-1, B-4). Datumfönstret prövades när källhändelsen lämnades.
+ */
+export async function verkstallRutinforslag(
+  client: PoolClient, companyId: string, userId: string, forslag: Rutinforslag,
+): Promise<Extract<Rutinstatusutfall, { utfall: 'registrerad' }>> {
+  // (1) Leverabeln, låst för raden, och sedan avtalet: samma ordning som rutinvägen.
+  const lev = await client.query<{ id: string; kod: string; status: string }>(
+    `SELECT id, kod, status FROM uppdrag_leverabel
+      WHERE company_id = $1 AND contract_id = $2 AND kod = $3
+      FOR UPDATE`,
+    [companyId, forslag.contract_id, forslag.leverabel_kod],
+  );
+  const leverabel = lev.rows[0];
+  if (!leverabel) throw new NotFoundError('leverabel');
+
+  // (2) Avtalet, FOR NO KEY UPDATE och aldrig FOR UPDATE. Mottagaren gissas aldrig.
+  const avtal = await client.query<{ godkannare: string | null }>(
+    `SELECT godkannare FROM contracts WHERE id = $1 AND company_id = $2
+       FOR NO KEY UPDATE`,
+    [forslag.contract_id, companyId],
+  );
+  const avtalsrad = avtal.rows[0];
+  if (!avtalsrad) throw new NotFoundError('avtal');
+  const mottagare = avtalsrad.godkannare?.trim();
+  if (!mottagare) {
+    throw new ConflictError(
+      'saknad_mottagare',
+      'saknad mottagare — avtalets godkännare är inte ifylld, och mottagaren hittas aldrig på',
+    );
+  }
+
+  // (3) Steget för källhändelsens typ. Har leverabeln bytt läge sedan förslaget
+  // köades kan jaet inte utföras, och ingenting skrivs.
+  const steg = OVERGANGAR.find((o) => o.kallhandelse === forslag.kallhandelse_typ);
+  if (!steg) throw new Error(`okänd källhändelse: ${forslag.kallhandelse_typ}`);
+  if (leverabel.status !== steg.fran) {
+    throw new ConflictError(
+      'forslaget_inaktuellt',
+      'Leverabeln står inte längre i det läge förslaget gällde, så statusbytet kan inte registreras.',
+    );
+  }
+
+  // (4) Samma skrivfunktion som rutinvägen, som människa.
+  return skrivKallhandelse(client, companyId, forslag.contract_id, { id: leverabel.id, kod: leverabel.kod },
+    { medges: true, fran: steg.fran, till: steg.till, mottagare }, kallhandelseUrForslag(forslag), { av: 'manniska', userId });
 }
