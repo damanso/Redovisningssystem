@@ -11,6 +11,7 @@ import { withTenantTransaction } from '../src/db/tx.js';
 import { createApproval } from '../src/services/approvals.js';
 import { verkstallBeslut, verkstallMottagnaBeslut } from '../src/actions/execute.js';
 import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js';
+import { RutinforslagSchema } from '../src/services/uppdragStatus.js';
 import { provaNyckelordning, provaLastNar, provaAndring, provaNull, provaHex, provaBeslutHash, kontrolleraTakbekraftelse, provaTakbekraftelsekontrollen } from './beslutsunderlagHelper.js';
 
 describe('P1 forslag_hash (ren)', () => {
@@ -86,6 +87,17 @@ async function nyttFall(atgard: Mandatatgard): Promise<FallContext> {
     delarVid.set(q.id, (await saklage(fall)).delar);
     return fall;
   }
+  if (atgard === 'registrera_fallt_rutinbyte') {
+    // Story 14.4: rutinvägens fällda gren köar förslaget med actor agent; executeAction gör det aldrig (koasAvSvepet).
+    await withAdmin((c) => c.query("UPDATE contracts SET godkannare='Styrgruppen', godkannare_eskalering='Eva Larsson (VD)' WHERE company_id=$1 AND id=$2",
+      [company, contract]));
+    await ok(f, 'paborja_leverabel', { contract_id: contract, leverabel_kod: 'L1' });
+    const input = RutinforslagSchema.parse({ contract_id: contract, leverabel_kod: 'L1', kallhandelse_typ: 'transmittal', handling_sort: 'mejl',
+      handling_identitet: '<overlamning-L1@nvr.se>', handling_kalla: 'gmail:locollabs', handelse_datum: '2026-09-12',
+      kallhandelse_ref: 'mejl:overlamning-L1@nvr.se', rutinskal: ['signal_tand'] });
+    const q = await withTenantTransaction(user.userId, company, (c) => createApproval(c, company, user.userId, 'agent', 'registrera_fallt_rutinbyte', input));
+    return { company, project, contract, part, receipt: '', token, approval: q.id, input: input as Record<string, unknown> };
+  }
   let receipt = '';
   let input: Record<string, unknown>;
   if (atgard === 'binda_kostnad') {
@@ -137,6 +149,14 @@ const FALL = {
     expect(r.alternativ).toBe('ryms');
     expect((await saklage(f)).delar).toEqual(delarVid.get(f.approval));
   } },
+  registrera_fallt_rutinbyte: { koa: () => nyttFall('registrera_fallt_rutinbyte'), kalla: (f) => ({ typ: 'koforslag', id: f.approval }), handling: async (r, f) => {
+    expect(r.handling.typ).toBe('statusbyte_registrerat');
+    const l1 = await withAdmin(async (c) => (await c.query("SELECT status FROM uppdrag_leverabel WHERE company_id=$1 AND contract_id=$2 AND kod='L1'", [f.company, f.contract])).rows);
+    expect(l1).toEqual([{ status: 'levererad' }]);
+    const h = await withAdmin(async (c) => (await c.query('SELECT registrerad_av FROM uppdrag_leverabel_handelse WHERE company_id=$1 AND contract_id=$2 AND id=$3',
+      [f.company, f.contract, r.handling.handelse_id])).rows);
+    expect(h).toEqual([{ registrerad_av: 'manniska' }]);
+  } },
 } satisfies Record<Mandatatgard, Fall>;
 beforeAll(async () => {
   user = await registerUser('mandat'); granne = await registerUser('mandat-granne');
@@ -152,6 +172,8 @@ async function provaUnderlag(f: FallContext, r: Record<string, any>, atgard: Man
   // Källan och det frysta underlaget är indatats enda objekt, bara för Övrigt-frågan (architecture.md rad 888–890).
   for (const [k, v] of Object.entries(indata)) {
     if (atgard === 'registrera_uppdragsbeslut' && ['kalla', 'beslutsunderlag'].includes(k)) continue;
+    // Story 14.4: regelns skäl är det fällda förslagets enda lista.
+    if (atgard === 'registrera_fallt_rutinbyte' && k === 'rutinskal') continue;
     expect(v === null || typeof v !== 'object', k).toBe(true);
   }
   expect(forslagHash(r.underlag)).toBe(r.forslag_hash);

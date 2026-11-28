@@ -2159,14 +2159,20 @@ står kvar oförändrade.
   utgångsläge (fel_utgangslage), saknad mottagare (saknad_mottagare), obehörig
   godkännare (obehorig_godkannare), tänd signal (signal_tand), tänd indikator
   (indikator_tand) och oläst indikator (indikator_olast).
-- **Tre utfall.** **registrerad**: en händelse, statusen, handlingens referens
+- **Fem utfall.** **registrerad**: en händelse, statusen, handlingens referens
   (om den är ny) och registerkopians köpost, i samma transaktion.
   **redan_registrerad**: samma källhändelse fanns redan för leverabeln, och
-  ingenting skrivs. `falld`: svaret bär leverabelns kod, dess läge och regelns skäl, och
-  ingenting skrivs (ingen händelse, ingen status, ingen referens, ingen
-  registerkopia, ingen köpost och ingen cache). Det fällda blir aldrig ett
-  tyst byte. Att det blir ett beslutsförslag till David med ja och nej är
-  Story 14.4.
+  ingenting skrivs. **foreslagen**: regeln fällde med bara förslagsbara skäl
+  (obehörig godkännare, tänd signal, tänd indikator), och källhändelsen köas som
+  ett beslutsförslag till David. Svaret bär leverabelns kod, dess läge, regelns
+  skäl och köpostens id; köposten och dess auditrad är det enda som skrivs.
+  **redan_foreslagen**: samma källhändelse har redan ett förslag, i något av
+  förslagets lägen, och svaret bär köpostens id; ingenting skrivs. `falld`:
+  övriga fällda (fel utgångsläge, saknad mottagare, oläst indikator) svarar med
+  leverabelns kod, dess läge och regelns skäl, och ingenting skrivs (ingen
+  händelse, ingen status, ingen referens, ingen registerkopia, ingen köpost och
+  ingen cache). Det fällda blir aldrig ett tyst byte. Beslutsförslaget, med ja
+  och nej enligt FR-40 och FR-41, är Story 14.4 (nästa avsnitt).
 - **Raden tillskrivs aldrig någon.** Den bär `registrerad_av = 'system'` och
   bekräftaren NULL. Mottagaren är avtalets godkännare, som på människovägen.
   Godkännandets avsändare står som källuppgift i källans aktör
@@ -2190,6 +2196,48 @@ står kvar oförändrade.
   endast om källhändelsen är ett godkännande. Det unika indexet ligger på
   leverabel, typ och nyckel. Befintliga rader får manniska; inga rader skrivs om,
   och rättigheterna är orörda.
+
+### Det fällda rutinbytet (Story 14.4)
+
+Ett statusbyte som rutinregeln håller tillbaka når David som ett färdigt
+beslutsförslag i undantagsvyn (FR-13, FR-40, FR-41). Ingen migration.
+
+- **registrera_fallt_rutinbyte** (sensitive, tvåfas, i mandatlistan). Köas bara
+  av rutinvägens fällda gren; ett direkt anrop, från människa eller agent, ger
+  409 koas_av_svepet före kön och utan skrivning.
+- **Köpostens indata** är platt: avtalets id, leverabelns kod, källhändelsens
+  typ, handlingens sort, identitet och konto, dagen, för godkännandet
+  avsändaren och kanalen, källhändelsens nyckel och regelns skäl. Samma schema
+  prövar köposten före kön, åtgärdens indata vid mottagandet och
+  verkställigheten och posten i undantagsvyn.
+- **Tre förslagsbara skäl:** obehörig godkännare, tänd signal och tänd
+  indikator. Fel utgångsläge och saknad mottagare blir aldrig en fråga, eftersom
+  ett ja inte hade kunnat verkställas, och en oläst indikator inte heller,
+  eftersom ett saknat tekniskt läsresultat inte räcker som skäl (FR-40).
+- **Posten** har slaget **fallt_statusbyte** och fälten uppdraget, valet (stegets
+  mål), varför mandatet krävs (regelns skäl i ord), förslaget (leverabelns kod
+  och läge till stegets mål), källan (handlingen, dagen och, för godkännandet,
+  avsändaren och kanalen) och vad ett ja registrerar. Har leverabeln bytt läge
+  sedan förslaget säger posten det och har bara nej med skäl, eftersom ingen
+  knapp visas som bara kan ge 409.
+- **Ja** går genom godkännandet (bara en människa, annars 403
+  human_approval_required) och verkställs efter mottagandet: statusbytet skrivs
+  genom rutinvägens skrivfunktion med `registrerad_av = 'manniska'`, Davids id
+  som bekräftare, handlingen som referens och källhändelsens nyckel. Regeln
+  prövas inte om; jaet är beslutet.
+- **Nej** med skäl går genom **avboj_beslutsforslag** (bara en människa, annars
+  403 human_required) och ändrar inget läge. Inget svarsutkast skrivs.
+- **Beslutsraden** i uppdragets historik har källan **koforslag** (köpostens id)
+  och, vid ja, handlingen **statusbyte_registrerat** med leverabelns kod, steget,
+  händelsens och referensens id och källhändelsens nyckel.
+- **Ett inaktuellt ja:** har leverabeln bytt läge när jaet verkställs ger
+  verkställigheten 409 **forslaget_inaktuellt** före varje skrivning. Köposten
+  står kvar som mottagen utan beslutsrad, svepet tar om den utan nytt ja, och
+  felet är en driftpost; jaet visas aldrig som genomfört.
+- **Idempotent:** förslagets identitet är källhändelsen per leverabel. Samma
+  källhändelse med ett förslag svarar **redan_foreslagen** i alla förslagets
+  lägen, så ett nej förbigås aldrig av att regeln senare medger källhändelsen;
+  efter ett ja svarar rutinvägen **redan_registrerad**.
 
 ### Kostnaden bunden till avtalsdelen (S6.1, våg 4)
 
@@ -2691,14 +2739,15 @@ paketlistan och e-postköns importörer i hela `server/src`.
   bär `status`, `senast_verifierad` och `handelse_datum`. Null visas som
   ”aldrig verifierad” respektive ”datum saknas”. Statusen föds `overifierad`;
   en referens är en källa till posten och skapar aldrig ett eget postslag.
-- Den stängda listan har sex postslag. `baselineandring` kommer ur väntande
+- Den stängda listan har sju postslag. `baselineandring` kommer ur väntande
   `satt_baseline`, `andra_baseline`, `upsert_contract_part` eller
   `update_contract`; `kostnadsbindning` ur väntande `binda_kostnad`;
   `ovrigt_beslut` ur väntande `registrera_uppdragsbeslut` eller `andra_baseline`
   med Övrigt-raden som källa (Story 1.14); `avslut`
   ur väntande `avsluta_uppdrag`; `scopeavgorande` ur en tänd signal utan
   rad i `uppdrag_scopeavgorande`; `ny_bedomning` ur en obesvarad rad i
-  `uppdrag_bedomningsbegaran` (Story 1.10). Rutin, drift, tröskellarm och referensfel blir inga poster.
+  `uppdrag_bedomningsbegaran` (Story 1.10); **fallt_statusbyte** ur väntande
+  **registrera_fallt_rutinbyte** (Story 14.4). Rutin, drift, tröskellarm och referensfel blir inga poster.
 - Kön läses utan `LIMIT`, i ordningen `created_at, id`. Signalposterna står
   därefter i `tand_nar, id`. Inget belopp filtrerar, inget tak eller urval kan
   skickas in. `listApprovals` behåller Att göras fönster.

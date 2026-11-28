@@ -16,7 +16,7 @@ import { last, olast, saknas, KALLA_REDOVISNING } from '../src/lib/lasvarde.js';
 import {
   POSTSLAG, KOBURNA_SLAG, UNDANTAG_ATGARDER, MANDATKALLOR, TACKNING_MAX_ALDER_MIN,
   lasUndantag, kalltackning, tackningspost, bedomUndantag,
-  beskrivBaselineandring, beskrivKostnadsbindning, beskrivAvslut, beskrivScopeavgorande,
+  beskrivBaselineandring, beskrivKostnadsbindning, beskrivAvslut, beskrivScopeavgorande, beskrivFalltStatusbyte,
   type Undantag, type Undantagspost, type Mandatkalla,
 } from '../src/services/uppdragUndantag.js';
 import { importeraOchGodkann } from './uppdragImportHelper.js';
@@ -24,6 +24,7 @@ import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js'
 import { provaScheman, provaAllaDelfalt, provaLasbaraFalt, provaMal, provaVerkan, provaDatum } from './undantagBeskrivningHelper.js';
 import { fixturunderlag } from './ovrigtHelper.js';
 import { byggRymsindata } from '../src/lib/beslutsunderlag.js';
+import { RutinforslagSchema } from '../src/services/uppdragStatus.js';
 
 let user: TestUser;
 let granne: TestUser;
@@ -172,6 +173,11 @@ beforeAll(async () => {
     sort: 'mejl', extern_id: 'undantag@mail.example.se', extern_nyckel: 'rfc822#message-id', extern_kalla: 'gmail:prov',
   } })).id as string;
   postId.ny_bedomning = (await ok(bolag.poster!, 'begar_ny_bedomning', { contract_id: b.contractId })).id as string;
+  // Story 14.4: ett fällt rutinbyte på A:s L1, planterat som rutinvägen köar det och prövat med schemat.
+  postId.registrera_fallt_rutinbyte = await plantera(bolag.poster!, 'registrera_fallt_rutinbyte', RutinforslagSchema.parse({
+    contract_id: a.contractId, leverabel_kod: 'L1', kallhandelse_typ: 'transmittal', handling_sort: 'mejl',
+    handling_identitet: '<overlamning-L1@nvr.se>', handling_kalla: 'gmail:locollabs', handelse_datum: '2026-09-12',
+    kallhandelse_ref: 'mejl:overlamning-L1@nvr.se', rutinskal: ['signal_tand'] }));
   granne = await registerUser('undantag-granne');
   grannbolag = await createCompany(granne.token, 'Grannens hemliga bolag');
   await createFiscalYear(grannbolag, auth(granne), { label: '2026', start_date: '2026-01-01', end_date: '2026-12-31' });
@@ -205,15 +211,15 @@ describe('P2–P4/P6: lästa värden, ingångar och den stängda listan', () => 
     expect(utanLastid(await undantag(bolag.poster!))).toEqual(utanLastid(direkt));
     expect(utanLastid(await undantag(bolag.poster!, { Authorization: `Bearer ${agentToken}` }))).toEqual(utanLastid(direkt));
   });
-  it('P4: exakt sex slag och nio poster; avgjort och övrig kö blir inga poster; läsningen skriver inte', async () => {
-    expect(POSTSLAG).toEqual(['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut', 'scopeavgorande', 'ny_bedomning']);
-    expect(KOBURNA_SLAG).toEqual({ baselineandring: ['satt_baseline', 'andra_baseline', 'upsert_contract_part', 'update_contract'], kostnadsbindning: ['binda_kostnad'], ovrigt_beslut: ['registrera_uppdragsbeslut'], avslut: ['avsluta_uppdrag'] });
+  it('P4: exakt sju slag och tio poster; avgjort och övrig kö blir inga poster; läsningen skriver inte', async () => {
+    expect(POSTSLAG).toEqual(['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut', 'scopeavgorande', 'ny_bedomning', 'fallt_statusbyte']);
+    expect(KOBURNA_SLAG).toEqual({ baselineandring: ['satt_baseline', 'andra_baseline', 'upsert_contract_part', 'update_contract'], kostnadsbindning: ['binda_kostnad'], ovrigt_beslut: ['registrera_uppdragsbeslut'], avslut: ['avsluta_uppdrag'], fallt_statusbyte: ['registrera_fallt_rutinbyte'] });
     const svar = await undantag(bolag.poster!);
-    expect(svar.poster).toHaveLength(9);
+    expect(svar.poster).toHaveLength(10);
     for (const [action, id] of Object.entries(postId)) {
       const p = svar.poster.find((p) => p.id === id)!;
       expect(p.identitet).toBe(action === 'scopeavgorande' ? 'signal' : action === 'ny_bedomning' ? 'begaran' : 'kopost');
-      expect(p.slag).toBe(action === 'scopeavgorande' ? 'scopeavgorande' : action === 'ny_bedomning' ? 'ny_bedomning' : action === 'binda_kostnad' ? 'kostnadsbindning' : action === 'avsluta_uppdrag' ? 'avslut' : action === 'registrera_uppdragsbeslut' ? 'ovrigt_beslut' : 'baselineandring');
+      expect(p.slag).toBe(action === 'scopeavgorande' ? 'scopeavgorande' : action === 'ny_bedomning' ? 'ny_bedomning' : action === 'binda_kostnad' ? 'kostnadsbindning' : action === 'avsluta_uppdrag' ? 'avslut' : action === 'registrera_uppdragsbeslut' ? 'ovrigt_beslut' : action === 'registrera_fallt_rutinbyte' ? 'fallt_statusbyte' : 'baselineandring');
     }
     await koa(bolag.poster!, 'book_receipt', { receipt_id: await kvitto(bolag.poster!) });
     const ja = await koa(bolag.poster!, 'andra_baseline', andring(a.contractId, 'JA'));
@@ -224,7 +230,7 @@ describe('P2–P4/P6: lästa värden, ingångar och den stängda listan', () => 
     expect((await svep(bolag.poster!)).mottagna_beslut).toEqual({ verkstallda: 1, kvar: 0 });
     const verkstalld = await withAdmin(async (db) => (await db.query('SELECT status FROM action_approvals WHERE id=$1', [mottagen])).rows[0]);
     expect(verkstalld.status).toBe('executed');
-    expect((await undantag(bolag.poster!)).poster).toHaveLength(9);
+    expect((await undantag(bolag.poster!)).poster).toHaveLength(10);
     const fore = await antal(bolag.poster!);
     for (let i = 0; i < 3; i++) await undantag(bolag.poster!);
     expect(await antal(bolag.poster!)).toEqual(fore);
@@ -297,7 +303,7 @@ it('P7: alla fyra beloppen två gånger, även under avvikelsens trösklar', asy
   expect(res.status).toBe(400); expect(res.body.error).toBe('validation_error');
 });
 
-it('P8: sexton rutin-/driftfall ger noll poster, riktig mandatpost ger en', async () => {
+it('P8: arton rutin-/driftfall ger noll poster, riktig mandatpost ger en', async () => {
   const id = bolag.franvaro!; const u = await frisktUppdrag(id, 'Frånvaro'); const u2 = await frisktUppdrag(id, 'Frånvaro 2');
   // Story 1.14 (T7): ingen kod gör en Övrigt-rad till en post. En obockad rad,
   // en bockad rad utan förslag och en Övrigt-köpost i failed ger ingen post.
@@ -334,6 +340,25 @@ it('P8: sexton rutin-/driftfall ger noll poster, riktig mandatpost ger en', asyn
   await aldra(id, u.contractId, TACKNING_MAX_ALDER_MIN + 1);
   await cache(id, u.contractId, 'troskellarm', { larm: [{ kod: 'L1' }] });
   await cache(id, u2.contractId, 'prognos', { villkor: 'ingen bokad framtid' });
+  // Story 14.4 (FR-40): ett rutinbyte som regeln medger, och ett som bara en oläst
+  // indikator fäller, blir ingen fråga. Var sitt avtal med NVR-001:s parter och L1 påbörjad.
+  const tok = await api.post(`${co(id)}/agent-tokens`).set(auth()).send({ name: 'Hermes P8' });
+  expect(tok.status, JSON.stringify(tok.body)).toBe(201);
+  const hermes = { Authorization: `Bearer ${tok.body.token as string}` };
+  const rutinavtal = async (namn: string) => {
+    const r = await frisktUppdrag(id, namn);
+    await withAdmin((db) => db.query('UPDATE contracts SET godkannare=$1, godkannare_eskalering=$2 WHERE company_id=$3 AND id=$4',
+      ['Styrgruppen', 'Eva Larsson (VD)', id, r.contractId]));
+    await ok(id, 'paborja_leverabel', { contract_id: r.contractId, leverabel_kod: 'L1' });
+    return r;
+  };
+  const rutin = (r: Uppdrag) => ok(id, 'registrera_rutinstatus', { contract_id: r.contractId, leverabel_kod: 'L1', kallhandelse: {
+    typ: 'transmittal', handling: { sort: 'mejl', extern_id: '<overlamning-L1@nvr.se>', extern_kalla: 'gmail:locollabs' }, handelse_datum: '2026-09-12' } }, hermes);
+  const medgiven = await rutinavtal('Frånvaro rutin');
+  await cache(id, medgiven.contractId, 'troskellarm', { larm: [] });
+  expect(await rutin(medgiven)).toMatchObject({ utfall: 'registrerad' });
+  const olast = await rutinavtal('Frånvaro oläst');
+  expect(await rutin(olast)).toEqual({ utfall: 'falld', leverabel_kod: 'L1', status: 'pagar', skal: ['indikator_olast'] });
   const vakter = await withAdmin(async (db) => {
     const exists = async (sql: string, param: unknown[] = [id, u.contractId]) => (await db.query(sql, param)).rowCount! > 0;
     return [
@@ -354,6 +379,8 @@ it('P8: sexton rutin-/driftfall ger noll poster, riktig mandatpost ger en', asyn
       await exists(`SELECT 1 FROM uppdrag_anteckning a WHERE a.company_id=$1 AND a.id=$2 AND a.utanfor_avtal
         AND NOT EXISTS (SELECT 1 FROM action_approvals q WHERE q.company_id=a.company_id AND q.input->'kalla'->>'id'=a.id::text)`, [id, bockad]),
       await exists("SELECT 1 FROM action_approvals WHERE company_id=$1 AND id=$2 AND action='registrera_uppdragsbeslut' AND status='failed'", [id, ovrigtFel]),
+      await exists("SELECT 1 FROM uppdrag_leverabel_handelse WHERE company_id=$1 AND contract_id=$2 AND registrerad_av='system'", [id, medgiven.contractId]),
+      await exists("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM action_approvals WHERE company_id=$1 AND action='registrera_fallt_rutinbyte')", [id]),
     ];
   });
   for (const vakt of vakter) { expect(vakt).toBe(true); korda.p8++; }
@@ -511,7 +538,12 @@ it('P16: importsökningen fångar planterad nätverksimport, och läsvägen anro
   // Story 1.10: en lista per fil, så att ingen fil får mer än den behöver.
   const tillatna: Record<string, readonly string[]> = {
     '../src/services/uppdragUndantag.ts': [...DAGENS, './uppdragBedomning.js', '../lib/bedomningsbegaran.js', '../lib/beslutsunderlag.js', '../lib/avtalsdelsfalt.js', '../lib/uppdragsplan.js', './contracts.js',
-      '../lib/bedomningsrytm.js'],
+      '../lib/bedomningsrytm.js', './uppdragStatus.js', '../lib/rutinregel.js'],
+    // Story 14.4: det fällda rutinbytets schema och regelns texter. Grannarna får
+    // egna listor, så att läsvägens nätverksförbud följer med in i dem.
+    '../src/lib/rutinregel.ts': [],
+    '../src/services/uppdragStatus.ts': ['pg', 'zod', '../lib/errors.js', '../lib/validation.js', './uppdragReferens.js', '../lib/referens.js',
+      '../lib/rutinregel.js', './approvals.js', './auditService.js', '../http/middleware/authenticate.js'],
     // Story 2.1: `delandringar` visar datumet med `visaDatum`. Den nya grannen
     // får en egen lista, så att läsvägens nätverksförbud följer med in i den.
     '../src/lib/uppdragsplan.ts': ['./leveranskontrakt.js'],
@@ -705,12 +737,17 @@ describe('Rena regler och beskrivningar utan klocka eller databas', () => {
     expect(avslut.forslag.varde!.till).toContain('L1'); expect(avslut.skal.lage).toBe('saknas');
     const signal = beskrivScopeavgorande({ signal: { id: 's', fras: 'kan ni även', klausul: null, tand_av: null, tand_nar: new Date(tid) }, uppdrag }, bas, tid);
     expect(signal.forslag.lage).toBe('saknas'); expect(signal.skal.varde).toContain('av okänd');
-    for (const p of [baseline, kostnad, avslut, signal]) for (const v of [p.uppdrag, p.forslag, p.skal, p.kallor]) arLasvarde(v);
+    const forslag = RutinforslagSchema.parse({ contract_id: '00000000-0000-4000-8000-000000000001', leverabel_kod: 'L1', kallhandelse_typ: 'transmittal',
+      handling_sort: 'mejl', handling_identitet: '<overlamning-L1@nvr.se>', handling_kalla: 'gmail:locollabs', handelse_datum: '2026-09-12',
+      kallhandelse_ref: 'mejl:overlamning-L1@nvr.se', rutinskal: ['signal_tand'] });
+    const fallt = beskrivFalltStatusbyte({ kopost: { ...kopost, action: 'registrera_fallt_rutinbyte', input: forslag }, uppdrag, forslag, lage: 'pagar' }, bas, tid);
+    expect(fallt.forslag.varde).toEqual({ fran: 'L1 · pågår', till: 'levererad', belopp_ore: null }); expect(fallt.skal.lage).toBe('last');
+    for (const p of [baseline, kostnad, avslut, signal, fallt]) for (const v of [p.uppdrag, p.forslag, p.skal, p.kallor]) arLasvarde(v);
   });
 });
 
 it('kontrollvakt: alla negativa fall och täckningsregler kördes', () => {
-  expect(korda.p8).toBeGreaterThanOrEqual(16);
+  expect(korda.p8).toBeGreaterThanOrEqual(18);
   expect(korda.p11).toBeGreaterThanOrEqual(13);
   expect(korda.p14).toBeGreaterThanOrEqual(7);
 });

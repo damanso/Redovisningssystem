@@ -76,7 +76,7 @@ import {
 } from '../services/uppdragDokument.js';
 import {
   GODKANNANDEKANALER, STATUSUTFALL, bekraftaStatusbyte, OVERLAMNINGSHANDLINGAR, godkannLeverabel, paborjaLeverabel,
-  registreraRutinstatus,
+  registreraRutinstatus, RutinforslagSchema, verkstallRutinforslag,
 } from '../services/uppdragStatus.js';
 import { kanonisktReferensId, referensFormFel } from '../lib/referens.js';
 import { avslutaUppdrag } from '../services/uppdragAvslut.js';
@@ -2236,10 +2236,11 @@ export const ACTIONS: readonly ActionDef<never>[] = [
   // Story 14.1 (FR-13): rutinvägen, den fjärde skrivvägen. Regeln är Davids
   // svar 2026-10-07 och bor i `lib/rutinregel.ts`. Åtgärden tar aldrig emot ett
   // målläge: målet läses ur regelns steg för källhändelsens typ. Det fällda
-  // svarar `falld` med skälen, ändrar ingenting och blir aldrig ett tyst byte;
-  // att det fällda blir ett beslutsförslag till David är Story 14.4. De tre
-  // människospärrade åtgärderna ovan står kvar oförändrade. Den här är `write`
-  // utan människospärr och utan kö: regeln beslutar, inte anroparen.
+  // ändrar aldrig sakläget och blir aldrig ett tyst byte: med förslagsbara skäl
+  // köas det som ett beslutsförslag till David (Story 14.4, åtgärden nedan),
+  // annars svarar det `falld` med skälen. De tre människospärrade åtgärderna
+  // ovan står kvar oförändrade. Den här är `write` utan människospärr och utan
+  // egen kö: regeln beslutar, inte anroparen.
   // -------------------------------------------------------------------------
   def({
     name: 'registrera_rutinstatus',
@@ -2266,8 +2267,31 @@ export const ACTIONS: readonly ActionDef<never>[] = [
         ]),
       })
       .strict(),
-    // Inget `userId` till tjänsten: raden tillskrivs aldrig anroparen.
-    handler: (ctx, i) => registreraRutinstatus(ctx.client, ctx.companyId, i as never),
+    // Anroparen blir bara köpostens begärare när det fällda köas, och tillskrivs
+    // aldrig en händelse.
+    handler: (ctx, i) => registreraRutinstatus(ctx.client, ctx.companyId, i as never, { userId: ctx.userId, actor: ctx.actor }),
+  }),
+  // -------------------------------------------------------------------------
+  // Story 14.4 (FR-13, FR-40, FR-41): det fällda rutinbytet som mandatförslag.
+  // Köposten skapas bara av rutinvägens fällda gren; ett direkt anrop fälls före
+  // kön (`koasAvSvepet`). Ja och nej går genom husets mottagande och
+  // verkställighet och lämnar en rad i `uppdrag_beslut` med källan `koforslag`.
+  // Jaet skrivs genom rutinvägens skrivfunktion med Davids id som bekräftare;
+  // nejet ändrar inget läge.
+  // -------------------------------------------------------------------------
+  def({
+    name: 'registrera_fallt_rutinbyte',
+    title: 'Registrera ett fällt rutinbyte efter Davids ja',
+    description: 'Ett statusbyte som rutinregeln höll tillbaka. Köas bara av registrera_rutinstatus. '
+      + 'Ja registrerar bytet med handlingen som referens och David som bekräftare; '
+      + 'nej registreras med skäl och ändrar inget läge.',
+    sensitivity: 'sensitive',
+    inputSchema: RutinforslagSchema,
+    koasAvSvepet: () => true,
+    tvafas: true,
+    handler: (ctx, i) => registreraJa(ctx.client, ctx.companyId, ctx, 'registrera_fallt_rutinbyte', i,
+      () => verkstallRutinforslag(ctx.client, ctx.companyId, ctx.userId, i as never)),
+    vidAvslag: (ctx, i, skal) => registreraNej(ctx.client, ctx.companyId, ctx, 'registrera_fallt_rutinbyte', i, skal),
   }),
   // -------------------------------------------------------------------------
   // Uppdragsytan S8.1, våg 4: uppdraget avslutas — med det öppna utskrivet

@@ -108,6 +108,12 @@ async function ofort(a: Avtal) {
     svepcache: await svepcache(a), koposter: await koposter(), undantag: (await undantag()).map((p) => p.id),
   };
 }
+// Story 14.4: ett fällt byte med förslagsbara skäl köar en fråga till David men
+// ändrar fortfarande inte sakläget, som är `ofort` utan köposterna och posterna.
+async function saklage(a: Avtal) {
+  const { koposter: _koposter, undantag: _undantag, ...sak } = await ofort(a);
+  return sak;
+}
 const TRANSMITTAL = (kod: string) => ({ typ: 'transmittal', handling: { sort: 'mejl', extern_id: `<overlamning-${kod}@nvr.se>`, extern_kalla: 'gmail:locollabs' },
   handelse_datum: '2026-09-12' });
 const GODKANNANDE = (kod: string, godkand_av: string) => ({ typ: 'godkannande', handling: { sort: 'mejl', extern_id: `<godkant-${kod}@nvr.se>`, extern_kalla: 'gmail:locollabs' },
@@ -521,10 +527,11 @@ describe('Story 14.1: rutinvägen', () => {
 // ---------------------------------------------------------------------------
 
 const NYCKLAR_FALLD = ['leverabel_kod', 'skal', 'status', 'utfall'];
+const NYCKLAR_FORESLAGEN = ['approval_id', 'leverabel_kod', 'skal', 'status', 'utfall'];
 
 describe('Story 14.1: det fällda ändrar ingenting', () => {
   it('14.1-F1: en obesvarad scopesignal fäller utan skrivning; efter Davids avgörande registreras samma källhändelse', async () => {
-    const a = await rutinavtal('14.1 F1'); await paborja(a, 'L1');
+    const a = await rutinavtal('14.1 F1'); await paborja(a, 'L1'); await paborja(a, 'L2');
     const signal = await ok<{ id: string }>('tand_scopesignal', { contract_id: a.contractId, fras: 'kan ni även ta' });
     const fore = await ofort(a);
     const godkFore = await godkannanden();
@@ -535,26 +542,42 @@ describe('Story 14.1: det fällda ändrar ingenting', () => {
     const forvantat = provaRutinhandelse({ typ: 'transmittal', status: 'pagar', oppna_signaler: 1, larmkoder: [],
       leverabelkedja: ['L1', await foralder(a, 'L1'), 'UPPDRAG'], parter: PARTER });
     expect(forvantat).toEqual({ medges: false, skal: ['signal_tand'] });
-    expect(res.body.result).toEqual({ utfall: 'falld', leverabel_kod: 'L1', status: 'pagar', skal: ['signal_tand'] });
-    expect(Object.keys(res.body.result).sort()).toEqual(NYCKLAR_FALLD);
-    expect(await ofort(a)).toEqual(fore);
-    expect(await godkannanden()).toEqual(godkFore);
+    // Story 14.4: skälet är förslagsbart, så det fällda blir en fråga till David.
+    expect(res.body.result).toEqual({ utfall: 'foreslagen', leverabel_kod: 'L1', status: 'pagar', skal: ['signal_tand'],
+      approval_id: expect.any(String) });
+    expect(Object.keys(res.body.result).sort()).toEqual(NYCKLAR_FORESLAGEN);
+    const id = res.body.result.approval_id as string;
+    const efterFalld = await ofort(a);
+    expect(await saklage(a)).toEqual((({ koposter: _k, undantag: _u, ...sak }) => sak)(fore));
+    expect(efterFalld.koposter).toBe(fore.koposter + 1);
+    // Läsvägen ordnar köburna poster före signalerna, så bara mängden jämförs.
+    expect(efterFalld.undantag).toHaveLength(fore.undantag.length + 1);
+    expect(efterFalld.undantag.filter((p) => p !== id)).toEqual(fore.undantag);
+    const godkEfter = await godkannanden() as Array<{ id: string }>;
+    expect(godkEfter).toHaveLength(godkFore.length + 1);
+    expect(godkEfter.filter((g) => g.id === id)).toHaveLength(1);
+    expect(godkEfter.filter((g) => g.id !== id)).toEqual(godkFore);
 
-    // Negativ kontroll: samma indata skriver när regeln medger, så likheten ovan
-    // beror på den fällda grenen och inte på riggen.
+    // Negativ kontroll: förslaget är Davids, så samma källhändelse köas inte igen
+    // när signalen är avgjord. En annan källhändelse registreras då, så att regeln
+    // visas medge och likheten ovan beror på den fällda grenen och inte på riggen.
     await ok('avgor_scopesignal', { signal_id: signal.id, avgjord: 'innanfor' });
     const efter = await rutin(a, 'L1', TRANSMITTAL('L1'));
     expect(efter.status, JSON.stringify(efter.body)).toBe(200);
-    expect(efter.body.result).toMatchObject({ utfall: 'registrerad', status: 'levererad' });
+    expect(efter.body.result).toEqual({ utfall: 'redan_foreslagen', leverabel_kod: 'L1', status: 'pagar', approval_id: id });
+    const l2 = await rutin(a, 'L2', TRANSMITTAL('L2'));
+    expect(l2.status, JSON.stringify(l2.body)).toBe(200);
+    expect(l2.body.result).toMatchObject({ utfall: 'registrerad', status: 'levererad' });
   });
 
   it('14.1-F2: indikatorn för leverabeln eller en nivå över fäller, ett syskon fäller inte, oläst fäller', async () => {
     const a = await nyttAvtal('14.1 F2 a'); await paborja(a, 'L1'); await tandIndikator(a, 'L1');
-    const foreA = await ofort(a);
+    const foreA = await saklage(a);
     const resA = await rutin(a, 'L1', TRANSMITTAL('L1'));
     expect(resA.status, JSON.stringify(resA.body)).toBe(200);
-    expect(resA.body.result).toEqual({ utfall: 'falld', leverabel_kod: 'L1', status: 'pagar', skal: ['indikator_tand'] });
-    expect(await ofort(a)).toEqual(foreA);
+    expect(resA.body.result).toEqual({ utfall: 'foreslagen', leverabel_kod: 'L1', status: 'pagar', skal: ['indikator_tand'],
+      approval_id: expect.any(String) });
+    expect(await saklage(a)).toEqual(foreA);
 
     const b = await nyttAvtal('14.1 F2 b'); await paborja(b, 'L1'); await tandIndikator(b, 'L2');
     const resB = await rutin(b, 'L1', TRANSMITTAL('L1'));
@@ -569,33 +592,39 @@ describe('Story 14.1: det fällda ändrar ingenting', () => {
     expect(resC.body.result).toEqual({ utfall: 'falld', leverabel_kod: 'L1', status: 'pagar', skal: ['indikator_olast'] });
     expect(await ofort(c)).toEqual(foreC);
 
-    const d = await nyttAvtal('14.1 F2 d'); await paborja(d, 'L1');
-    const nivan = await foralder(d, 'L1');
+    // Varje nivå i ett eget avtal: samma källhändelse andra gången vore redan föreslagen.
+    const nivan = await foralder(await nyttAvtal('14.1 F2 d nivå'), 'L1');
     expect(nivan).not.toBe('');
     expect(nivan).not.toBe('L1');
     for (const kod of [nivan, 'UPPDRAG']) {
+      const d = await nyttAvtal(`14.1 F2 d ${kod}`); await paborja(d, 'L1');
       await tandIndikator(d, kod);
-      const foreD = await ofort(d);
+      const foreD = await saklage(d);
       const resD = await rutin(d, 'L1', TRANSMITTAL('L1'));
       expect(resD.status, JSON.stringify(resD.body)).toBe(200);
-      expect(resD.body.result, kod).toEqual({ utfall: 'falld', leverabel_kod: 'L1', status: 'pagar', skal: ['indikator_tand'] });
-      expect(await ofort(d)).toEqual(foreD);
+      expect(resD.body.result, kod).toEqual({ utfall: 'foreslagen', leverabel_kod: 'L1', status: 'pagar', skal: ['indikator_tand'],
+        approval_id: expect.any(String) });
+      expect(await saklage(d)).toEqual(foreD);
     }
   });
 
   it('14.1-F3: ett godkännande från en obehörig avsändare fälls utan skrivning', async () => {
     const a = await rutinavtal('14.1 F3'); await paborja(a, 'L1'); await overlamna(a, 'L1');
-    const fore = await ofort(a);
+    const fore = await saklage(a);
     const res = await rutin(a, 'L1', GODKANNANDE('L1', 'Hermes'));
     expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(res.body.result).toEqual({ utfall: 'falld', leverabel_kod: 'L1', status: 'levererad', skal: ['obehorig_godkannare'] });
-    const efter = await ofort(a);
+    expect(res.body.result).toEqual({ utfall: 'foreslagen', leverabel_kod: 'L1', status: 'levererad', skal: ['obehorig_godkannare'],
+      approval_id: expect.any(String) });
+    const efter = await saklage(a);
     expect(efter).toEqual(fore);
     expect(efter.statusar.find((s) => s.kod === 'L1')!.status).toBe('levererad');
     expect(efter.handelser.some((h) => h.till === 'godkand')).toBe(false);
     expect(efter.referenser.some((r) => r.extern_id === 'godkant-L1@nvr.se')).toBe(false);
 
-    const behorig = await rutin(a, 'L1', GODKANNANDE('L1', 'Styrgruppen'));
+    // Positiv kontroll med en annan handling: samma handling är nu Davids fråga.
+    const styrgruppen = { ...GODKANNANDE('L1', 'Styrgruppen'),
+      handling: { sort: 'mejl', extern_id: '<godkant-L1-styrgruppen@nvr.se>', extern_kalla: 'gmail:locollabs' } };
+    const behorig = await rutin(a, 'L1', styrgruppen);
     expect(behorig.status, JSON.stringify(behorig.body)).toBe(200);
     expect(behorig.body.result).toMatchObject({ utfall: 'registrerad', status: 'godkand' });
   });
@@ -631,7 +660,8 @@ describe('Story 14.1: det fällda ändrar ingenting', () => {
         return (c.query as (...x: unknown[]) => Promise<unknown>)(...args);
       };
       const r = await registreraRutinstatus({ query } as unknown as PoolClient, companyId,
-        { contract_id: a.contractId, leverabel_kod: kod, kallhandelse: kallhandelse as unknown as Kallhandelse });
+        { contract_id: a.contractId, leverabel_kod: kod, kallhandelse: kallhandelse as unknown as Kallhandelse },
+        { userId: user.userId, actor: 'agent' });
       if (!inomRutinen) await forlopp();
       return r;
     });
@@ -661,9 +691,10 @@ describe('Story 14.1: det fällda ändrar ingenting', () => {
       const sakFore = { statusar: await statusar(a), handelser: await handelser(a), referenser: await referenser(a) };
 
       const { utfall, inomRutinen } = await rutinMedForlopp(a, 'L1', TRANSMITTAL('L1'), fore, forlopp);
-      expect(utfall.utfall, `${namn}, före sats ${fore}: ${JSON.stringify(utfall)}`).toBe('falld');
+      // Story 14.4: varje läge i förloppen har bara förslagsbara skäl.
+      expect(utfall.utfall, `${namn}, före sats ${fore}: ${JSON.stringify(utfall)}`).toBe('foreslagen');
       expect(forvantade.map((f) => !f.medges && f.skal), `${namn}, före sats ${fore}`)
-        .toContainEqual(utfall.utfall === 'falld' ? utfall.skal : null);
+        .toContainEqual(utfall.utfall === 'foreslagen' ? utfall.skal : null);
       expect({ statusar: await statusar(a), handelser: await handelser(a), referenser: await referenser(a) }).toEqual(sakFore);
       // Förloppet checkades verkligen in: avtalet står i sista läget.
       expect({ oppna_signaler: await oppnaSignaler(a), larmkoder: await larmkoder(a) }).toEqual(lagen.at(-1));

@@ -47,7 +47,7 @@ const Q = 'bbbbbbbb-6262-4222-8333-444455556666';
 const AVTAL_P = 'aaaaaaaa-6262-4222-8333-000000000001';
 const AVTAL_Q = 'bbbbbbbb-6262-4222-8333-000000000002';
 
-const KOBURNA: readonly Postslag[] = ['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut'];
+const KOBURNA: readonly Postslag[] = ['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut', 'fallt_statusbyte'];
 const ATGARD: Record<Postslag, string | null> = {
   baselineandring: 'andra_baseline',
   kostnadsbindning: 'binda_kostnad',
@@ -55,6 +55,7 @@ const ATGARD: Record<Postslag, string | null> = {
   avslut: 'avsluta_uppdrag',
   scopeavgorande: null,
   ny_bedomning: null,
+  fallt_statusbyte: 'registrera_fallt_rutinbyte',
 };
 
 /** Ett fullständigt `Undantagspost` i läsvägens form, utan databas. */

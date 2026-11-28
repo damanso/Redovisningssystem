@@ -92,6 +92,7 @@ const KANSLIGA_FUNKTIONER: Record<string, readonly string[]> = {
   upsert_contract_part: ['upsertContractPart'],
   andra_baseline: ['skrivBaselineversion', 'lankaTillaggetTillSignal'],
   registrera_uppdragsbeslut: ['registreraRyms'],
+  registrera_fallt_rutinbyte: ['verkstallRutinforslag'],
   satt_baseline: ['sattBaseline'],
   binda_kostnad: ['bindaKostnad'],
   avsluta_uppdrag: ['avslutaUppdrag'],

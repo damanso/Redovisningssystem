@@ -31,7 +31,7 @@ import { app, withAdmin } from './helpers.js';
 import { saBedomningsrytm } from './bedomningsrytmHelper.js';
 import {
   type Bolag, type FemSlag, type Uppdrag,
-  PASSWORD, avgoranden, bedomningar, beslutsrader, femSlag, frisktUppdrag, koa, kopost, nyttBolag, ok, rest, svep,
+  PASSWORD, avgoranden, bedomningar, beslutsrader, falltStatusbyte, femSlag, frisktUppdrag, koa, kopost, nyttBolag, ok, rest, svep,
   uppdragsdestination,
 } from './undantagsvynRigg.js';
 import { beslutsraderFor, delversioner, iltUppdrag, ovrigtFraga, type Ilt } from './ovrigtRigg.js';
@@ -240,6 +240,10 @@ describe('B (6) varje val i telefonen', () => {
   let ovrigtTillagg: { anteckningId: string; approvalId: string };
   let ovrigtRyms: { anteckningId: string; approvalId: string };
   let ovrigtUtanTimmar: { anteckningId: string; approvalId: string };
+  /** Story 14.4: två fällda rutinbyten på ett eget uppdrag, ett för ja och ett för nej. */
+  let rutin: Uppdrag;
+  let falltJa: string;
+  let falltNej: string;
 
   beforeAll(async () => {
     val = await nyttBolag('Mobil val');
@@ -257,7 +261,21 @@ describe('B (6) varje val i telefonen', () => {
     ovrigtRyms = await ovrigtFraga(val, ilt);
     // Story 1.15: en fråga utan timmar, som B (11) kompletterar.
     ovrigtUtanTimmar = await fragaUtanTimmar(val, ilt, 'ryms', '1A');
+    rutin = await frisktUppdrag(val, 'Uppdrag R');
+    falltJa = await falltStatusbyte(val, rutin, 'L1');
+    falltNej = await falltStatusbyte(val, rutin, 'L2');
   }, 180_000);
+
+  /** Händelserna för en leverabel i rutinuppdraget, läst förbi app-rollen. */
+  async function rutinhandelser(kod: string): Promise<{ registrerad_av: string; kallhandelse_ref: string | null }[]> {
+    return withAdmin(async (db) => (await db.query(`SELECT h.registrerad_av, h.kallhandelse_ref FROM uppdrag_leverabel_handelse h
+      JOIN uppdrag_leverabel l ON l.id=h.leverabel_id AND l.company_id=h.company_id
+      WHERE h.company_id=$1 AND h.contract_id=$2 AND l.kod=$3 ORDER BY h.created_at, h.id`, [val.id, rutin.contractId, kod])).rows);
+  }
+  async function rutinstatus(kod: string): Promise<string> {
+    return withAdmin(async (db) => (await db.query<{ status: string }>(
+      'SELECT status FROM uppdrag_leverabel WHERE company_id=$1 AND contract_id=$2 AND kod=$3', [val.id, rutin.contractId, kod])).rows[0]!.status);
+  }
 
   /** Postens dolda fält, läst ur den renderade sidan — samma data som formuläret skickar. */
   async function dolda(page: Page, id: string): Promise<Record<string, string>> {
@@ -408,6 +426,49 @@ describe('B (6) varje val i telefonen', () => {
           expect(await delversioner(val.id, ilt.contractId, '2A')).toEqual(delarFore);
         },
         restVag: 'actions/avboj_beslutsforslag', restKropp: { approval_id: id, skal }, restKod: 'not_pending',
+        agentKod: 'human_required' });
+    } finally {
+      await kontext.close();
+    }
+  }, 120_000);
+
+  it('14.4-M1: ja på ett fällt rutinbyte', async () => {
+    const { kontext, page } = await mobil(val);
+    try {
+      await valet({ page, kontext, id: falltJa, knapp: 'Ja', form: { handling: 'ja', approval_id: falltJa },
+        plats: laget(rutin, `beslut-${falltJa}`),
+        rader: async () => (await beslutsrader(falltJa)).antal,
+        registrerat: async () => {
+          expect((await kopost(falltJa)).status).toBe('executed');
+          expect(await beslutsrader(falltJa)).toEqual({ antal: 1, utfall: ['ja'] });
+          expect((await rutinhandelser('L1')).at(-1)).toEqual({ registrerad_av: 'manniska', kallhandelse_ref: 'mejl:overlamning-L1@nvr.se' });
+          expect(await rutinstatus('L1')).toBe('levererad');
+        },
+        restVag: `approvals/${falltJa}/approve`, restKropp: {}, restKod: 'not_pending',
+        agentKod: 'human_approval_required' });
+    } finally {
+      await kontext.close();
+    }
+  }, 120_000);
+
+  it('14.4-M2: nej med skäl på ett fällt rutinbyte', async () => {
+    const { kontext, page } = await mobil(val);
+    try {
+      const skal = 'Inte levererat än';
+      await valet({ page, kontext, id: falltNej, knapp: 'Nej',
+        fore: () => page.fill(`#post-${falltNej} textarea[name=skal]`, skal),
+        form: { handling: 'nej', approval_id: falltNej, skal },
+        plats: laget(rutin, `beslut-${falltNej}`),
+        rader: async () => (await beslutsrader(falltNej)).antal,
+        registrerat: async () => {
+          const q = await kopost(falltNej);
+          expect(q.status).toBe('rejected');
+          expect(q.beslut_skal).toBe(skal);
+          expect(await beslutsrader(falltNej)).toEqual({ antal: 1, utfall: ['nej'] });
+          expect(await rutinstatus('L2')).toBe('pagar');
+          expect((await rutinhandelser('L2')).filter((h) => h.kallhandelse_ref !== null)).toEqual([]);
+        },
+        restVag: 'actions/avboj_beslutsforslag', restKropp: { approval_id: falltNej, skal }, restKod: 'not_pending',
         agentKod: 'human_required' });
     } finally {
       await kontext.close();

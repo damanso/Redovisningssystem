@@ -61,6 +61,28 @@ export const RUTINSKALTEXT: Record<Rutinskal, string> = {
   indikator_olast: 'avvikelseindikatorn har inte lästs för avtalet',
 };
 
+/**
+ * Skälen där ett fällt byte blir en fråga till David (Story 14.4): ett ja är ett
+ * verkligt avgörande över avsändaren, signalen eller indikatorn och går att
+ * verkställa. De tre andra blir aldrig en fråga. Fel utgångsläge och saknad
+ * mottagare, eftersom ett ja aldrig hade kunnat verkställas (ingen knapp som bara
+ * kan ge 409), och en oläst indikator, eftersom ett saknat tekniskt läsresultat
+ * inte räcker som skäl att skapa en fråga (FR-40). Delmängd av `RUTINSKAL` i
+ * samma ordning.
+ */
+export const FORSLAGSBARA_SKAL = ['obehorig_godkannare', 'signal_tand', 'indikator_tand'] as const satisfies readonly Rutinskal[];
+export type Forslagsbart = (typeof FORSLAGSBARA_SKAL)[number];
+
+/**
+ * Sant precis när regeln fällde och varje skäl är förslagsbart. Ett enda skäl
+ * utanför listan räcker för att det fällda bara svarar med skälen: ett ja kunde
+ * då inte verkställas, eller frågan vilade på ett oläst värde. Muterar aldrig
+ * sitt indata.
+ */
+export function arForslagsbart(skal: readonly Rutinskal[]): boolean {
+  return skal.length > 0 && skal.every((s) => (FORSLAGSBARA_SKAL as readonly Rutinskal[]).includes(s));
+}
+
 /** Allt regeln prövar, läst av tjänsten under leverabelns och avtalets lås. */
 export interface Rutinindata {
   typ: Kallhandelsetyp;

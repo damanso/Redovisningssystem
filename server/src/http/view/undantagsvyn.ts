@@ -59,6 +59,7 @@ export const POSTSLAGSETIKETT: Record<Postslag, string> = {
   avslut: 'Avslut',
   scopeavgorande: 'Scopeavgörande',
   ny_bedomning: 'Ny bedömning',
+  fallt_statusbyte: 'Statusbyte att avgöra',
 };
 
 /** Mandatkällorna med FR-22:s egna ord. */
@@ -273,11 +274,30 @@ function koburetFormular(companyId: string, p: Undantagspost): Raw {
     <form method="post" action="${mal}" style="margin:0">
       <input type="hidden" name="handling" value="ja"><input type="hidden" name="approval_id" value="${p.id}">
       <button class="btn btn--primary" type="submit">Ja</button></form>
-    <form method="post" action="${mal}" style="margin:0;flex:1 1 220px">
+    ${nejformular(mal, p)}
+  </div>`;
+}
+
+/** Nej-halvan av det köburna formuläret, så att varje köburet slag har samma nej. */
+function nejformular(mal: string, p: Undantagspost): Raw {
+  return html`<form method="post" action="${mal}" style="margin:0;flex:1 1 220px">
       <input type="hidden" name="handling" value="nej"><input type="hidden" name="approval_id" value="${p.id}">
       <label class="field" style="margin:0"><span>Skäl till nej <span class="muted" style="font-weight:400">· sparas med beslutet</span></span>
         <textarea name="skal" rows="2" maxlength="300" required></textarea></label>
-      <button class="btn btn--ghost" type="submit" style="margin-top:6px">Nej</button></form>
+      <button class="btn btn--ghost" type="submit" style="margin-top:6px">Nej</button></form>`;
+}
+
+/**
+ * Det fällda rutinbytet (Story 14.4): ja och nej som de andra köburna slagen när
+ * leverabeln står kvar i stegets utgångsläge. Har läget bytt sedan förslaget kan
+ * ett ja aldrig verkställas, och då står bara nej med skäl (B-3: ingen knapp
+ * visas som bara kan ge 409). Postens text säger varför ovanför formuläret. Ett
+ * saknat fält ger aldrig en Ja-knapp.
+ */
+function falltFormular(companyId: string, p: Undantagspost): Raw {
+  if (p.statusbyte?.genomforbart === true) return koburetFormular(companyId, p);
+  return html`<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;padding:4px 16px 12px">
+    ${nejformular(`/app/c/${companyId}/uppdrag`, p)}
   </div>`;
 }
 
@@ -378,6 +398,7 @@ export const FORMULAR: Record<Postslag, (companyId: string, p: Undantagspost) =>
   avslut: koburetFormular,
   scopeavgorande: scopeformular,
   ny_bedomning: bedomningsformular,
+  fallt_statusbyte: falltFormular,
 };
 
 /** En post. Varje post renderas här och bara här. */

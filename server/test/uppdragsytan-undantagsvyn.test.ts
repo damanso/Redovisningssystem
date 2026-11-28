@@ -215,6 +215,7 @@ describe('V3 posten genom rutten', () => {
 
 describe('R4 det köburna formuläret', () => {
   it('ja, och nej med skäl före knappen', () => rena.provaKoburnaFormular());
+  it('14.4-U6: ett fällt statusbyte som inte går att verkställa har bara nej', () => rena.provaFalltFormular());
 });
 
 /** Lägets plats för ett beslut. */

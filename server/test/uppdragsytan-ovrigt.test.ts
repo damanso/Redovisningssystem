@@ -260,7 +260,7 @@ describe('T läsvägen: postslaget ovrigt_beslut', () => {
   }, LANG);
 
   it('T6 (ren) listorna och koburetSlag är slagets enda regel', () => {
-    expect(POSTSLAG).toEqual(['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut', 'scopeavgorande', 'ny_bedomning']);
+    expect(POSTSLAG).toEqual(['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut', 'scopeavgorande', 'ny_bedomning', 'fallt_statusbyte']);
     expect(KOBURNA_SLAG.ovrigt_beslut).toEqual(['registrera_uppdragsbeslut']);
     expect(UNDANTAG_ATGARDER).toContain('registrera_uppdragsbeslut');
     const slag = (action: string, input: Record<string, unknown> = {}) => koburetSlag({ action, input });
