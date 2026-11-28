@@ -740,7 +740,8 @@ describe('Rena regler och beskrivningar utan klocka eller databas', () => {
     const forslag = RutinforslagSchema.parse({ contract_id: '00000000-0000-4000-8000-000000000001', leverabel_kod: 'L1', kallhandelse_typ: 'transmittal',
       handling_sort: 'mejl', handling_identitet: '<overlamning-L1@nvr.se>', handling_kalla: 'gmail:locollabs', handelse_datum: '2026-09-12',
       kallhandelse_ref: 'mejl:overlamning-L1@nvr.se', rutinskal: ['signal_tand'] });
-    const fallt = beskrivFalltStatusbyte({ kopost: { ...kopost, action: 'registrera_fallt_rutinbyte', input: forslag }, uppdrag, forslag, lage: 'pagar' }, bas, tid);
+    const lage = { leverabel_id: 'l', status: 'pagar', godkannare: 'Styrgruppen', handling_lankad: false, handling_utanfor_sparr: false, handling_registerkopia: false };
+    const fallt = beskrivFalltStatusbyte({ kopost: { ...kopost, action: 'registrera_fallt_rutinbyte', input: forslag }, uppdrag, forslag, lage }, bas, tid);
     expect(fallt.forslag.varde).toEqual({ fran: 'L1 · pågår', till: 'levererad', belopp_ore: null }); expect(fallt.skal.lage).toBe('last');
     for (const p of [baseline, kostnad, avslut, signal, fallt]) for (const v of [p.uppdrag, p.forslag, p.skal, p.kallor]) arLasvarde(v);
   });

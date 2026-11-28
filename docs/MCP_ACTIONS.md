@@ -2165,7 +2165,11 @@ står kvar oförändrade.
   ingenting skrivs. **foreslagen**: regeln fällde med bara förslagsbara skäl
   (obehörig godkännare, tänd signal, tänd indikator), och källhändelsen köas som
   ett beslutsförslag till David. Svaret bär leverabelns kod, dess läge, regelns
-  skäl och köpostens id; köposten och dess auditrad är det enda som skrivs.
+  skäl och köpostens id; köposten och dess auditrad är det enda som skrivs. Ett
+  förslag vars ja redan då inte går att verkställa köas aldrig: en handling som
+  inte kan länkas ger 409 **utanfor_sparr** (svepet har sett filen utanför
+  spärrmappen) eller **referens_finns_redan** (handlingens id är avtalets
+  registerkopia) före varje skrivning, samma kod som den medgivna grenen får.
   **redan_foreslagen**: samma källhändelse har redan ett förslag, i något av
   förslagets lägen, och svaret bär köpostens id; ingenting skrivs. `falld`:
   övriga fällda (fel utgångsläge, saknad mottagare, oläst indikator) svarar med
@@ -2217,9 +2221,16 @@ beslutsförslag i undantagsvyn (FR-13, FR-40, FR-41). Ingen migration.
 - **Posten** har slaget **fallt_statusbyte** och fälten uppdraget, valet (stegets
   mål), varför mandatet krävs (regelns skäl i ord), förslaget (leverabelns kod
   och läge till stegets mål), källan (handlingen, dagen och, för godkännandet,
-  avsändaren och kanalen) och vad ett ja registrerar. Har leverabeln bytt läge
-  sedan förslaget säger posten det och har bara nej med skäl, eftersom ingen
-  knapp visas som bara kan ge 409.
+  avsändaren och kanalen) och vad ett ja registrerar. Har förslaget ett hinder
+  säger posten vilket, valet är bara nej med skäl, och posten har ingen
+  ja-knapp, eftersom ingen knapp visas som bara kan ge 409.
+- **Fyra kända hinder**, i prövningens ordning: **saknad_mottagare** (avtalets
+  godkännare saknas), **forslaget_inaktuellt** (leverabeln står inte längre i
+  stegets utgångsläge), **utanfor_sparr** (svepet har sett handlingens fil
+  utanför spärrmappen) och **referens_finns_redan** (handlingens id är avtalets
+  registerkopia). En och samma prövning avgör posten, verkställigheten och
+  rutinvägens kö, så ett ja erbjuds precis när det går att verkställa, och
+  rutinvägen köar aldrig ett förslag som redan har ett hinder.
 - **Ja** går genom godkännandet (bara en människa, annars 403
   human_approval_required) och verkställs efter mottagandet: statusbytet skrivs
   genom rutinvägens skrivfunktion med `registrerad_av = 'manniska'`, Davids id
@@ -2230,10 +2241,11 @@ beslutsförslag i undantagsvyn (FR-13, FR-40, FR-41). Ingen migration.
 - **Beslutsraden** i uppdragets historik har källan **koforslag** (köpostens id)
   och, vid ja, handlingen **statusbyte_registrerat** med leverabelns kod, steget,
   händelsens och referensens id och källhändelsens nyckel.
-- **Ett inaktuellt ja:** har leverabeln bytt läge när jaet verkställs ger
-  verkställigheten 409 **forslaget_inaktuellt** före varje skrivning. Köposten
-  står kvar som mottagen utan beslutsrad, svepet tar om den utan nytt ja, och
-  felet är en driftpost; jaet visas aldrig som genomfört.
+- **Ett ja som inte går att utföra:** har förslaget ett hinder när jaet
+  verkställs ger verkställigheten 409 med hindret före varje skrivning, till
+  exempel **forslaget_inaktuellt** när leverabeln bytt läge. Köposten står kvar
+  som mottagen utan beslutsrad, svepet tar om den utan nytt ja, och felet är en
+  driftpost; jaet visas aldrig som genomfört.
 - **Idempotent:** förslagets identitet är källhändelsen per leverabel. Samma
   källhändelse med ett förslag svarar **redan_foreslagen** i alla förslagets
   lägen, så ett nej förbigås aldrig av att regeln senare medger källhändelsen;

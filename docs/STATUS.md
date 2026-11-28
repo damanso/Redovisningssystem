@@ -153,6 +153,29 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-28 — 14-4-ett-fallt-rutinbyte-nar-david-som-beslutsforslag-och-hans-ja-eller-nej-registreras-med-kallan-kvar (med omtag).**
+  Ett rutinbyte som regeln fäller med förslagsbara skäl (obehörig godkännare,
+  tänd signal, tänd indikator, `FORSLAGSBARA_SKAL` i `server/src/lib/rutinregel.ts`)
+  köas av rutinvägen som mandatförslaget `registrera_fallt_rutinbyte` (sensitive,
+  tvåfas, i `MANDATATGARDER`, köas bara av rutinvägen) och svarar `foreslagen`;
+  samma källhändelse svarar `redan_foreslagen` i alla förslagets lägen, och övriga
+  fällda svarar `falld` som förut. Posten `fallt_statusbyte` i undantagsvyn har ja
+  och nej med skäl. Ja skriver bytet genom rutinvägens skrivfunktion som människa
+  med Davids id och en beslutsrad med källan `koforslag`; nej skriver bara
+  beslutsraden. Omtaget efter code-review (två fynd): posten räknade sitt ja ur
+  leverabelns läge medan verkställigheten hade fler spärrar. Nu avgör en enda
+  prövning, `provaRutinforslag` med den slutna listan `RUTINFORSLAGSHINDER`
+  (saknad mottagare, bytt läge, handling utanför spärrmappen, handling med
+  registerkopians id) och läget ur `lasRutinforslagslagen`, både postens ja,
+  verkställighetens 409 och rutinvägens kö, som aldrig köar ett förslag med hinder.
+  Åtgärdsbeskrivningarna byggs ur `RUTINSTATUSUTFALLTEXT` och hindrens lista.
+  Ingen migration (0080 och 0101 räckte), ingen rutt, inget beroende; registret
+  har 220 actions. Prov: 37 fall i `server/test/uppdragsytan-rutinforslag.test.ts`
+  (R, S, K, U, F, H, B, D) och M1–M2 i mobilprovet. `npm run typecheck` gav inga
+  fel, och hela `npm test` gav `Test Files 228 passed (228)`, `Tests 4689 passed (4689)`.
+  `npm run build` är inte kört (nekas i kedjan). Inga `RESTER`- och inga
+  `UTANFÖR`-rader. Kvar utanför repot: Hermes prov kontrollytan måste känna
+  postslaget `fallt_statusbyte` innan Story 14.2 lämnar källhändelser.
 - **2026-11-28 — 6-3-modulens-tomlagen-sager-vad-tomheten-betyder (med omtag).**
   Omtaget (code-review, tre fynd [High], samma fel): historikens tomläge på
   Bedömning länkade till `#satt-bedomningen`, som bara ritades med avtal. Målet

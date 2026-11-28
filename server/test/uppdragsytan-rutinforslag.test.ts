@@ -25,7 +25,8 @@ import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js'
 import { withTenantTransaction } from '../src/db/tx.js';
 import { upsertSvepvarden } from '../src/services/uppdragSvep.js';
 import {
-  RutinforslagSchema, kallhandelseUrForslag, verkstallRutinforslag, type Kallhandelse, type Rutinforslag,
+  RUTINFORSLAGSHINDER, RUTINSTATUSUTFALLTEXT, RutinforslagSchema, kallhandelseUrForslag, provaRutinforslag, verkstallRutinforslag,
+  type Kallhandelse, type Rutinforslag, type Rutinforslagshinder, type Rutinforslagslage,
 } from '../src/services/uppdragStatus.js';
 
 // ---------------------------------------------------------------------------
@@ -485,9 +486,12 @@ describe('Story 14.4: ja och nej genom husets mekanism', () => {
 
 const TID = '2026-11-28T12:00:00.000Z';
 const UPPDRAG = { project_id: 'p', number: 14, name: 'NVR-001', contract_id: ETT_AVTAL.contractId, contract_name: 'Leveranskontrakt' };
-function rentUnderlag(f: Rutinforslag, lage: string) {
+// Läget utan hinder: avtalets godkännare finns, och handlingen är varken länkad, utanför spärren eller registerkopian.
+const LEDIGT: Rutinforslagslage = { leverabel_id: 'l', status: 'pagar', godkannare: 'Styrgruppen',
+  handling_lankad: false, handling_utanfor_sparr: false, handling_registerkopia: false };
+function rentUnderlag(f: Rutinforslag, status: string, over: Partial<Rutinforslagslage> = {}) {
   return { kopost: { id: 'q', action: 'registrera_fallt_rutinbyte', input: f as unknown as Record<string, unknown>,
-    requested_actor: 'agent' as const, created_at: new Date(TID) }, uppdrag: UPPDRAG, forslag: f, lage };
+    requested_actor: 'agent' as const, created_at: new Date(TID) }, uppdrag: UPPDRAG, forslag: f, lage: { ...LEDIGT, status, ...over } };
 }
 function texter(p: Undantagspost): string[] {
   return [p.val.text, p.varfor_mandat, p.ja_registrerar, p.forslag.varde?.fran ?? '', p.forslag.varde?.till ?? '', p.skal.varde ?? ''];
@@ -765,6 +769,224 @@ describe('Story 14.4: den fällda grenen köar', () => {
     expect(kallbrister(femte)).toHaveLength(1);
     const andra = new Map(filer).set('services/uppdragStatus.ts', `${filer.get('services/uppdragStatus.ts')}\nawait createApproval(c);`);
     expect(kallbrister(andra)).toEqual(['statustjänsten anropar createApproval( 2 gånger']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// H: kända hinder före ett erbjudet ja (granskningens uppföljning). Felklassen:
+// posten erbjöd ja efter en egen prövning medan verkställigheten hade fler, så
+// ett ja kunde bara bli mottaget. Proven går över varje hinder i den slutna
+// listan, inte bara de två granskaren nämnde.
+// ---------------------------------------------------------------------------
+
+// Ett läge per hinder. Typen kräver en rad för varje hinder i listan.
+const HINDERLAGE: Record<Rutinforslagshinder, Partial<Rutinforslagslage>> = {
+  saknad_mottagare: { godkannare: '   ' },
+  forslaget_inaktuellt: { status: 'levererad' },
+  utanfor_sparr: { handling_lankad: true, handling_utanfor_sparr: true },
+  referens_finns_redan: { handling_registerkopia: true },
+};
+const DOKUMENT = (kod: string, driveId = `overlamning${kod}Dokument`): Kallhandelse => ({ typ: 'transmittal',
+  handling: { sort: 'drive', extern_id: driveId, extern_kalla: 'drive:locollabs' }, handelse_datum: '2026-09-12' });
+// Svepet har sett handlingens fil utanför uppdragets spärrmapp.
+async function utanforSparr(a: Avtal, driveId: string) {
+  await withAdmin((c) => c.query(`INSERT INTO uppdrag_referens (company_id, contract_id, sort, extern_id, extern_nyckel, extern_kalla, status)
+    VALUES ($1, $2, 'drive', $3, 'drive#file', 'drive:locollabs', 'utanfor_sparr')`, [companyId, a.contractId, driveId]));
+}
+// Hermes har kvitterat avtalets registerkopia med samma Drive-id som handlingen.
+async function somRegisterkopia(a: Avtal, driveId: string) {
+  const n = await withAdmin(async (c) => (await c.query(`UPDATE uppdrag_referens SET extern_id = $3
+    WHERE company_id = $1 AND contract_id = $2 AND extern_nyckel = 'registerkopia'`, [companyId, a.contractId, driveId])).rowCount);
+  expect(n, 'avtalets registerkopia').toBeGreaterThan(0);
+}
+const utanMottagare = (a: Avtal) => withAdmin((c) => c.query('UPDATE contracts SET godkannare = NULL WHERE id = $1 AND company_id = $2',
+  [a.contractId, companyId]));
+// Funktionskroppen ur källtexten: från huvudet till första raden som bara är `}`.
+function kropp(kalla: string, huvud: string): string {
+  const start = kalla.indexOf(huvud);
+  expect(start, huvud).toBeGreaterThanOrEqual(0);
+  return kalla.slice(start, kalla.indexOf('\n}\n', start));
+}
+function provningsbrister(status: string, undantagsvyn: string): string[] {
+  const brister: string[] = [];
+  const verkstall = kropp(status, 'export async function verkstallRutinforslag(');
+  if (!verkstall.includes('provaRutinforslag(')) brister.push('verkställigheten frågar inte prövningen');
+  if (/ConflictError\(\s*['"`]/.test(verkstall)) brister.push('verkställigheten har ett eget hinder');
+  const rutin = kropp(status, 'export async function registreraRutinstatus(');
+  const prov = rutin.indexOf('provaRutinforslag(');
+  if (prov === -1 || prov > rutin.indexOf('createApproval(')) brister.push('rutinvägen köar före prövningen');
+  const post = kropp(undantagsvyn, 'export function beskrivFalltStatusbyte(');
+  if (!post.includes('provaRutinforslag(') || !post.includes('statusbyte: { genomforbart: prov.genomforbart }')) {
+    brister.push('posten frågar inte prövningen');
+  }
+  if (/\bOVERGANGAR\b/.test(post)) brister.push('posten prövar läget själv');
+  return brister;
+}
+
+describe('Story 14.4: kända hinder före ett erbjudet ja', () => {
+  it('14.4-H1: en prövning ger varje känt hinder i listans ordning, och ingen annan', () => {
+    const t = forslagUr(ETT_AVTAL, 'L1', TRANSMITTAL('L1'), ['signal_tand']);
+    expect(provaRutinforslag(t, LEDIGT)).toEqual({ genomforbart: true, hinder: [], steg: { fran: 'pagar', till: 'levererad' }, mottagare: 'Styrgruppen' });
+    expect(Object.keys(HINDERLAGE).sort()).toEqual([...RUTINFORSLAGSHINDER].sort());
+    for (const h of RUTINFORSLAGSHINDER) {
+      expect(provaRutinforslag(t, { ...LEDIGT, ...HINDERLAGE[h] }), h).toMatchObject({ genomforbart: false, hinder: [h] });
+    }
+    expect(provaRutinforslag(t, { ...LEDIGT, godkannare: null, status: 'ej_paborjad', handling_registerkopia: true }).hinder)
+      .toEqual(['saknad_mottagare', 'forslaget_inaktuellt', 'referens_finns_redan']);
+    expect(provaRutinforslag(t, { ...LEDIGT, godkannare: null }).hinder).toEqual(['saknad_mottagare']);
+    // Negativa kontroller: en länkad handling inom spärren återanvänds också när registerkopian bär samma id,
+    // och mottagaren är avtalets godkännare trimmad.
+    expect(provaRutinforslag(t, { ...LEDIGT, handling_lankad: true, handling_registerkopia: true }).genomforbart).toBe(true);
+    expect(provaRutinforslag(t, { ...LEDIGT, godkannare: '  Styrgruppen ' })).toMatchObject({ genomforbart: true, mottagare: 'Styrgruppen' });
+    const g = forslagUr(ETT_AVTAL, 'L2', GODKANNANDE('L2', 'Eva Larsson'), ['obehorig_godkannare']);
+    expect(provaRutinforslag(g, { ...LEDIGT, status: 'levererad' })).toMatchObject({ genomforbart: true, steg: { fran: 'levererad', till: 'godkand' } });
+    expect(provaRutinforslag(g, LEDIGT).hinder).toEqual(['forslaget_inaktuellt']);
+  });
+
+  it('14.4-H2: posten erbjuder ja precis när prövningen saknar hinder, och säger vilket hinder annars', () => {
+    const t = forslagUr(ETT_AVTAL, 'L1', TRANSMITTAL('L1'), ['signal_tand']);
+    const fri = beskrivFalltStatusbyte(rentUnderlag(t, 'pagar'), '/app/c/bolag', TID);
+    expect(fri.statusbyte).toEqual({ genomforbart: true });
+    expect(fri.val.text.startsWith('Registrera L1')).toBe(true);
+    const skal = new Set<string>();
+    for (const h of RUTINFORSLAGSHINDER) {
+      const p = beskrivFalltStatusbyte(rentUnderlag(t, 'pagar', HINDERLAGE[h]), '/app/c/bolag', TID);
+      expect(p.statusbyte, h).toEqual({ genomforbart: false });
+      expect(p.ja_registrerar.startsWith('Ett ja kan inte verkställas'), h).toBe(true);
+      // Valet erbjuder inte heller ett ja i text.
+      expect(p.val.text.startsWith('Säg nej med skäl'), h).toBe(true);
+      expect(p.ja_registrerar.endsWith(BESLUTSRADEN), h).toBe(true);
+      expect(p.skal.lage, h).toBe('last');
+      expect(p.skal.varde, h).toContain('overlamning-L1@nvr.se');
+      expect(p.skal.varde, h).not.toBe(fri.skal.varde);
+      skal.add(p.skal.varde!);
+      for (const text of texter(p)) {
+        expect(text, h).not.toContain('%');
+        for (const kod of RUTINFORSLAGSHINDER) expect(text, `${h}: ${kod}`).not.toContain(kod);
+      }
+    }
+    // Varje hinder säger sitt eget skäl.
+    expect(skal.size).toBe(RUTINFORSLAGSHINDER.length);
+  });
+
+  it('14.4-H3: varje hinder som uppstår efter köandet ger en post utan ja, och ett ja som ändå når kärnan står kvar som mottaget', async () => {
+    const fall: Array<[Rutinforslagshinder | null, Kallhandelse, (a: Avtal) => Promise<unknown>]> = [
+      [null, DOKUMENT('L1'), async () => undefined],
+      ['saknad_mottagare', TRANSMITTAL('L1'), utanMottagare],
+      ['forslaget_inaktuellt', TRANSMITTAL('L1'), (a) => overlamna(a, 'L1')],
+      ['utanfor_sparr', DOKUMENT('L1'), (a) => utanforSparr(a, 'overlamningL1Dokument')],
+      ['referens_finns_redan', DOKUMENT('L1'), (a) => somRegisterkopia(a, 'overlamningL1Dokument')],
+    ];
+    expect(fall.map(([h]) => h).filter((h) => h !== null).sort()).toEqual([...RUTINFORSLAGSHINDER].sort());
+    for (const [hinder, k, efter] of fall) {
+      const namn = hinder ?? 'inget hinder';
+      const a = await nyttAvtal(`14.4 H3 ${namn}`); await paborja(a, 'L1');
+      const id = await plantera(a, 'L1', k, ['signal_tand']);
+      await efter(a);
+      const p = (await undantag()).poster.find((x) => x.id === id);
+      expect(p, namn).toBeDefined();
+      expect(p!.statusbyte, namn).toEqual({ genomforbart: hinder === null });
+      const val = formularen(await artikel(id)).map((f) => (f.includes('name="handling" value="ja"') ? 'ja' : 'nej'));
+      expect(val, namn).toEqual(hinder === null ? ['ja', 'nej'] : ['nej']);
+      const fore = await sakFor(a);
+      if (hinder !== null) {
+        await expect(verkstall(forslagUr(a, 'L1', k, ['signal_tand'])), namn).rejects.toMatchObject({ status: 409, code: hinder });
+        expect(await sakFor(a), namn).toEqual(fore);
+      }
+      const res = await godkann(id);
+      if (hinder === null) {
+        // Negativ kontroll: utan hinder verkställs jaet.
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(res.body.approval.status).toBe('executed');
+        continue;
+      }
+      expect(res.status, `${namn}: ${JSON.stringify(res.body)}`).toBe(202);
+      expect(await kopost(id), namn).toMatchObject({ status: 'approved', result: null });
+      expect((await beslutsrader(a)).filter((r) => r.approval_id === id), namn).toEqual([]);
+      expect(await sakFor(a), namn).toEqual(fore);
+    }
+  });
+
+  it('14.4-H4: rutinvägen köar aldrig ett förslag vars ja redan vid köandet inte går att verkställa', async () => {
+    const fall = [['utanfor_sparr', utanforSparr], ['referens_finns_redan', somRegisterkopia]] as const;
+    for (const [hinder, forbered] of fall) {
+      const a = await rutinavtal(`14.4 H4 ${hinder}`); await paborja(a, 'L1'); await tandSignal(a);
+      await forbered(a, 'overlamningL1Dokument');
+      const fore = { sak: await saklage(a), koposter: await koposter() };
+      const res = await rutin(a, 'L1', DOKUMENT('L1'));
+      expect(res.status, JSON.stringify(res.body)).toBe(409);
+      expect(res.body.error).toBe(hinder);
+      expect({ sak: await saklage(a), koposter: await koposter() }).toEqual(fore);
+      // Samma handling utan signal: den medgivna grenen fäller med samma kod (regression).
+      const b = await rutinavtal(`14.4 H4 ${hinder} medgiven`); await paborja(b, 'L1');
+      await forbered(b, 'overlamningL1Dokument');
+      const medgiven = await rutin(b, 'L1', DOKUMENT('L1'));
+      expect(medgiven.status, JSON.stringify(medgiven.body)).toBe(409);
+      expect(medgiven.body.error).toBe(hinder);
+      // Positiv kontroll: en annan handling i samma avtal blir ett förslag.
+      const annan = await rutin(a, 'L1', DOKUMENT('L1', 'annanOverlamningL1'));
+      expect(annan.body.result, JSON.stringify(annan.body)).toMatchObject({ utfall: 'foreslagen', skal: ['signal_tand'] });
+    }
+  });
+
+  it('14.4-H5: verkställigheten, rutinvägens kö och posten frågar samma prövning', async () => {
+    const status = await readFile(new URL('../src/services/uppdragStatus.ts', import.meta.url), 'utf8');
+    const undantagsvyn = await readFile(new URL('../src/services/uppdragUndantag.ts', import.meta.url), 'utf8');
+    expect(provningsbrister(status, undantagsvyn)).toEqual([]);
+    // Negativa kontroller i minnet: ett eget hinder i verkställigheten och en egen lägesprövning i posten.
+    const egetHinder = status.replace('export async function verkstallRutinforslag(',
+      "export async function verkstallRutinforslag(\n  throw new ConflictError('eget', 'x');");
+    expect(provningsbrister(egetHinder, undantagsvyn)).toEqual(['verkställigheten har ett eget hinder']);
+    const egenProvning = undantagsvyn.replace('statusbyte: { genomforbart: prov.genomforbart }',
+      "statusbyte: { genomforbart: u.lage.status === 'pagar' }");
+    expect(egenProvning).not.toBe(undantagsvyn);
+    expect(provningsbrister(status, egenProvning)).toEqual(['posten frågar inte prövningen']);
+    const egetSteg = undantagsvyn.replace('export function beskrivFalltStatusbyte(',
+      'export function beskrivFalltStatusbyte(\n  const x = OVERGANGAR[0];');
+    expect(provningsbrister(status, egetSteg)).toEqual(['posten prövar läget själv']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// B: åtgärdernas beskrivningar följer kontraktet (granskningens uppföljning).
+// Felklassen: texten som anroparna läser lovade färre utfall än tjänsten svarar
+// med. Beskrivningarna läser nu de slutna listorna, och provet går över dem.
+// ---------------------------------------------------------------------------
+
+/** Orden i listan som texten inte nämner som hela ord (`redan_registrerad` räknas inte som `registrerad`). */
+function onamnda(text: string, ord: readonly string[]): string[] {
+  return ord.filter((o) => !new RegExp(`(?<![a-z_])${o}(?![a-z_])`).test(text));
+}
+
+describe('Story 14.4: åtgärdernas beskrivningar följer kontraktet', () => {
+  it('14.4-B1: beskrivningarna i registret och manifestet nämner varje utfall och varje hinder', async () => {
+    expect(Object.keys(RUTINSTATUSUTFALLTEXT).sort()).toEqual(['falld', 'foreslagen', 'redan_foreslagen', 'redan_registrerad', 'registrerad']);
+    const rutinen = getAction('registrera_rutinstatus')?.description ?? '';
+    expect(onamnda(rutinen, Object.keys(RUTINSTATUSUTFALLTEXT))).toEqual([]);
+    for (const text of Object.values(RUTINSTATUSUTFALLTEXT)) expect(rutinen).toContain(text);
+    expect(onamnda(rutinen, ['utanfor_sparr', 'referens_finns_redan'])).toEqual([]);
+    const forslaget = getAction('registrera_fallt_rutinbyte')?.description ?? '';
+    expect(onamnda(forslaget, RUTINFORSLAGSHINDER)).toEqual([]);
+    // Manifestet, som Hermes och MCP-verktygen läser, bär samma text.
+    const res = await api.get(`${co()}/actions`).set(auth());
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const manifest = res.body.actions as Array<{ name: string; description?: string }>;
+    expect(manifest.find((x) => x.name === 'registrera_rutinstatus')?.description).toBe(rutinen);
+    expect(manifest.find((x) => x.name === 'registrera_fallt_rutinbyte')?.description).toBe(forslaget);
+    // Negativ kontroll: 14.1:s beskrivning nämnde bara det fällda och fälls.
+    const fore = 'Registrerar bara det rutinregeln medger, svarar falld med skälen annars och tar aldrig emot ett läge.';
+    expect(onamnda(fore, Object.keys(RUTINSTATUSUTFALLTEXT))).toEqual(['registrerad', 'redan_registrerad', 'foreslagen', 'redan_foreslagen']);
+  });
+
+  it('14.4-B2: åtgärdsdokumentet nämner rutinvägens varje utfall och förslagets varje hinder', async () => {
+    const doc = await readFile(new URL('../../docs/MCP_ACTIONS.md', import.meta.url), 'utf8');
+    const del = (rubrik: string) => {
+      const start = doc.indexOf(rubrik);
+      expect(start, rubrik).toBeGreaterThanOrEqual(0);
+      return doc.slice(start + rubrik.length).split(/\n#{2,3} /)[0]!;
+    };
+    expect(onamnda(del('### Rutinvägen (Story 14.1)'), [...Object.keys(RUTINSTATUSUTFALLTEXT), 'utanfor_sparr', 'referens_finns_redan'])).toEqual([]);
+    expect(onamnda(del('### Det fällda rutinbytet (Story 14.4)'), RUTINFORSLAGSHINDER)).toEqual([]);
   });
 });
 

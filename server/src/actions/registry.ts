@@ -76,7 +76,7 @@ import {
 } from '../services/uppdragDokument.js';
 import {
   GODKANNANDEKANALER, STATUSUTFALL, bekraftaStatusbyte, OVERLAMNINGSHANDLINGAR, godkannLeverabel, paborjaLeverabel,
-  registreraRutinstatus, RutinforslagSchema, verkstallRutinforslag,
+  registreraRutinstatus, RutinforslagSchema, verkstallRutinforslag, RUTINFORSLAGSHINDER, RUTINSTATUSUTFALLTEXT,
 } from '../services/uppdragStatus.js';
 import { kanonisktReferensId, referensFormFel } from '../lib/referens.js';
 import { avslutaUppdrag } from '../services/uppdragAvslut.js';
@@ -2238,6 +2238,7 @@ export const ACTIONS: readonly ActionDef<never>[] = [
   // målläge: målet läses ur regelns steg för källhändelsens typ. Det fällda
   // ändrar aldrig sakläget och blir aldrig ett tyst byte: med förslagsbara skäl
   // köas det som ett beslutsförslag till David (Story 14.4, åtgärden nedan),
+  // utom när ett ja redan då inte går att verkställa (409 med hindret), och
   // annars svarar det `falld` med skälen. De tre människospärrade åtgärderna
   // ovan står kvar oförändrade. Den här är `write` utan människospärr och utan
   // egen kö: regeln beslutar, inte anroparen.
@@ -2245,9 +2246,12 @@ export const ACTIONS: readonly ActionDef<never>[] = [
   def({
     name: 'registrera_rutinstatus',
     title: 'Registrera ett rutinmässigt statusbyte ur sin källhändelse',
+    // Utfallen läses ur tjänstens uttömmande lista, så att beskrivningen aldrig
+    // lovar färre utfall än tjänsten svarar med.
     description: 'Anropas av Hermes med en källhändelse: ett överlämningsmejl eller överlämningsdokument, '
-      + 'eller ett godkännande från avtalets godkännare. Registrerar bara det rutinregeln medger, '
-      + 'svarar falld med skälen annars och tar aldrig emot ett läge.',
+      + 'eller ett godkännande från avtalets godkännare. Registrerar bara det rutinregeln medger och tar aldrig emot ett läge. '
+      + `Svarar ${Object.entries(RUTINSTATUSUTFALLTEXT).map(([utfall, text]) => `${utfall} när ${text}`).join('; ')}. `
+      + 'En handling som inte kan länkas ger 409 utanfor_sparr eller referens_finns_redan före varje skrivning.',
     sensitivity: 'write',
     inputSchema: z
       .object({
@@ -2282,9 +2286,11 @@ export const ACTIONS: readonly ActionDef<never>[] = [
   def({
     name: 'registrera_fallt_rutinbyte',
     title: 'Registrera ett fällt rutinbyte efter Davids ja',
+    // Hindren läses ur tjänstens slutna lista, samma som prövningen.
     description: 'Ett statusbyte som rutinregeln höll tillbaka. Köas bara av registrera_rutinstatus. '
-      + 'Ja registrerar bytet med handlingen som referens och David som bekräftare; '
-      + 'nej registreras med skäl och ändrar inget läge.',
+      + 'Ja registrerar bytet med handlingen som referens och David som bekräftare; ett ja som inte går att verkställa '
+      + `(409 ${RUTINFORSLAGSHINDER.join(', ')} före varje skrivning) står kvar som mottaget, och undantagsvyn visar då bara nej. `
+      + 'Nej registreras med skäl och ändrar inget läge.',
     sensitivity: 'sensitive',
     inputSchema: RutinforslagSchema,
     koasAvSvepet: () => true,
