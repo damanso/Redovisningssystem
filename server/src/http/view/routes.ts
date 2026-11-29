@@ -28,7 +28,7 @@ import { forslagskort, avgjordRad, utanUuid } from '../../services/approvalSumma
 import { approveAction, executeAction, rejectApproval, type ActionResult } from '../../actions/execute.js';
 import { getAction } from '../../actions/registry.js';
 import { vatReport } from '../../services/accounting/vatReport.js';
-import { accountsPayableAging, accountsReceivableAging, balanceSheet, cashFlow, dashboard, generalLedger, incomeStatement, liquidityForecast, monthlyRevenue, type LiquiditySourceStatus } from '../../services/reports.js';
+import { accountsPayableAging, accountsReceivableAging, balanceSheet, cashFlow, dashboard, generalLedger, incomeStatement, liquidityByMonth, liquidityForecast, monthlyRevenue, type LiquiditySourceStatus } from '../../services/reports.js';
 import { listSupplierInvoices } from '../../services/supplierInvoices.js';
 import { listRecurringInvoices } from '../../services/recurringInvoices.js';
 import { getProject, listProjects, listTimeEntries, TILLATNA_BYTEN, type TimeEntryLink, type TimeEntryStatus } from '../../services/projects.js';
@@ -130,6 +130,7 @@ import {
   klausullank, kontraktsrytmpanel, leveranskartapanel, utkastpanel, utkastpekare, verbattribut, versionspanel,
 } from './uppdragKontraktet.js';
 import { kostnadstackning } from './kostnadstackning.js';
+import { likviditet } from './likviditet.js';
 
 // En väg in för varje fångstmening i tomlägen och hintar (FR-31): de fem ytorna
 // (Idag, Relationer, åtagandevyn, Lova något och kundkortets Åtaganden) skriver
@@ -9161,6 +9162,7 @@ viewRouter.post('/c/:companyId/crm/personer/namn', page(async (req, res) => {
 
 viewRouter.get('/c/:companyId/steering', pageFor('steering', 'Styrning', async (client, companyId) => {
   const s = await steeringOverview(client, companyId);
+  const l = await liquidityByMonth(client, companyId, s.as_of);
   const top = s.concentration.customers[0];
   const risk = (s.concentration.top_share_permille ?? 0) >= 500;
   return html`<div class="page-head"><div>${eyebrow('Styrning')}<h1>Hur vi ligger till</h1>
@@ -9189,7 +9191,8 @@ viewRouter.get('/c/:companyId/steering', pageFor('steering', 'Styrning', async (
               <td class="num">${pct(c.share_permille)}${c.share_permille >= 500 ? html` ${chip('Stor andel', 'neg', '!')}` : ''}</td></tr>`)}
             </tbody></table></div>`
     }
-    ${kostnadstackning(s)}`;
+    ${kostnadstackning(s)}
+    ${likviditet(companyId, l)}`;
 }));
 
 // Avancerad analys: nyckeltal, toppkunder och kostnadsfördelning för perioden.

@@ -153,6 +153,29 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — Story 6.3 (crm): likviditeten de kommande tre månaderna i styrvyn (FR-44):**
+  den nya rena vymodulen `server/src/http/view/likviditet.ts` (UX K11) ritar
+  nyckeltalen Första underskott och Behov under horisonten, månadstabellen per
+  kalendermånad med caption och tecknet som text, färskhetsraden, den obelagda
+  tabellen «Räknas inte in — saknar belagd tidpunkt» med källa, belopp, skäl och
+  underlagets reservation, och länken till kassaflödesvyn. Styrvyns rutt läser
+  `liquidityByMonth` för samma dag som kostnadstäckningen (`s.as_of`), samma
+  funktion som läsåtgärden `liquidity_by_month`, och ritar avsnittet direkt
+  efter den. Tre lägen: underskott med månad och belopp; okänt med en rad per
+  okänd källa, Okänt i ord för ett saknat saldo och «ofullständigt» efter ett
+  känt; inget underskott i ord och i det lugna chippet. Det obelagda visas i
+  varje läge, alla elva rader. Prov: `steering-liquidity` L1–L9 (renderaren,
+  med negativa kontroller för ett saknat saldo ritat som 0,00, saldot 0 i
+  stället för null, det obelagda bortklippt och telefonformen) och S1–S3
+  (styrvyns sida). Ingen migration, åtgärd, tabell, miljövariabel eller
+  CSS-klass. Kört: `npm run typecheck` (båda tsconfig) ren; `npm test --
+  steering-liquidity` rött och grönt per uppgift (till sist `67 passed (67)`);
+  grannproven i regressionsytan `Test Files 37 passed (37)`, `Tests 1441
+  passed (1441)`; hela `npm test` efter sista kodändringen `Test Files 233
+  passed (233)`, `Tests 4854 passed (4854)`, exit 0, 1305.56 s. **Inte
+  kört:** `npm run build`, och ingen webbläsare på 390 px (telefonformen
+  prövas på markupen med `staplabaraTabeller`).
+
 - **2026-11-29 — 7-1-underlaget-visas-dar-signalen-tands-och-avgors (omtag efter granskningen).**
   Två fynd (Medium) med samma felklass: ett avgörandes underlag lästes ur
   signalen. Sedan 7.1 kan ett avgörande vila på ett annat underlag än signalen
