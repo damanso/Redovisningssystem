@@ -32,6 +32,18 @@ import { beslutsraderFor, delversioner, iltUppdrag, kopostInput, ovrigtFraga, ty
 import { ersattning, fragaUtanTimmar, tillstand } from './kompletteringRigg.js';
 import { amount } from '../src/http/view/html.js';
 import { saBedomningsrytm } from './bedomningsrytmHelper.js';
+import { withTenantTransaction } from '../src/db/tx.js';
+import { createApproval } from '../src/services/approvals.js';
+
+/**
+ * Story 8.1: ett avslutsförslag som en människa köade före avslutsregeln. Regeln
+ * fäller numera förslaget före kön när en leverabel är öppen; provet behöver bara
+ * en väntande köpost, med samma aktör som anropet den ersätter.
+ */
+async function planteraAvslut(b: Bolag, projektId: string): Promise<string> {
+  return withTenantTransaction(b.user.userId, b.id, async (db) =>
+    (await createApproval(db, b.id, b.user.userId, 'human', 'avsluta_uppdrag', { project_id: projektId })).id);
+}
 
 const REGELN = 'Varje kostnadsbindning och baselineändring kräver ditt godkännande, oavsett storlek. Betalning registreras först med din bekräftelse enligt K5.';
 const INGET_KRAVER = 'Inget kräver ditt mandat i det underlag som lästs';
@@ -69,7 +81,7 @@ beforeAll(async () => {
   const u = await frisktUppdrag(ofullstMedPost, 'Med post');
   await svep(ofullstMedPost);
   await utanKalla(ofullstMedPost, u.contractId, 'ovrigt');
-  ofullstMedPostKo = await koa(ofullstMedPost, 'avsluta_uppdrag', { project_id: u.projektId });
+  ofullstMedPostKo = await planteraAvslut(ofullstMedPost, u.projektId);
 
   utan = await nyttBolag('Undantagsvyn utan uppdrag');
 
@@ -241,7 +253,7 @@ describe('V4 ja och nej', () => {
     jaPost = await koa(jaBolag, 'upsert_contract_part', nyVersion(jaUppdrag.contractId));
     nejBolag = await nyttBolag('Undantagsvyn nej');
     nejUppdrag = await frisktUppdrag(nejBolag, 'Nej');
-    nejPost = await koa(nejBolag, 'avsluta_uppdrag', { project_id: nejUppdrag.projektId });
+    nejPost = await planteraAvslut(nejBolag, nejUppdrag.projektId);
   }, 60_000);
 
   it('(a) ja på en baselineändring verkställs och leder till beslutets plats', async () => {
@@ -285,7 +297,7 @@ describe('V4 ja och nej', () => {
   it('(d) ett tomt skäl ger ?fel= och lämnar posten kvar', async () => {
     const b = await nyttBolag('Undantagsvyn tomt skäl');
     const u = await frisktUppdrag(b, 'Tomt skäl');
-    const q = await koa(b, 'avsluta_uppdrag', { project_id: u.projektId });
+    const q = await planteraAvslut(b, u.projektId);
     for (const skal of ['', '   ']) {
       const res = await posta(b, { handling: 'nej', approval_id: q, skal });
       expect(res.status).toBe(302);
@@ -324,7 +336,7 @@ describe('V4 ja och nej', () => {
   it('(g) agenten kan varken säga ja eller nej — i vyn eller genom REST', async () => {
     const b = await nyttBolag('Undantagsvyn agent');
     const u = await frisktUppdrag(b, 'Agent');
-    const q = await koa(b, 'avsluta_uppdrag', { project_id: u.projektId });
+    const q = await planteraAvslut(b, u.projektId);
     const vyns = await api.post(vy(b)).set(b.agent).type('form').send({ handling: 'ja', approval_id: q });
     expect(vyns.status).toBe(302);
     expect(vyns.headers.location).toBe('/app/login');

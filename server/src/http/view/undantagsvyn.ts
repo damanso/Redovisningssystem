@@ -306,6 +306,40 @@ function falltFormular(companyId: string, p: Undantagspost): Raw {
 }
 
 /**
+ * Story 8.1: avslutet. Ja bara när avslutsregeln släpper (`genomforbart`, samma
+ * regel som förprövningen och verkställigheten); annars står bara nej med skäl
+ * (B-3: ingen knapp som bara kan ge 409). Ett saknat fält ger aldrig en Ja-knapp.
+ */
+function avslutFormular(companyId: string, p: Undantagspost): Raw {
+  if (p.avslut?.genomforbart === true) return koburetFormular(companyId, p);
+  return html`<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;padding:4px 16px 12px">
+    ${nejformular(`/app/c/${companyId}/uppdrag`, p)}
+  </div>`;
+}
+
+/**
+ * Story 8.1: registrets läge per leverabel i avslutsposten, så att David avgör
+ * avslutet där han ser registret. Koden, namnet när avtalsdelen har ett, och
+ * läget i ord. Med fler än ett avtal står leverablerna under sitt avtals namn,
+ * som en lista i listan, så att skärmläsaren hör vilket avtal raden hör till.
+ */
+function registret(a: NonNullable<Undantagspost['avslut']>): Raw | string {
+  if (a.leverabler.length === 0) return 'Uppdraget har inga leverabler i registret.';
+  const rad = (l: (typeof a.leverabler)[number]): Raw =>
+    html`<li><span class="code">${l.kod}</span>${l.namn === null ? '' : html` ${l.namn}`} <span class="muted">· ${l.lage_ord}</span></li>`;
+  const avtal: Array<{ namn: string; rader: typeof a.leverabler }> = [];
+  for (const l of a.leverabler) {
+    const sista = avtal.at(-1);
+    if (sista?.namn === l.contract_name) sista.rader.push(l);
+    else avtal.push({ namn: l.contract_name, rader: [l] });
+  }
+  if (avtal.length === 1) return html`<ul style="margin:0;padding-left:18px">${a.leverabler.map(rad)}</ul>`;
+  return html`<ul style="margin:0;padding:0;list-style:none">${avtal.map((x) => html`<li style="margin-top:4px">
+    <span style="font-weight:550;color:var(--ink-2)">${x.namn}</span>
+    <ul style="margin:2px 0 0;padding-left:18px">${x.rader.map(rad)}</ul></li>`)}</ul>`;
+}
+
+/**
  * Kompletteringen (Story 1.15, FR-41 punkt 2): Davids timmar till
  * `komplettera_beslutsforslag`. Fältet är förifyllt med förslagets timmar när de
  * finns, så att den som vill ha nya värden bara trycker. `value` byggs som ett
@@ -399,7 +433,7 @@ export const FORMULAR: Record<Postslag, (companyId: string, p: Undantagspost) =>
   baselineandring: koburetFormular,
   kostnadsbindning: koburetFormular,
   ovrigt_beslut: ovrigtFormular,
-  avslut: koburetFormular,
+  avslut: avslutFormular,
   scopeavgorande: scopeformular,
   ny_bedomning: bedomningsformular,
   fallt_statusbyte: falltFormular,
@@ -417,6 +451,7 @@ function postkort(companyId: string, p: Undantagspost, idag: string): Raw {
         ${faltet('Varför ditt mandat krävs', 'varfor', p.varfor_mandat)}
         ${faltet('Förslaget', 'forslag', lasvardetext(p.forslag, idag, (f) => html`${f.fran === null ? '' : html`${f.fran} → `}${f.till}${
           f.belopp_ore === null ? '' : html` · ${kronor(f.belopp_ore)}`}`))}
+        ${p.avslut ? faltet('Registret', 'register', registret(p.avslut)) : ''}
         ${faltet('Skälen', 'skal', lasvardetext(p.skal, idag, (s) => s))}
         ${faltet('Källorna', 'kallor', lasvardetext(p.kallor, idag, (ks) => html`<ul style="margin:0;padding-left:18px">${
           ks.map((k) => html`<li>${kallrad(k, idag)}</li>`)}</ul>`))}

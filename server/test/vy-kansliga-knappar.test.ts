@@ -298,12 +298,17 @@ function harledning(kallor: Map<string, string>, namn: Set<string>): { nycklar: 
 
 type Vyrigg = {
   bolag: string; userId: string; fy: string; kund: string; leverantor: string;
-  faktura: string; kvitto: string; relationA: string; relationB: string;
+  faktura: string; kvitto: string; relationA: string; relationB: string; projekt: string;
 };
 type Postfall = {
   nyckel: string; atgard: string;
   vagar: (rigg: Vyrigg) => string[];
   formular: (rigg: Vyrigg) => Record<string, string>;
+  /**
+   * Story 8.1: platsen dit ett köat förslag leder när den inte är Att göra.
+   * Avslutet avgörs i undantagsvyn (B-3, `runViewAction`:s `vantande`).
+   */
+  vantande?: (rigg: Vyrigg) => string;
 };
 const POSTFALL: Postfall[] = [
   { nyckel: '/c/:companyId/annual/pf', atgard: 'book_periodiseringsfond', vagar: (r) => [`/app/c/${r.bolag}/annual/pf`], formular: (r) => ({ fy: r.fy, amount_kr: '1000' }) },
@@ -318,6 +323,9 @@ const POSTFALL: Postfall[] = [
   { nyckel: '/c/:companyId/receipts/:receiptId/book', atgard: 'book_receipt', vagar: (r) => [`/app/c/${r.bolag}/receipts/${r.kvitto}/book`], formular: () => ({}) },
   { nyckel: '/c/:companyId/relations/purge', atgard: 'purge_crm_data', vagar: (r) => [`/app/c/${r.bolag}/relations/purge`], formular: () => ({}) },
   { nyckel: '/c/:companyId/relations/:id/merge', atgard: 'merge_crm_organizations', vagar: (r) => [`/app/c/${r.bolag}/relations/${r.relationA}/merge`], formular: (r) => ({ merge_id: r.relationB }) },
+  // Story 8.1: avslutet föreslås från Leveranserna genom Lägets rutt och avgörs i undantagsvyn.
+  { nyckel: '/c/:companyId/projects/:projectId/laget', atgard: 'avsluta_uppdrag', vagar: (r) => [`/app/c/${r.bolag}/projects/${r.projekt}/laget`],
+    formular: () => ({ handling: 'avsluta' }), vantande: (r) => `/app/c/${r.bolag}/uppdrag` },
 ];
 
 describe('Härledningen av vyns känsliga rutter (Story 1.12)', () => {
@@ -388,7 +396,7 @@ async function provaKansligRutt(fraga: Pick<ReturnType<typeof supertest>, 'post'
       const audit = await withAdmin(async (c) => (await c.query<{ action: string; entity_id: string | null }>(
         'SELECT action, entity_id FROM audit_log WHERE company_id = $1 AND id > $2 ORDER BY id', [rigg.bolag, fore.audit])).rows);
       if (res.status !== 302 && res.status !== 303) brister.push(`status ${vag}: ${res.status} ${res.text}`);
-      if (res.headers.location !== `/app/c/${rigg.bolag}/approvals`) brister.push(`redirect ${vag}: ${res.headers.location}`);
+      if (res.headers.location !== (fall.vantande?.(rigg) ?? `/app/c/${rigg.bolag}/approvals`)) brister.push(`redirect ${vag}: ${res.headers.location}`);
       if (nya.length !== 1) brister.push(`köpost ${vag}: ${nya.length} nya väntande ${fall.atgard}`);
       if (efter.verifikat !== fore.verifikat) brister.push(`verifikat ${vag}: ${fore.verifikat} → ${efter.verifikat}`);
       if (efter.konton !== fore.konton) brister.push(`konton ${vag}: ${fore.konton} → ${efter.konton}`);
@@ -424,7 +432,7 @@ describe('Planterad direktbokning fälls (Story 1.12)', () => {
       lines: [{ account_number: 1930, debit_ore: 10_000_000 }, { account_number: 3001, credit_ore: 10_000_000 }],
     });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
-    rigg = { bolag, userId: user.userId, fy, kund: '', leverantor: '', faktura: '', kvitto: '', relationA: '', relationB: '' };
+    rigg = { bolag, userId: user.userId, fy, kund: '', leverantor: '', faktura: '', kvitto: '', relationA: '', relationB: '', projekt: '' };
   }, 120_000);
 
   it('VK4.1 direktbokningen ger exakt de fyra förväntade bristslagen', async () => {
@@ -435,7 +443,7 @@ describe('Planterad direktbokning fälls (Story 1.12)', () => {
 });
 
 describe('Varje känslig vyrutt köas (Story 1.12)', () => {
-  let rigg: Vyrigg = { bolag: '', userId: '', fy: '', kund: '', leverantor: '', faktura: '', kvitto: '', relationA: '', relationB: '' };
+  let rigg: Vyrigg = { bolag: '', userId: '', fy: '', kund: '', leverantor: '', faktura: '', kvitto: '', relationA: '', relationB: '', projekt: '' };
   const vy = supertest.agent(app);
   beforeAll(async () => {
     const user = await registerUser('vyknapp-harledd');
@@ -459,7 +467,12 @@ describe('Varje känslig vyrutt köas (Story 1.12)', () => {
     });
     const relationA = await skapa('upsert_crm_organization', { name: 'Vyknapp Relation A' });
     const relationB = await skapa('upsert_crm_organization', { name: 'Vyknapp Relation B' });
-    rigg = { bolag, userId: user.userId, fy, kund, leverantor, faktura, kvitto, relationA, relationB };
+    // Story 8.1: ett uppdrag med ett avtal utan leverabler, så att avslutsregeln släpper förslaget.
+    const projekt = await skapa('create_project', { name: 'Vyknapp Uppdrag' });
+    const avtal = await api.post(`/api/companies/${bolag}/actions/skapa_uppdrag`).set('Authorization', `Bearer ${user.token}`)
+      .send({ project_id: projekt, name: 'Vyknapp Avtal', signed_date: '2026-01-01' });
+    expect(avtal.status, JSON.stringify(avtal.body)).toBe(200);
+    rigg = { bolag, userId: user.userId, fy, kund, leverantor, faktura, kvitto, relationA, relationB, projekt };
     const login = await vy.post('/app/login').type('form').send({ email: user.email, password: 'mycket-hemligt-losen-123' });
     expect(login.status, login.text).toBe(302);
   }, 120_000);

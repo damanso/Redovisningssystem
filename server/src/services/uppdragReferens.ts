@@ -643,6 +643,10 @@ export type DriveRapportInput = z.input<typeof DriveRapportSchema>;
  * En upprepad skriven med samma fil-id ändrar inget. En lyckad kvittens
  * ersätter äldre oskrivna köposter, men lämnar deras frysta historik kvar.
  * Annat utfall mot skriven eller en rad utan köpost fälls (409).
+ *
+ * Story 8.1: på ett stängt uppdrag tar bara en köpost med version emot utfall
+ * (slutkopian färdigställs efter avslutet), och då skrivs bara köpostens fyra
+ * kolumner. En rad utan version fälls med 409 `uppdrag_avslutat`.
  */
 export async function rapporteraDriveKopia(
   client: PoolClient, companyId: string, input: DriveRapportInput,
@@ -661,6 +665,20 @@ export async function rapporteraDriveKopia(
   // måste läsas med en ny ögonblicksbild efter eventuell låsväntan.
   const rad = await lasKoreferens(client, companyId, data.referens_id);
   if (!rad) throw new NotFoundError('uppdrag_referens');
+  // Story 8.1 (B-17): slutkopian färdigställs efter avslutet. Statusen läses
+  // efter avtalslåset, så en samtidig stängning (samma lås i köningen) är klar.
+  // På ett stängt uppdrag tar bara registerkopians köpost med version emot
+  // utfall, och då bara i köpostens fyra kolumner (triggerns undantag i 0103).
+  const projekt = await client.query<{ status: string }>(
+    `SELECT p.status FROM contracts c
+       JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
+      WHERE c.id = $1 AND c.company_id = $2`,
+    [rad.contract_id, companyId],
+  );
+  const stangt = projekt.rows[0]?.status === 'closed';
+  if (stangt && rad.registerkopia_id === null) {
+    throw new ConflictError('uppdrag_avslutat', 'Uppdraget är avslutat, och bara registerkopians köpost tar emot utfall.');
+  }
   if (rad.ko_status === 'ersatt') return rad;
   if (rad.ko_status === null) {
     throw new ConflictError(
@@ -699,12 +717,19 @@ export async function rapporteraDriveKopia(
   }
 
   try {
+    // På ett stängt uppdrag skriver `skriven` inte `status`: den sätts till
+    // overifierad för att svepet ska verifiera filen igen, och referenser
+    // verifieras aldrig på ett stängt uppdrag. `fel` rör bara tillåtna kolumner.
     await client.query(
       data.utfall.lage === 'skriven'
-        ? `UPDATE uppdrag_referens
+        ? (stangt
+          ? `UPDATE uppdrag_referens
+                SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1
+              WHERE id = $1 AND company_id = $2`
+          : `UPDATE uppdrag_referens
               SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1,
                   status = CASE WHEN extern_id IS DISTINCT FROM $3 THEN 'overifierad' ELSE status END
-            WHERE id = $1 AND company_id = $2`
+            WHERE id = $1 AND company_id = $2`)
         : `UPDATE uppdrag_referens
               SET ko_status = 'fel', ko_fel = $3, forsok = forsok + 1
             WHERE id = $1 AND company_id = $2`,
@@ -712,8 +737,16 @@ export async function rapporteraDriveKopia(
         data.utfall.lage === 'skriven' ? data.utfall.drive_id : data.utfall.fel],
     );
     if (data.utfall.lage === 'skriven') {
+      // På ett stängt uppdrag ersätts bara äldre köposter med version: en äldre
+      // köpost utan version (uppdraget stängt med set_project_status) rörs aldrig.
       await client.query(
-        `UPDATE uppdrag_referens r SET ko_status = 'ersatt'
+        stangt
+          ? `UPDATE uppdrag_referens r SET ko_status = 'ersatt'
+              WHERE r.company_id = $1 AND r.contract_id = $2 AND r.extern_nyckel = 'registerkopia'
+                AND r.ko_status IN ('koad', 'fel') AND r.id <> $3 AND r.registerkopia_id IS NOT NULL
+                AND (SELECT k.registerversion FROM uppdrag_registerkopia k
+                      WHERE k.id = r.registerkopia_id AND k.company_id = r.company_id) < $4`
+          : `UPDATE uppdrag_referens r SET ko_status = 'ersatt'
           WHERE r.company_id = $1 AND r.contract_id = $2 AND r.extern_nyckel = 'registerkopia'
             AND r.ko_status IN ('koad', 'fel') AND r.id <> $3
             AND (r.registerkopia_id IS NULL OR (

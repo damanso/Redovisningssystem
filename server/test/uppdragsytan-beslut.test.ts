@@ -363,6 +363,8 @@ describe('P5 mottagna beslut först i svepet', () => {
   it('d avslutet verkställs innan svepet väljer öppna avtal', async () => {
     const f = await egetFall(); const annat = await nyttAvtal(user, f.bolag);
     const fore = await svepet(f); expect(fore.tackning.some((r: { contract_id: string }) => r.contract_id === f.avtal)).toBe(true);
+    // Story 8.1: verkställigheten prövar avslutsregeln, så leverablerna godkänns först.
+    await withAdmin((c) => c.query("UPDATE uppdrag_leverabel SET status='godkand' WHERE company_id=$1 AND contract_id=$2", [f.bolag, f.avtal]));
     await ko(f, 'avsluta_uppdrag', { project_id: f.projekt }, 'approved');
     const r = await svepet(f); expect(r.mottagna_beslut).toEqual({ verkstallda: 1, kvar: 0 });
     expect((await withAdmin((c) => c.query('SELECT status FROM projects WHERE id=$1', [f.projekt]))).rows[0].status).toBe('closed');

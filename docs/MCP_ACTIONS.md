@@ -1854,6 +1854,15 @@ köposten kvar.
     `fel` mot en skriven post och `skriven` med ett annat Drive-id mot en
     skriven post. Version och hash prövas under avtalslåset före det skrivna
     läget; en felaktig versionskvittens ger därför versionsfelet först.
+  - **Stängt uppdrag (Story 8.1).** Slutkopian färdigställs efter avslutet, så
+    en köpost för registerkopian med version tar emot utfall också på ett stängt
+    uppdrag. Projektets status läses efter avtalslåset. Kvittensen skriver då
+    bara `ko_status`, `ko_fel`, `forsok` och `extern_id` — `skriven` sätter
+    alltså inte referensens `status`, eftersom referenser aldrig verifieras på
+    ett stängt uppdrag — och ersätter bara äldre köposter med version.
+    Prövningarna står i samma ordning som för ett öppet uppdrag. En rad utan
+    version på ett stängt uppdrag ger **`409 uppdrag_avslutat`** före varje
+    skrivning.
 
 **Vyn:** projektsidan, Läget och undantagsvyn visar aldrig köstatus, köfel
 eller Drive-fel. Ett tekniskt fel blir en driftpost på Hermes driftyta enligt
@@ -2010,12 +2019,14 @@ skrivet före Story 5.3 saknar listan tills nästa svep.
 - **Stängda uppdrag hoppas.** `projects.status` läses FÖRE varje skrivning, så
   0068:s `vagrar_skrivning_pa_avslutat()` aldrig träffas (FR-8) — annars hade ett
   uppdrag som avslutades i går fällt hela körningen. De listas i `hoppade`, och
-  varken deras referenser eller deras köposter kommer med i arbetslistan.
-  **Detsamma gäller `drive_kopior[]`:** kön delas bara ut för öppna uppdrag, men
-  ett uppdrag kan stängas mellan två svep, och rapporten är en UPDATE på
-  `uppdrag_referens` — samma trigger. En sådan rapport hoppas och redovisas i
-  `hoppade_kopior[]` (`referens_id` + uppdraget). Köposten står kvar orörd, men
-  delas aldrig ut igen så länge uppdraget är stängt.
+  deras referenser kommer inte med i arbetslistan och verifieras aldrig.
+  **Kön delas däremot ut också för stängda uppdrag (Story 8.1, B-17):**
+  `drive_ko` bär varje köad kopia med version, så att slutkopian skrivs ur sin
+  frysta text och hash utan handpåläggning. En rapport i `drive_kopior[]` mot
+  ett stängt uppdrag tas emot för registerkopians köpost med version (bara
+  köpostens fyra kolumner skrivs, se `rapportera_drive_kopia` ovan). En rapport
+  mot en rad utan version hoppas och redovisas i `hoppade_kopior[]`
+  (`referens_id` + uppdraget); raden står kvar orörd.
 
 **Förslagen är CACHE, aldrig en åtgärd.** De rör aldrig `uppdrag_leverabel` eller `receipts`. S3.2 bekräftar statusbytet, och bindningssteget nedan köar varje kostnadsbindning för en människas godkännande (Story 1.8).
 
@@ -2351,28 +2362,47 @@ rad under tabellen som säger vad märkningen betyder — och bara när något f
 är märkt. Ingen ny yta, ingen ny CSS, inget JS: bindningskön ligger i **Att göra**
 som varje annat förslag.
 
-### Avslutet med öppna leverabler (S8.1, våg 4)
+### Avslutet och slutkopian (S8.1, våg 4, och Story 8.1)
 
 - `avsluta_uppdrag` (**sensitive**, ingen `kravManniska`) — `project_id`.
-  Avslutar uppdraget: fryser listan över det som stod öppet i
-  `contracts.avslutat_med_oppna` och stänger sedan projektet
-  (`services/uppdragAvslut.ts`). **Förslaget får köas av vem som helst — bara en
-  människa godkänner** (1E Del 4). Okänt uppdrag ger **404 `not_found`** och ett
-  redan avslutat **409 `uppdrag_redan_avslutat`**: listan är fryst historik (1E
-  §3.1) och skrivs aldrig om. Ingen migration (0068 bär både kolumnen och
-  triggern), ingen ny felkodsfamilj.
-- **Listan räknas VID GODKÄNNANDET, aldrig när förslaget läggs.** Det faller ut
-  av huset självt: `approveAction` kör handlern i godkännandetransaktionen
-  (`execute.ts`), så en leverabel som hinner bli `godkand` däremellan står inte i
-  listan. Ingen egen mekanik, och ingen egen får byggas.
-- **Ordningen är lista → stängning, i EN transaktion.** Per avtal på uppdraget
-  sätts `avslutat_med_oppna` till leverabelkoderna med status `<> 'godkand'`
-  (parametriserat, `ORDER BY kod`), med auditraden `uppdrag.avslutat_med_oppna`
-  (listan i `details`) i samma transaktion. **Tom array när inget står öppet** —
-  NULL betyder därmed "aldrig avslutad via åtgärden". Först därefter stängs
-  projektet, och 0068:s `vagrar_skrivning_pa_avslutat()` hinner alltså aldrig se
-  ett stängt uppdrag före kolumnifyllnaden. Faller något rullas hela avslutet
-  tillbaka.
+  Titeln är «Avsluta uppdraget när varje leverabel är godkänd». Avslutar
+  uppdraget: fryser listan över det som stod öppet i
+  `contracts.avslutat_med_oppna`, fryser och köar slutkopian och stänger sedan
+  projektet (`services/uppdragAvslut.ts`). **Förslaget får köas av vem som helst
+  — bara en människa godkänner** (1E Del 4).
+- **Avslutsregeln (Story 8.1, B-17).** Regeln står på ett ställe,
+  `lib/avslutsregel.ts`, och läses genom `lasAvslutsunderlag`. Står någon
+  leverabel i ett annat läge än `godkand` fälls förslaget med
+  **`409 avslutsregel_obeslutad`**, och meddelandet räknar upp de öppna
+  leverablerna med läget i ord. Regeln prövas **när förslaget läggs** — i
+  kärnan, före kön, genom åtgärdens deklarativa fält `provaForslag`, så att ett
+  fällt förslag varken blir en köpost eller en auditrad, från REST, MCP och vyn,
+  för människa och agent — och **igen i verkställigheten**, efter projektlåset
+  och före varje skrivning, eftersom en leverabel kan ha blivit öppen sedan
+  förslaget lades. Avslut med öppna leverabler väntar på Story 8.2 (Davids svar
+  2026-10-07); då ändras bara regeln och dess prov. Ett uppdrag utan leverabler
+  kan avslutas. Okänt uppdrag ger **404 `not_found`** och ett redan avslutat
+  **`409 uppdrag_redan_avslutat`**, båda redan när förslaget läggs och igen vid
+  verkställigheten: listan är fryst historik (1E §3.1) och skrivs aldrig om.
+- **Ordningen är lista → slutkopia → stängning, i EN transaktion.** Per avtal på
+  uppdraget sätts `avslutat_med_oppna` till regelns öppna koder (med regeln i dag
+  alltid en tom array), med auditraden `uppdrag.avslutat_med_oppna` (listan i
+  `details`) i samma transaktion. **Tom array när inget står öppet** — NULL
+  betyder därmed "aldrig avslutad via åtgärden". Därefter fryser
+  `koaRegisterkopia` avtalets register som en ny version med sin hash och köar
+  den (slutkopian, FR-11); en äldre köpost utan version blir `ersatt`, och äldre
+  versioners köposter står kvar. Först därefter stängs projektet, och
+  `vagrar_skrivning_pa_avslutat()` hinner alltså aldrig se ett stängt uppdrag
+  före kolumnifyllnaden och slutkopian; efter stängningen fäller den varje ny
+  version. Faller något rullas hela avslutet tillbaka. Svaret och
+  beslutsradens `handling` bär per avtal `slutkopia` med
+  `{ registerkopia_id, registerversion, registerhash }`.
+- **Skrivskyddet är helt (migration 0103).** Triggern finns på varje
+  modultabell med prefixet utom beslutsraden och dokumentförteckningens två
+  cachetabeller, och sedan 0103 också på anteckningsloggen. Dess enda undantag
+  gäller registerkopians köpost med version på ett stängt uppdrag: bara
+  `ko_status`, `ko_fel`, `forsok` och `extern_id` får ändras, så att Hermes kan
+  färdigställa slutkopian i ett senare svep utan handpåläggning.
 - **Stängningen delegeras till tjänstefunktionen** `setProjectStatus(…,
   'closed')` — aldrig till `executeAction('set_project_status')`. Samma regel som
   `andra_baseline` följer mot `skrivBaselineversion`: `set_project_status` behåller
@@ -2386,8 +2416,17 @@ STÄNGT uppdrag med satt `avslutat_med_oppna` en panel **Öppet vid avslutet**
 högst upp — husets `.panel` (inte `.ai-card`: ockran betyder "väntar på en
 människa", och här finns inget att svara på), med ett chip som bär färg, glyf och
 tal, och koderna i klartext per avtal när uppdraget har flera. Ingen ny CSS,
-ingen ny rutt, inget JS, ingen avslutsknapp: avslutet köas som varje annan
-känslig åtgärd och godkänns i **Att göra**.
+ingen ny rutt, inget JS.
+
+**Avslutsblocket på Leveranserna (Story 8.1).** Sist på Leveranserna, där David
+ser registret, står panelen **Avslut** med ett av tre lägen: stängt uppdrag (en
+mening, inget formulär), aktivt med öppna leverabler (de öppna med kod, namn och
+läge i ord, och ingen knapp, eftersom den bara kunde ge 409) och aktivt med
+varje leverabel godkänd (knappen **Föreslå avslut**). Formuläret postar till
+Lägets befintliga rutt med det dolda fältet `handling=avsluta`; uppdragets id
+kommer ur adressen. Ett köat förslag leder till undantagsvyn, där det godkänns
+med registret framför sig, och ett fel visas på förstasidan. Ett uppdrag utan
+avtal har ingen panel.
 
 ### Kontraktsytan (S10.6, våg 5)
 
@@ -2614,6 +2653,10 @@ formulär och inget inmatningsfält.
   `validation_error`), blanktecken av tjänsten (400 `tom_anteckning`) och båda av
   0073:s CHECK för kod som inte går genom tjänstelagret. Ett okänt eller
   främmande `contract_id` ger **404 `not_found`**.
+- **Ett avslutat uppdrag tar inte emot fler rader (Story 8.1).** Tjänsten ger
+  **`409 uppdrag_avslutat`** före varje skrivning, och Lägets formulär leder då
+  tillbaka med notisen; loggen är läsbar. Triggern på anteckningsloggen
+  (migration 0103) är spärren bakom, för varje väg in.
 - **Append-only i rättigheterna, inte i en konvention.** `app` har SELECT +
   INSERT på `uppdrag_anteckning` och ingenting annat — samma tre försvarslinjer
   som `audit_log` (0003) och `uppdrag_bedomning` (0068). Raden går alltså varken
@@ -2825,6 +2868,13 @@ paketlistan och e-postköns importörer i hela `server/src`.
   rad i `uppdrag_scopeavgorande`; `ny_bedomning` ur en obesvarad rad i
   `uppdrag_bedomningsbegaran` (Story 1.10). **fallt_statusbyte** kommer ur en
   väntande **registrera_fallt_rutinbyte** (Story 14.4). Rutin, drift, tröskellarm och referensfel blir inga poster.
+- **Posten för avslutet (Story 8.1)** bär fältet `avslut` med
+  `{ genomforbart, leverabler }`: registrets läge per leverabel i varje avtal
+  (avtalets namn, kod, namn, läge och läget i ord) och om ett ja går att
+  verkställa, båda ur `lasAvslutsunderlag`, samma läsning och regel som
+  förprövningen och verkställigheten. Postkortet ritar fältet **Registret**. När
+  avslutsregeln spärrar står bara nej med skäl, och valet säger varför; ett ja
+  som bara kunde ge 409 visas aldrig (B-3).
 - Kön läses utan `LIMIT`, i ordningen `created_at, id`. Signalposterna står
   därefter i `tand_nar, id`. Inget belopp filtrerar, inget tak eller urval kan
   skickas in. `listApprovals` behåller Att göras fönster.

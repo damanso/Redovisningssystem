@@ -19,6 +19,8 @@ import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js'
 import { importeraOchGodkann } from './uppdragImportHelper.js';
 import { app, api, createCompany, createFiscalYear, registerUser, type TestUser } from './helpers.js';
 import { MANDATDEL_RUBRIK } from '../src/http/view/undantagsvyn.js';
+import { withTenantTransaction } from '../src/db/tx.js';
+import { createApproval } from '../src/services/approvals.js';
 
 const PASSWORD = 'mycket-hemligt-losen-123';
 const SIGNERAT = '2026-09-03';
@@ -152,7 +154,10 @@ beforeAll(async () => {
   await koa('upsert_contract_part', { change_reason: 'avtal',
     contract_id: avtalId, code: 'S9', name: 'Extra analysvecka', valid_from: '2026-09-10',
   });
-  await koa('avsluta_uppdrag', { project_id: projektId });
+  // Story 8.1: avslutsregeln fäller förslaget före kön när en leverabel är
+  // öppen, så avslutsposten planteras som människans förslag före regeln.
+  await withTenantTransaction(user.userId, companyId, (db) =>
+    createApproval(db, companyId, user.userId, 'human', 'avsluta_uppdrag', { project_id: projektId }));
 
   // ---- Uppdraget UTAN data: avtal men ingenting mer. Tomfallets rigg.
   tomtProjekt = (await ok('create_project', { name: 'ILT-002 förstudie', customer_id: customerId })).id as string;

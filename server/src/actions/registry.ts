@@ -79,7 +79,7 @@ import {
   registreraRutinstatus, RutinforslagSchema, verkstallRutinforslag,
 } from '../services/uppdragStatus.js';
 import { kanonisktReferensId, referensFormFel } from '../lib/referens.js';
-import { avslutaUppdrag } from '../services/uppdragAvslut.js';
+import { avslutaUppdrag, provaAvslutsforslag } from '../services/uppdragAvslut.js';
 import { contractUsageReport, idleProjectsReport, unbilledTimeReport } from '../services/timeReports.js';
 import {
   approveTimeEntries, proposeTimeEntries, APPROVAL_STATUSES, PROPOSAL_SOURCES, PROPOSAL_UNCERTAINTIES,
@@ -168,6 +168,12 @@ export interface ActionDef<I = unknown> {
   // det med 409 `koas_av_svepet` före kön och utan mutation (Story 1.14).
   // Deklarativt som `kraverNyVersion`.
   koasAvSvepet?: (input: I) => boolean;
+  // Story 8.1 (B-17): förprövningen av ett `sensitive` förslag. Körs bara när
+  // förslaget köas, i köningens transaktion före köposten; ett fel lämnar ingen
+  // köpost och ingen auditrad. `approveAction` och verkställigheten läser aldrig
+  // fältet, där bär handlern samma prövning. Deklarativt som `koasAvSvepet`,
+  // men asynkront eftersom regeln läser databasen.
+  provaForslag?: (client: PoolClient, companyId: string, input: I) => Promise<void>;
   // Rättningsvarv 3b (krav 8): agentens anrop köas för en människas beslut när
   // tjänsten kastar KraverGodkannandeError (före första skrivningen). executeAction
   // rullar då tillbaka och skapar en köpost; en människas anrop körs direkt.
@@ -2325,19 +2331,22 @@ export const ACTIONS: readonly ActionDef<never>[] = [
     vidAvslag: (ctx, i, skal) => registreraNej(ctx.client, ctx.companyId, ctx, 'registrera_fallt_rutinbyte', i, skal),
   }),
   // -------------------------------------------------------------------------
-  // Uppdragsytan S8.1, våg 4: uppdraget avslutas — med det öppna utskrivet
-  // (FR-8). Avslutet stänger all skrivning mot uppdraget (0068:s trigger), så
-  // det som inte skrivs ner FÖRE stängningen går aldrig att skriva ner.
+  // Uppdragsytan S8.1, våg 4 och Story 8.1: uppdraget avslutas (FR-8, B-17).
+  // Avslutet stänger all skrivning mot uppdraget (0068:s trigger), så det som
+  // inte skrivs ner FÖRE stängningen går aldrig att skriva ner.
   // -------------------------------------------------------------------------
   def({
     name: 'avsluta_uppdrag',
-    title: 'Avsluta uppdraget och frys listan över det som stod öppet',
+    title: 'Avsluta uppdraget när varje leverabel är godkänd',
     // `sensitive` utan `kravManniska` (1E Del 4): förslaget får köas av vem som
-    // helst, men bara en människa godkänner — och listan räknas då i
-    // VERKSTÄLLIGHETSTRANSAKTIONEN efter mottagandet, inte när förslaget lades. En
-    // leverabel som hinner bli godkänd däremellan står alltså inte i listan.
+    // helst, men bara en människa godkänner. Regeln i `lib/avslutsregel.ts`
+    // prövas när förslaget läggs (`provaForslag`, före kön) och igen i
+    // VERKSTÄLLIGHETSTRANSAKTIONEN efter mottagandet. Ett förslag som regeln
+    // fäller får regelns felkod och blir ingen köpost. Avslut med öppna
+    // leverabler väntar på Story 8.2.
     sensitivity: 'sensitive',
     inputSchema: z.object({ project_id: UuidSchema }).strict(),
+    provaForslag: (client, companyId, i: { project_id: string }) => provaAvslutsforslag(client, companyId, i.project_id),
     // Handlern anropar ENBART tjänstefunktionen — aldrig `executeAction(
     // 'set_project_status')`. Samma regel som `andra_baseline`:
     // `set_project_status` behåller sin `kravManniska` orörd, och stängningen

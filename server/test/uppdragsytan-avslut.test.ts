@@ -1,20 +1,18 @@
-// Uppdragsytan S8.1, våg 4: avslutet med öppna leverabler (PRD FR-8).
+// Uppdragsytan S8.1, våg 4 och Story 8.1: avslutet (PRD FR-8, B-17).
 //
-// Ett uppdrag ska gå att avsluta trots att något står ogodkänt — men avslutet
-// får inte tysta det öppna. 0068:s `vagrar_skrivning_pa_avslutat()` stänger all
-// skrivning mot uppdraget i det ögonblick projektet blir `closed`, så det som
-// inte skrevs ner FÖRE stängningen går aldrig att skriva ner. Fem påståenden
-// prövas här, och det svåraste är det tredje:
+// Avslutet kräver att varje leverabel är godkänd, tills Story 8.2 bygger Davids
+// beslut om avslut med öppna leverabler. Regeln står i `lib/avslutsregel.ts`:
+// förslaget fälls med 409 innan det köas, och verkställigheten prövar igen
+// (`uppdragsytan-avslutsregel.test.ts`). 0068:s `vagrar_skrivning_pa_avslutat()`
+// stänger all skrivning mot uppdraget i det ögonblick projektet blir `closed`,
+// så det som inte skrevs ner FÖRE stängningen går aldrig att skriva ner. Fyra
+// påståenden prövas här:
 //
 //   (a) **Förslaget skriver ingenting.** `avsluta_uppdrag` är `sensitive`:
 //       mellan begäran och godkännandet står projektet kvar som `active` och
 //       kolumnen som NULL.
 //   (b) **Godkännandet fryser listan och stänger uppdraget** — i en transaktion,
 //       med listan skriven före stängningen.
-//   (c) **Listan räknas VID GODKÄNNANDET.** En leverabel som hinner bli
-//       `godkand` mellan förslag och godkännande står INTE i listan. Det är
-//       riskens kärna: räknades listan när förslaget lades hade avslutet
-//       redovisat ett läge som inte längre gällde.
 //   (d) **Allt godkänt ⇒ tom array, och avslutet TILLÅTS.** Tom array och NULL
 //       är två olika saker: `{}` betyder "avslutad utan öppna", NULL betyder
 //       "aldrig avslutad via åtgärden".
@@ -28,6 +26,8 @@ import supertest from 'supertest';
 import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import { provaMottagetFel } from './uppdragImportHelper.js';
 import { app, api, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
+import { createApproval } from '../src/services/approvals.js';
+import { withTenantTransaction } from '../src/db/tx.js';
 
 const verkstallLogg = vi.spyOn(console, 'error');
 afterAll(() => verkstallLogg.mockRestore());
@@ -123,14 +123,6 @@ async function nyttUppdrag(namn: string, koder: Record<string, string>): Promise
   return { projektId, avtalId };
 }
 
-/** Sätter en leverabels status förbi tjänstelagret — fixtur, aldrig en kodväg. */
-async function sattStatus(contractId: string, kod: string, status: string): Promise<void> {
-  await withAdmin((c) => c.query(
-    'UPDATE uppdrag_leverabel SET status = $1 WHERE contract_id = $2 AND kod = $3',
-    [status, contractId, kod],
-  ));
-}
-
 let huvud: Uppdrag;
 
 beforeAll(async () => {
@@ -146,9 +138,9 @@ beforeAll(async () => {
   const login = await ua.post('/app/login').type('form').send({ email: user.email, password: PASSWORD });
   expect([302, 303]).toContain(login.status);
 
-  // L1 godkänd, L2 levererad (men inte godkänd) och L4 pågår: två av tre står
-  // öppna, och "levererad men ogodkänd" är just det avslutet ska säga högt.
-  huvud = await nyttUppdrag('NVR-001', { L1: 'godkand', L2: 'levererad', L4: 'pagar' });
+  // Alla tre godkända: regeln släpper bara ett avslut utan öppna leverabler
+  // (Story 8.1), och avslutet ska verkställas här.
+  huvud = await nyttUppdrag('NVR-001', { L1: 'godkand', L2: 'godkand', L4: 'godkand' });
 });
 
 // ---------------------------------------------------------------------------
@@ -163,9 +155,15 @@ describe('registret', () => {
     expect(await projektstatus(huvud.projektId)).toBe('active');
   });
 
-  it('okänt uppdrag ger 404 vid godkännandet — och stänger ingenting', async () => {
-    const svar = await godkann(await begar('avsluta_uppdrag', { project_id: OKANT_ID }));
-    await provaMottagetFel(svar, companyId, user, 'not_found', verkstallLogg);
+  it('okänt uppdrag ger 404 redan när förslaget läggs — och köar ingenting', async () => {
+    const koposter = async (): Promise<number> => withAdmin(async (c) => (await c.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM action_approvals WHERE company_id = $1', [companyId],
+    )).rows[0]!.n);
+    const fore = await koposter();
+    const res = await act('avsluta_uppdrag', { project_id: OKANT_ID });
+    expect(res.status, JSON.stringify(res.body)).toBe(404);
+    expect(res.body.error).toBe('not_found');
+    expect(await koposter()).toBe(fore);
     expect(await projektstatus(huvud.projektId)).toBe('active');
   });
 });
@@ -212,17 +210,17 @@ describe('(a)+(b) förslaget och godkännandet', () => {
     const resultat = svar.body.result as { status: string; avtal: Array<{ contract_id: string; oppna: string[] }> };
     expect(resultat.status).toBe('closed');
     expect(resultat.avtal).toHaveLength(1);
-    // L1 är godkänd och står inte med. Ordningen är kodens, inte radernas.
-    expect(resultat.avtal[0]!.oppna).toEqual(['L2', 'L4']);
+    // Alla tre är godkända: inget stod öppet, och listan är tom men satt.
+    expect(resultat.avtal[0]!.oppna).toEqual([]);
 
-    expect(await frystLista(huvud.avtalId)).toEqual(['L2', 'L4']);
+    expect(await frystLista(huvud.avtalId)).toEqual([]);
     expect(await projektstatus(huvud.projektId)).toBe('closed');
 
     // Listans egen auditrad, med listan i klartext…
     const rader = await auditrader(huvud.avtalId);
     const listrad = rader.find((r) => r.action === 'uppdrag.avslutat_med_oppna');
     expect(listrad, JSON.stringify(rader)).toBeDefined();
-    expect(listrad!.details.oppna).toEqual(['L2', 'L4']);
+    expect(listrad!.details.oppna).toEqual([]);
     expect(listrad!.details.project_id).toBe(huvud.projektId);
 
     // …och tjänstefunktionens egen: stängningen går genom `setProjectStatus`,
@@ -234,25 +232,9 @@ describe('(a)+(b) förslaget och godkännandet', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// (c) Listan beräknas VID GODKÄNNANDET — riskens kärna
-// ---------------------------------------------------------------------------
-
-describe('(c) en leverabel som godkänns mellan förslag och godkännande', () => {
-  it('står INTE i den frysta listan', async () => {
-    const u = await nyttUppdrag('Mellanläge', { M1: 'pagar', M2: 'pagar', M3: 'levererad' });
-    const koad = await begar('avsluta_uppdrag', { project_id: u.projektId });
-
-    // Arbetet blev klart medan förslaget låg i kön — uppdraget är fortfarande
-    // öppet, så statusen går att flytta.
-    await sattStatus(u.avtalId, 'M2', 'godkand');
-
-    const svar = await godkann(koad);
-    expect(svar.status, JSON.stringify(svar.body)).toBe(200);
-    expect(await frystLista(u.avtalId)).toEqual(['M1', 'M3']);
-    expect(await projektstatus(u.projektId)).toBe('closed');
-  });
-});
+// (c) är borttaget med Story 8.1: förslaget köas bara när varje leverabel är
+// godkänd. En leverabel som blir öppen mellan förslag och godkännande prövas i
+// `uppdragsytan-avslutsregel.test.ts`, AV e (verkställigheten prövar regeln igen).
 
 // ---------------------------------------------------------------------------
 // (d) Allt godkänt ⇒ tom array, och avslutet TILLÅTS
@@ -286,12 +268,19 @@ describe('(e) andra avslutet', () => {
     // över det som stod öppet VID det första avslutet. Det är precis vad frysen
     // finns för att hindra — och statusarna går inte ens att flytta längre
     // (0068:s trigger), så en omräkning hade dessutom aldrig kunnat bli sann.
-    const koad = await begar('avsluta_uppdrag', { project_id: u.projektId });
+    //
+    // Story 8.1: förprövningen fäller ett nytt förslag på ett stängt uppdrag
+    // (409 `uppdrag_redan_avslutat`, avslutsregelns AV d). Det andra förslaget
+    // planteras därför som ett som köades före det första avslutet, med samma
+    // aktör som anropet det ersätter.
+    const koad = (await withTenantTransaction(user.userId, companyId, (c) => createApproval(
+      c, companyId, user.userId, 'human', 'avsluta_uppdrag', { project_id: u.projektId },
+    ))).id;
     const svar = await godkann(koad);
     await provaMottagetFel(svar, companyId, user, 'uppdrag_redan_avslutat', verkstallLogg);
 
     expect(await frystLista(u.avtalId)).toEqual(fore);
-    expect(fore).toEqual(tomt ? [] : ['L2', 'L4']);
+    expect(fore).toEqual([]);
     expect(await projektstatus(u.projektId)).toBe('closed');
 
     // Jat är beständigt mottaget; bara verkställigheten rullades tillbaka.
@@ -326,7 +315,15 @@ describe('(f) vyn', () => {
   }
 
   it('visar panelen med de öppna leverabelkoderna, JS-fritt', async () => {
-    const html = await sida(`/app/c/${companyId}/projects/${huvud.projektId}`);
+    // Story 8.1: avslutet med öppna leverabler finns inte än (Story 8.2), så
+    // panelen prövas mot fryst data: ett uppdrag stängt med `set_project_status`
+    // vars lista sätts som ägarrollen.
+    const u = await nyttUppdrag('Fryst panel', { L1: 'godkand', L2: 'levererad', L4: 'pagar' });
+    await ok('set_project_status', { project_id: u.projektId, status: 'closed' });
+    await withAdmin((c) => c.query(
+      "UPDATE contracts SET avslutat_med_oppna = '{L2,L4}' WHERE id = $1", [u.avtalId],
+    ));
+    const html = await sida(`/app/c/${companyId}/projects/${u.projektId}`);
     expect(html).toContain('Öppet vid avslutet');
     const start = html.indexOf('aria-labelledby="avslut-oppet"');
     const panel = start === -1 ? '' : html.slice(start, html.indexOf('</section>', start));
@@ -372,7 +369,7 @@ describe('avslutet låser uppdraget (0068:s fyra räckvidder)', () => {
   let kvitto = '';
 
   beforeAll(async () => {
-    stangt = await nyttUppdrag('Låst efter avslut', { S1: 'pagar' });
+    stangt = await nyttUppdrag('Låst efter avslut', { S1: 'godkand' });
 
     await okKoad('upsert_contract_part', { contract_id: stangt.avtalId, code: 'UPPDRAG', name: 'Uppdraget', valid_from: '2026-01-01', change_reason: 'avtal' });
     const avtalet = await ok('get_contract_usage', { contract_id: stangt.avtalId });
@@ -454,6 +451,6 @@ describe('avslutet låser uppdraget (0068:s fyra räckvidder)', () => {
     const res = await ua.get(`/app/c/${companyId}/projects/${stangt.projektId}`);
     expect(res.status).toBe(200);
     expect(res.text).toContain('Öppet vid avslutet');
-    expect(res.text).toContain('1 leverabel stod öppen');
+    expect(res.text).toContain('Inget stod öppet');
   });
 });

@@ -934,9 +934,10 @@ describe('avslutat uppdrag', () => {
       koder: ['L1', 'L2'], godkannare: MOTTAGARE, status: 'ej_paborjad',
     });
     await sattStatus(a, 'L2', 'levererad');
-    // Avslut med öppna leverabler är tillåtet (S8.1) — det är just därför
-    // spärren måste gälla efteråt: det öppna får inte tystas i efterhand.
-    await okKoad('avsluta_uppdrag', { project_id: p });
+    // Avslut med öppna leverabler väntar på Story 8.2, så uppdraget stängs med
+    // `set_project_status`. Spärren gäller lika efteråt: provets poäng är att
+    // triggern fäller stegen på ett stängt uppdrag, oavsett hur det stängdes.
+    await ok('set_project_status', { project_id: p, status: 'closed' });
 
     const paborja = await act('paborja_leverabel', { contract_id: a, leverabel_kod: 'L1' });
     expect(paborja.status, JSON.stringify(paborja.body)).toBe(409);
@@ -950,8 +951,8 @@ describe('avslutat uppdrag', () => {
 
     expect(await handelser(a)).toHaveLength(0);
     expect(await statusar(a)).toEqual({ L1: 'ej_paborjad', L2: 'levererad' });
-    // Den frysta listan står orörd: båda stod öppna vid avslutet.
-    expect(await frystLista(a)).toEqual(['L1', 'L2']);
+    // Ingen fryst lista: uppdraget stängdes inte genom avslutet.
+    expect(await frystLista(a)).toBeNull();
   });
 });
 

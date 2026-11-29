@@ -22,6 +22,7 @@ import { getContractUsage, type Delforbrukning } from './contracts.js';
 import { RutinforslagSchema, jaHinder, lasJalage, rutinsteg, type Jahinder, type Jalage, type Rutinforslag } from './uppdragStatus.js';
 import { RUTINSKALTEXT } from '../lib/rutinregel.js';
 import { LEVERABELORD } from '../lib/bedomningsbegaran.js';
+import { lasAvslutsunderlag } from './uppdragAvslut.js';
 
 export const BESLUTSRADEN = 'Beslutet sparas i uppdragets historik med förslaget och källorna.';
 
@@ -144,6 +145,16 @@ export interface Undantagspost {
    * ingen knapp som bara kan ge 409).
    */
   statusbyte?: { genomforbart: boolean };
+  /**
+   * Story 8.1: bara poster av slaget `avslut` bär fältet. Registret per
+   * leverabel, och `genomforbart` är regelns utfall ur `lasAvslutsunderlag`,
+   * samma regel som förprövningen och verkställigheten, så att ett ja går att
+   * verkställa; vyn visar annars bara nej med skäl (B-3).
+   */
+  avslut?: {
+    genomforbart: boolean;
+    leverabler: Array<{ contract_name: string; kod: string; namn: string | null; status: string; lage_ord: string }>;
+  };
 }
 /** Övrigt-raden som posten gäller, läst ur raden och aldrig kopierad in i underlaget. */
 export interface Forfragan { id: string; text: string; datum: string; utanfor_avtal: boolean }
@@ -453,6 +464,9 @@ export function beskrivKostnadsbindning(u: Kostnadsunderlag, bas: string, lastNa
       u.referenser?.length && cacheTid ? cacheTid : lastNar, u.referenser?.length && cacheTid ? cacheKalla : KALLA_REDOVISNING),
     ja_registrerar: `Kvittot binds till ${u.del.code}. Beloppet läses ur redovisningen och kopieras inte. ${BESLUTSRADEN}` };
 }
+
+/** Story 8.1: valet när regeln spärrar avslutet. Bara nej går att verkställa. */
+const AVSLUT_HINDRAT = 'Avslutet kan inte godkännas medan någon leverabel är öppen, eftersom avslut med öppna leverabler inte är infört än. Säg nej med skäl.';
 
 /** Ren: avslutets öppna leverabler kommer ur tjänstens läsning, per avtal. */
 export function beskrivAvslut(
@@ -854,13 +868,16 @@ export async function koburnaPoster(client: PoolClient, companyId: string, kopos
       }
       poster.push(beskrivFalltStatusbyte({ ...underlag, forslag: prov.data, lage }, bas, lastNar));
     } else {
-      const leverabler = await client.query<{ contract_name: string; code: string }>(
-        `SELECT c.name AS contract_name,l.kod AS code FROM uppdrag_leverabel l
-           JOIN contracts c ON c.company_id=l.company_id AND c.id=l.contract_id
-          WHERE l.company_id=$1 AND c.project_id=$2 AND l.status<>'godkand'
-          ORDER BY c.created_at,c.id,l.kod,l.id`, [companyId, r.project_id],
-      );
-      poster.push(beskrivAvslut({ ...underlag, oppnaLeverabler: leverabler.rows }, bas, lastNar));
+      // Story 8.1: samma läsning och regel som förprövningen och verkställigheten.
+      // De öppna är regelns, i samma ordning som förut, så att förslagets text
+      // och det frysta underlaget inte ändras.
+      const avslut = await lasAvslutsunderlag(client, companyId, r.project_id);
+      const post = beskrivAvslut({ ...underlag,
+        oppnaLeverabler: avslut.regel.oppna.map((l) => ({ contract_name: l.contract_name, code: l.kod })) }, bas, lastNar);
+      poster.push({ ...post,
+        ...(avslut.regel.tillatet ? {} : { val: { kod: 'ja_nej' as const, text: AVSLUT_HINDRAT } }),
+        avslut: { genomforbart: avslut.regel.tillatet, leverabler: avslut.leverabler.map((l) => ({
+          contract_name: l.contract_name, kod: l.kod, namn: l.namn, status: l.status, lage_ord: lageord(l.status) })) } });
     }
   }
   return { poster, hoppade };

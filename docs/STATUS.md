@@ -153,6 +153,34 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda.**
+  Avslutsregeln står på ett ställe, `server/src/lib/avslutsregel.ts`, och
+  läses genom `lasAvslutsunderlag`: `avsluta_uppdrag` fälls med 409
+  `avslutsregel_obeslutad` när någon leverabel inte är godkänd, när förslaget
+  läggs (nytt deklarativt fält `provaForslag` i `ActionDef`, kört av
+  `koaForslaget` före köposten) och igen i verkställigheten, tills Story 8.2.
+  Avslutet fryser och köar slutkopian per avtal före stängningen, och
+  beslutsradens `handling` pekar på den. En migration tillkom: 0103 (triggern
+  på `uppdrag_anteckning`, triggerfunktionens undantag för registerkopians
+  köpost med fyra kolumner, kolumnkommentaren på `avslutat_med_oppna`). Ingen
+  ny åtgärd, inget nytt beroende, ingen ny rutt, inga nya klasser. Svepet delar
+  ut kön också för stängda uppdrag och tar emot kvittensen för köposter med
+  version; `skriv_uppdragsanteckning` ger 409 `uppdrag_avslutat` på ett stängt
+  uppdrag. Leveranserna fick avslutsblocket (postar till `/laget` med
+  `handling=avsluta`, leder till undantagsvyn), och undantagsvyns avslutspost
+  fältet «Registret» och bara Nej när regeln spärrar.
+  Prov: AR, AV, FB, VY och UV i `uppdragsytan-avslutsregel.test.ts`; SK, TR,
+  SV och DK i `uppdragsytan-slutkopian.test.ts`; fixturer enligt berättelsen i
+  elva befintliga provfiler. Utöver berättelsens fillista ändrades två
+  provfiler: `undantagsvynHelper.ts` (fixturposten för avslutet bär `avslut`,
+  som 14.4:s `statusbyte`) och `vy-kansliga-knappar.test.ts` (nytt fall för
+  Lägets avslutsgren med deklarerad redirect till undantagsvyn). SV h tar bort
+  Kontraktets befintliga `data-referens`-pekare före sökningen efter köpostens id.
+  Körning 1–6 gröna (se berättelsens Debug Log). Inga `RESTER` eller `RÄTTAT`.
+  Rött utanför repot före bygget, orört: bmadglidning, scope_grind och
+  overlamningsregister_fr6 RÖDA, modulprov och continuityvakt KUNDE_INTE i
+  provvaktens körning 2026-11-29.
+
 - **2026-11-29 — 7-1-underlaget-visas-dar-signalen-tands-och-avgors (omtag efter granskningen).**
   Två fynd (Medium) med samma felklass: ett avgörandes underlag lästes ur
   signalen. Sedan 7.1 kan ett avgörande vila på ett annat underlag än signalen
