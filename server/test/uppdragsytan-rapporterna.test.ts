@@ -251,7 +251,7 @@ describe('(b) posterna', () => {
   it('posten bär perioden, läget som chip, kommentaren och satt-tidpunkten', async () => {
     const maj = post(await rapporterna(), MAJ.start);
     expect(maj).toContain(`– ${MAJ.slut}`);
-    expect(maj).toContain('<span class="chip chip--warn"><span class="chip__i" aria-hidden="true">!</span>Risk</span>');
+    expect(maj).toContain('<span class="chip chip--warn"><span class="chip__i" aria-hidden="true">▲</span>Risk</span>');
     expect(maj).toContain('Leverans L3 ligger nära kanten');
     expect(maj).toMatch(/Satt <span class="code">\d{4}-\d{2}-\d{2} \d{2}:\d{2}<\/span>/);
   });
@@ -335,9 +335,9 @@ describe('(c) posten bär sina frysta tal', () => {
 
 /** Chipets exakta markup per läge — färgen, glyfen och ordet i ETT element. */
 const CHIP: Record<string, string> = {
-  pa_spar: '<span class="chip chip--ok"><span class="chip__i" aria-hidden="true">✓</span>På spår</span>',
-  risk: '<span class="chip chip--warn"><span class="chip__i" aria-hidden="true">!</span>Risk</span>',
-  ur_spar: '<span class="chip chip--neg"><span class="chip__i" aria-hidden="true">!</span>Ur spår</span>',
+  pa_spar: '<span class="chip chip--ok"><span class="chip__i" aria-hidden="true">●</span>På spår</span>',
+  risk: '<span class="chip chip--warn"><span class="chip__i" aria-hidden="true">▲</span>Risk</span>',
+  ur_spar: '<span class="chip chip--neg"><span class="chip__i" aria-hidden="true">■</span>Ur spår</span>',
 };
 
 const INNEBORD: Record<string, string> = {

@@ -42,6 +42,8 @@ import {
 // --- Syntetiska byggare (LD1 och LD3) -----------------------------------------
 
 const T = '2026-11-28T08:00:00.000Z';
+/** Saknad bedömning som statusvärde (Story 6.5): dämpad, med form och ord. */
+const SAKNAD = '<span class="chip chip--muted"><span class="chip__i" aria-hidden="true">○</span>Ingen bedömning satt</span>';
 const P = 'aaaaaaaa-6262-4222-8333-444455556666';
 const Q = 'bbbbbbbb-6262-4222-8333-444455556666';
 const AVTAL_P = 'aaaaaaaa-6262-4222-8333-000000000001';
@@ -703,7 +705,7 @@ describe('LD9 bedömningskortet i riggen B', () => {
     const k = await bedomningskort();
     expect(k).toContain('class="tomt"');
     expect(k).toContain(`Ingen bedömning satt för perioden ${period.start} – ${period.slut}`);
-    expect(k).toContain('Saknad');
+    expect(k).toContain(SAKNAD);
     inget(k);
   });
 

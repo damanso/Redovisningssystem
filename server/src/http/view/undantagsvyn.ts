@@ -32,6 +32,7 @@ import type {
 } from '../../services/uppdragUndantag.js';
 import { lasvardesFarskhet, olastEllerSaknas } from './uppdragForbrukning.js';
 import { BEDOMNINGSLAGEN, type Bedomningslage } from '../../services/uppdragBedomning.js';
+import { BEDOMNINGSMARKE, bedomningsmarke } from './bedomningsmarke.js';
 import { INGEN_PERIOD, type Bedomningsperiod } from '../../lib/bedomningsrytm.js';
 import type { Farskhet } from '../../services/uppdragLage.js';
 
@@ -74,12 +75,12 @@ export const KALLETIKETT: Record<Mandatkalla, string> = {
  * Bedömningslägena med symbol och ord — samma tupel som åtgärdens schema
  * (`BEDOMNINGSLAGEN`), så att vyn aldrig kan erbjuda ett läge åtgärden fäller.
  * Symbolen är ett komplement till ordet, aldrig ensam bärare (WCAG 1.4.1).
+ * Symbol och ord läses ur `BEDOMNINGSMARKE` (Story 6.5), så att valet och
+ * statusvärdet aldrig glider isär.
  */
-export const BEDOMNINGSVAL: Record<Bedomningslage, { symbol: string; ord: string }> = {
-  pa_spar: { symbol: '●', ord: 'På spår' },
-  risk: { symbol: '▲', ord: 'Risk' },
-  ur_spar: { symbol: '■', ord: 'Ur spår' },
-};
+export const BEDOMNINGSVAL: Record<Bedomningslage, { symbol: string; ord: string }> = Object.fromEntries(
+  BEDOMNINGSLAGEN.map((l) => [l, { symbol: BEDOMNINGSMARKE[l].symbol, ord: BEDOMNINGSMARKE[l].ord }]),
+) as Record<Bedomningslage, { symbol: string; ord: string }>;
 
 export { driveLank };
 
@@ -151,11 +152,14 @@ function postensFarskhet(p: Undantagspost, idag: string): Raw | '' {
   return par.length === 0 ? '' : farskhetsrad(par.map((f) => direktFarskhet(f, idag)));
 }
 
-/** Den senaste bedömningen som historik, aldrig som förval. */
+/**
+ * Den senaste bedömningen som historik, aldrig som förval. Läget är ett
+ * statusvärde och ritas av `bedomningsmarke`, med färg, form och ord.
+ */
 function senasteBedomning(b: Begardbedomning, idag: string): Raw | string {
-  if (b.senaste.lage === 'saknas') return 'Ingen bedömning är satt ännu';
-  return lasvardetext(b.senaste, idag, (s) => html`<span data-ikon aria-hidden="true">${BEDOMNINGSVAL[s.lage].symbol}</span> ${
-    BEDOMNINGSVAL[s.lage].ord} för ${s.period_start} – ${s.period_slut}, satt ${s.satt_nar.slice(0, 10)} av ${s.satt_av_namn ?? 'en människa'}`);
+  if (b.senaste.lage === 'saknas') return bedomningsmarke(null);
+  return lasvardetext(b.senaste, idag, (s) => html`${bedomningsmarke(s.lage)} för ${s.period_start} – ${s.period_slut}, satt ${
+    s.satt_nar.slice(0, 10)} av ${s.satt_av_namn ?? 'en människa'}`);
 }
 
 /** En kort lista i postens fält, i samma form som Källorna. */
