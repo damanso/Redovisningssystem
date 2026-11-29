@@ -37,6 +37,7 @@ const POSTID: Record<Postslag, string> = {
   avslut: 'a7511111-1111-4222-8333-444455556666',
   scopeavgorande: '5c0b1111-1111-4222-8333-444455556666',
   ny_bedomning: 'bed01111-1111-4222-8333-444455556666',
+  fallt_statusbyte: 'fa111111-1111-4222-8333-444455556666',
 };
 
 export function uppdragsref(over: Partial<Uppdragsref> = {}): Uppdragsref {
@@ -61,13 +62,15 @@ const ytan = (sokvag: string, etikett: string): Kallreferens => ({ typ: 'yta', e
 
 /** En post av ett slag, med läsvägens form. Allt är lästa värden ur redovisningen om inget annat sägs. */
 export function post(slag: Postslag, over: Partial<Undantagspost> = {}): Undantagspost {
-  const koburen = slag === 'baselineandring' || slag === 'kostnadsbindning' || slag === 'ovrigt_beslut' || slag === 'avslut';
+  const koburen = slag === 'baselineandring' || slag === 'kostnadsbindning' || slag === 'ovrigt_beslut' || slag === 'avslut'
+    || slag === 'fallt_statusbyte';
   const bas: Undantagspost = {
     slag,
     id: POSTID[slag],
     identitet: koburen ? 'kopost' : slag === 'scopeavgorande' ? 'signal' : 'begaran',
     atgard: slag === 'baselineandring' ? 'andra_baseline' : slag === 'kostnadsbindning' ? 'binda_kostnad'
-      : slag === 'ovrigt_beslut' ? 'registrera_uppdragsbeslut' : slag === 'avslut' ? 'avsluta_uppdrag' : null,
+      : slag === 'ovrigt_beslut' ? 'registrera_uppdragsbeslut' : slag === 'avslut' ? 'avsluta_uppdrag'
+        : slag === 'fallt_statusbyte' ? 'registrera_fallt_rutinbyte' : null,
     foreslagen_av: 'human',
     skapad_nar: TID,
     uppdrag: last(uppdragsref(), KALLA_REDOVISNING, TID),
@@ -91,6 +94,8 @@ export function post(slag: Postslag, over: Partial<Undantagspost> = {}): Undanta
       period: { lage: 'raknad', start: '2026-10-01', slut: '2026-10-31' },
     };
   }
+  // Story 14.4: det fällda statusbytet bär om ett ja går att verkställa.
+  if (slag === 'fallt_statusbyte') bas.statusbyte = { genomforbart: true };
   return { ...bas, ...over };
 }
 
@@ -348,7 +353,7 @@ export function formular(a: string): string[] {
 
 // R4: en köburen post har ja och nej med skäl — skälet före knappen, aldrig hopfällt.
 export function provaKoburnaFormular() {
-  for (const slag of ['baselineandring', 'kostnadsbindning', 'avslut'] as const) {
+  for (const slag of ['baselineandring', 'kostnadsbindning', 'avslut', 'fallt_statusbyte'] as const) {
     const p = post(slag);
     const a = enPost(p);
     const f = formular(a);
@@ -362,6 +367,27 @@ export function provaKoburnaFormular() {
     assert.ok(falt > -1, nej);
     assert.ok(falt < nej.indexOf('>Nej</button>'), 'skälet ska stå före Nej-knappen');
     assert.ok(!a.includes('<details'), `${slag}: ett obligatoriskt fält i en hopfälld details`);
+  }
+}
+
+// R4 (Story 14.4): ett fällt statusbyte som inte går att verkställa har bara nej
+// med skäl (B-3: ingen knapp som bara kan ge 409). Ett saknat fält ger aldrig Ja.
+export function provaFalltFormular() {
+  const genomforbar = post('fallt_statusbyte');
+  assert.equal(formular(enPost(genomforbar)).length, 2, 'ett genomförbart byte har ja och nej');
+  const { statusbyte: _s, ...utanFalt } = genomforbar;
+  for (const p of [post('fallt_statusbyte', { statusbyte: { genomforbart: false } }), utanFalt as Undantagspost]) {
+    const a = enPost(p);
+    const f = formular(a);
+    assert.equal(f.length, 1, `${JSON.stringify(p.statusbyte)}: ${f.length} formulär`);
+    const nej = f[0]!;
+    assert.ok(nej.includes(`method="post" action="/app/c/${C}/uppdrag"`), nej);
+    assert.ok(nej.includes('name="handling" value="nej"') && nej.includes(`name="approval_id" value="${p.id}"`), nej);
+    const falt = nej.indexOf('<textarea name="skal" rows="2" maxlength="300" required>');
+    assert.ok(falt > -1, nej);
+    assert.ok(falt < nej.indexOf('>Nej</button>'), 'skälet ska stå före Nej-knappen');
+    assert.ok(!a.includes('name="handling" value="ja"'), 'en Ja-knapp som bara kan ge 409');
+    assert.ok(!a.includes('<details'), 'ett obligatoriskt fält i en hopfälld details');
   }
 }
 

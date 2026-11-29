@@ -55,6 +55,7 @@ const ATGARD: Record<Postslag, string | null> = {
   avslut: 'avsluta_uppdrag',
   scopeavgorande: null,
   ny_bedomning: null,
+  fallt_statusbyte: 'registrera_fallt_rutinbyte',
 };
 
 /** Ett fullständigt `Undantagspost` i läsvägens form, utan databas. */

@@ -19,6 +19,9 @@ import { DAVIDS_ANTECKNING, andratSedanForslaget, tidtext, type Andringsjamforel
 import { OVRIGT_SCHEMA, BindaKostnadSchema, orsaksmening, versionsorsak, type Ovrigtatgard } from '../lib/avtalsdelsfalt.js';
 import { visaDatum, type Datumprecision } from '../lib/uppdragsplan.js';
 import { getContractUsage, type Delforbrukning } from './contracts.js';
+import { RutinforslagSchema, jaHinder, lasJalage, rutinsteg, type Jahinder, type Jalage, type Rutinforslag } from './uppdragStatus.js';
+import { RUTINSKALTEXT } from '../lib/rutinregel.js';
+import { LEVERABELORD } from '../lib/bedomningsbegaran.js';
 
 export const BESLUTSRADEN = 'Beslutet sparas i uppdragets historik med förslaget och källorna.';
 
@@ -26,7 +29,9 @@ export const BESLUTSRADEN = 'Beslutet sparas i uppdragets historik med förslage
 // regel skapar posten; den byggs ur obesvarade rader i begäranstabellen.
 // Story 1.14: `ovrigt_beslut` kommer ur en väntande `registrera_uppdragsbeslut`
 // eller en `andra_baseline` med Övrigt-raden som källa (`koburetSlag`).
-export const POSTSLAG = ['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut', 'scopeavgorande', 'ny_bedomning'] as const;
+// Story 14.4: `fallt_statusbyte` kommer bara ur en väntande köpost som
+// rutinvägens fällda gren lagt; ett rutinbyte blir aldrig en post (FR-40).
+export const POSTSLAG = ['baselineandring', 'kostnadsbindning', 'ovrigt_beslut', 'avslut', 'scopeavgorande', 'ny_bedomning', 'fallt_statusbyte'] as const;
 export type Postslag = (typeof POSTSLAG)[number];
 
 /** Tillåtelselistan är den enda vägen från kön till ett postslag. */
@@ -35,6 +40,7 @@ export const KOBURNA_SLAG = {
   kostnadsbindning: ['binda_kostnad'],
   ovrigt_beslut: ['registrera_uppdragsbeslut'],
   avslut: ['avsluta_uppdrag'],
+  fallt_statusbyte: ['registrera_fallt_rutinbyte'],
 } as const;
 export const UNDANTAG_ATGARDER: readonly string[] = Object.values(KOBURNA_SLAG).flat();
 
@@ -131,6 +137,13 @@ export interface Undantagspost {
   bedomning?: Begardbedomning;
   /** Bara poster av slaget `ovrigt_beslut` bär fältet. */
   ovrigt?: Ovrigtpost;
+  /**
+   * Bara poster av slaget `fallt_statusbyte` bär fältet. Sant precis när
+   * `jaHinder` inte hittar något hinder, med samma regel som verkställigheten,
+   * så att ett ja går att verkställa; vyn visar annars bara nej med skäl (B-3:
+   * ingen knapp som bara kan ge 409).
+   */
+  statusbyte?: { genomforbart: boolean };
 }
 /** Övrigt-raden som posten gäller, läst ur raden och aldrig kopierad in i underlaget. */
 export interface Forfragan { id: string; text: string; datum: string; utanfor_avtal: boolean }
@@ -210,7 +223,7 @@ async function uppslag(client: PoolClient, companyId: string, koposter: Approval
             p.id AS project_id, p.number, p.name, p.status AS projektstatus
        FROM contracts c JOIN projects p ON p.company_id=c.company_id AND p.id=c.project_id
       WHERE c.company_id=$1 AND c.id=ANY($2::uuid[])`,
-    [companyId, idn('contract_id', [...KOBURNA_SLAG.baselineandring, ...KOBURNA_SLAG.ovrigt_beslut])],
+    [companyId, idn('contract_id', [...KOBURNA_SLAG.baselineandring, ...KOBURNA_SLAG.ovrigt_beslut, ...KOBURNA_SLAG.fallt_statusbyte])],
   );
   const delar = await client.query<Uppslagsrad>(
     `SELECT cp.id AS nyckel, c.id AS contract_id, c.name AS contract_name,
@@ -489,6 +502,61 @@ export function beskrivOvrigtBeslut(u: Ovrigtunderlag, bas: string, lastNar: str
     ja_registrerar: `${ja} ${BESLUTSRADEN}`,
     ovrigt: { forfragan: last(u.anteckning, KALLA_REDOVISNING, lastNar), underlag: last(x, KALLA_REDOVISNING, x.last_nar) } };
 }
+
+interface Rutinforslagsunderlag extends Kounderlag {
+  /** Köpostens indata, prövat med `RutinforslagSchema` av grenen i `koburnaPoster`. */
+  forslag: Rutinforslag;
+  /** Läget för ett ja när posten läses (`lasJalage`), inte när förslaget köades. */
+  lage: Jalage;
+}
+/** Leverabelns läge i ord; ett okänt läge blir aldrig råvärdet (lärdom 9). */
+const lageord = (lage: string): string => (Object.hasOwn(LEVERABELORD, lage) ? LEVERABELORD[lage]! : 'okänt läge');
+const KANALORD: Readonly<Record<string, string>> = { telefon: 'telefon', mejl: 'mejl', mote: 'möte', protokoll: 'protokoll' };
+/**
+ * Varje hinder i ord: vad som ändrats sedan förslaget, och varför ett ja inte kan
+ * verkställas. Typen kräver en text per hinder, så ett nytt hinder får aldrig en
+ * rå kod i posten.
+ */
+const HINDERORD: Record<Jahinder, (lage: Jalage, fran: string) => { andrat: string; orsak: string }> = {
+  uppdrag_avslutat: () => ({ andrat: 'uppdraget är avslutat', orsak: 'uppdraget är avslutat' }),
+  forslaget_inaktuellt: (lage, fran) => ({
+    andrat: `leverabeln står nu i ${lageord(lage.status)}`, orsak: `leverabeln inte längre står i ${lageord(fran)}` }),
+  saknad_mottagare: () => ({ andrat: 'avtalet saknar nu godkännare', orsak: 'avtalet saknar godkännare och mottagaren aldrig gissas' }),
+  utanfor_sparr: () => ({ andrat: 'handlingen ligger enligt svepet utanför uppdragets spärrmapp',
+    orsak: 'handlingen ligger utanför uppdragets spärrmapp och inte kan länkas' }),
+  referens_finns_redan: () => ({ andrat: 'handlingens id tillhör en av uppdragets registerkopior',
+    orsak: 'en registerkopia aldrig kan vara överlämningens handling' }),
+};
+/**
+ * Ren (Story 14.4, FR-40): ett statusbyte som rutinregeln höll tillbaka, som en
+ * fråga med valet, regelns skäl och källan. Handlingen har ingen referens förrän
+ * ett ja registrerat den, så källan står som text och Läget är ytan. Har ett ja
+ * fått ett hinder sedan förslaget (`jaHinder`, samma regel som verkställigheten)
+ * säger posten vad som ändrats, och ett ja kan då inte verkställas
+ * (`statusbyte.genomforbart` falskt, B-3 «Ändrat förslag»).
+ */
+export function beskrivFalltStatusbyte(u: Rutinforslagsunderlag, bas: string, lastNar: string): Undantagspost {
+  const f = u.forslag;
+  const steg = rutinsteg(f.kallhandelse_typ);
+  const hinder = jaHinder(f, u.lage);
+  const ord = hinder === null ? null : HINDERORD[hinder](u.lage, steg.fran);
+  const handlingen = `${f.handling_sort === 'drive' ? 'i dokumentet' : 'i mejlet'} ${f.handling_identitet}`;
+  const kallan = f.kallhandelse_typ === 'godkannande'
+    ? `Godkännande från ${f.godkand_av ?? 'okänd avsändare'} via ${KANALORD[f.godkannandekanal ?? ''] ?? 'okänd kanal'}, daterat ${f.handelse_datum}, ${handlingen}.`
+    : `Överlämningen ${handlingen}, daterad ${f.handelse_datum}.`;
+  const andrat = ord === null ? '' : `Läget har ändrats sedan förslaget: ${ord.andrat}. `;
+  const ja = ord === null
+    ? `${f.leverabel_kod} registreras som ${lageord(steg.till)} med handlingen som referens och dig som bekräftare.`
+    : `Ett ja kan inte verkställas, eftersom ${ord.orsak}; svara nej med skäl.`;
+  return { ...kopostbas(u, 'fallt_statusbyte', lastNar),
+    val: { kod: 'ja_nej', text: `Registrera ${f.leverabel_kod} som ${lageord(steg.till)}, eller säg nej med skäl.` },
+    varfor_mandat: `Rutinregeln höll tillbaka bytet: ${f.rutinskal.map((s) => RUTINSKALTEXT[s]).join('; ')}.`,
+    forslag: last({ fran: `${f.leverabel_kod} · ${lageord(u.lage.status)}`, till: lageord(steg.till), belopp_ore: null }, KALLA_REDOVISNING, lastNar),
+    skal: last(`${andrat}${kallan}`, KALLA_REDOVISNING, lastNar),
+    kallor: kallor([yta(bas, u.uppdrag, 'laget')], lastNar),
+    ja_registrerar: `${ja} ${BESLUTSRADEN}`,
+    statusbyte: { genomforbart: hinder === null } };
+}
 interface Signalsunderlag {
   signal: { id: string; fras: string; klausul: string | null; tand_av: string | null; tand_nar: Date };
   uppdrag: Uppdragsref;
@@ -763,6 +831,18 @@ export async function koburnaPoster(client: PoolClient, companyId: string, kopos
       poster.push(beskrivKostnadsbindning({ ...underlag, kvitto, cache, sammanfattning,
         ...(f ? { forslagsunderlag: f } : {}),
         del: { code: r.del_code!, name: r.del_name! }, referenser }, bas, lastNar));
+    } else if (slag === 'fallt_statusbyte') {
+      // Story 14.4: samma schemaobjekt som rutinvägen köade med och verkställigheten
+      // parsar med, och samma läsning av läget för ett ja (`lasJalage`). En köpost
+      // som inte går igenom, eller vars leverabel saknas, blir aldrig en post med
+      // knappar som bara kan ge fel.
+      const prov = RutinforslagSchema.safeParse(q.input);
+      const lage = prov.success ? await lasJalage(client, companyId, prov.data) : null;
+      if (!prov.success || lage === null) {
+        hoppade.push({ id: q.id, identitet: 'kopost', atgard: q.action, orsak: 'underlag_ogiltigt' });
+        continue;
+      }
+      poster.push(beskrivFalltStatusbyte({ ...underlag, forslag: prov.data, lage }, bas, lastNar));
     } else {
       const leverabler = await client.query<{ contract_name: string; code: string }>(
         `SELECT c.name AS contract_name,l.kod AS code FROM uppdrag_leverabel l

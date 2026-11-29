@@ -19,6 +19,7 @@ import { importeraOchGodkann } from './uppdragImportHelper.js';
 import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js';
 import { withTenantTransaction } from '../src/db/tx.js';
 import { createApproval } from '../src/services/approvals.js';
+import { RutinforslagSchema } from '../src/services/uppdragStatus.js';
 
 export const PASSWORD = 'mycket-hemligt-losen-123';
 
@@ -87,6 +88,19 @@ export const andring = (contractId: string, code = 'NY') => ({
 export async function plantera(b: Bolag, action: string, input: Record<string, unknown>): Promise<string> {
   return withTenantTransaction(b.user.userId, b.id, async (db) =>
     (await createApproval(db, b.id, b.user.userId, 'agent', action, input)).id);
+}
+/**
+ * Story 14.4: ett fällt rutinbyte på uppdragets leverabel `kod`, som rutinvägen
+ * köar det: NVR-001:s parter på avtalet, leverabeln påbörjad och köposten för en
+ * överlämning med tänd signal planterad med indata som schemat prövat. Köpostens id.
+ */
+export async function falltStatusbyte(b: Bolag, u: Uppdrag, kod: string): Promise<string> {
+  await withAdmin((c) => c.query('UPDATE contracts SET godkannare=$1, godkannare_eskalering=$2 WHERE id=$3 AND company_id=$4',
+    ['Styrgruppen', 'Eva Larsson (VD)', u.contractId, b.id]));
+  await ok(b, 'paborja_leverabel', { contract_id: u.contractId, leverabel_kod: kod });
+  return plantera(b, 'registrera_fallt_rutinbyte', RutinforslagSchema.parse({ contract_id: u.contractId, leverabel_kod: kod,
+    kallhandelse_typ: 'transmittal', handling_sort: 'mejl', handling_identitet: `<overlamning-${kod}@nvr.se>`, handling_kalla: 'gmail:locollabs',
+    handelse_datum: '2026-09-12', kallhandelse_ref: `mejl:overlamning-${kod}@nvr.se`, rutinskal: ['signal_tand'] }));
 }
 export async function del(b: Bolag, contractId: string, code = 'L1'): Promise<string> {
   const r = await ok(b, 'get_contract_usage', { contract_id: contractId });

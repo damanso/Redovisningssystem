@@ -7,7 +7,7 @@
 
 ## Vad projektet är
 
-Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (219
+Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (220
 actions) som drivs av antingen **Claude Desktop via MCP** eller **REST-API:t**
 eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärder
 (bokföra, betala, låsa period) kräver alltid mänskligt godkännande i **Att göra**
@@ -152,6 +152,40 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
   i roten först — binärerna hamnar i ROT-`node_modules/.bin/`.
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
+
+- **2026-11-29 — 14-4-ett-fallt-rutinbyte-nar-david-som-beslutsforslag-och-hans-ja-eller-nej-registreras-med-kallan-kvar, omtag.**
+  Granskningens tre uppföljningar (en spärrad Drive-handling köades och visades
+  med Ja fast verkställigheten alltid gav 409 `utanfor_sparr`) var en felklass:
+  genomförbarheten för ett ja avgjordes med tre olika predikat. Nu finns en regel,
+  `jaHinder`, och en läsning, `lasJalage`, i `server/src/services/uppdragStatus.ts`,
+  med den slutna listan `JAHINDER` (uppdraget avslutat, leverabeln i annat läge,
+  saknad mottagare, handlingen utanför spärrmappen, handlingen är en
+  registerkopia). Rutinvägen köar aldrig ett förslag med ett hinder utan svarar
+  409 med hindret, undantagsvyn visar Ja bara utan hinder, och verkställigheten
+  kastar hindret före varje skrivning; `overlamningsreferens` står kvar som sista
+  spärr. Nya prov 14.4-H1–H5 (varje hinder före och efter köningen, och regeln mot
+  spärren). `docs/ARKITEKTUR.md` och `docs/MCP_ACTIONS.md` följer. Ingen migration,
+  inget nytt beroende. `npm run typecheck` ren; hela `npm test`: 228 filer, 4687
+  prov gröna. RESTER och UTANFÖR: inga.
+
+- **2026-11-28 — 14-4-ett-fallt-rutinbyte-nar-david-som-beslutsforslag-och-hans-ja-eller-nej-registreras-med-kallan-kvar.**
+  Ett rutinbyte som rutinregeln fäller med bara förslagsbara skäl (obehörig
+  godkännare, tänd signal, tänd indikator; `FORSLAGSBARA_SKAL`) köas nu av
+  `registrera_rutinstatus` som mandatförslaget `registrera_fallt_rutinbyte`
+  (sensitive, tvåfas, i `MANDATATGARDER`) och svarar `foreslagen`; samma
+  källhändelse svarar därefter `redan_foreslagen`, också efter Davids nej.
+  Övriga skäl svarar `falld` som förut. Undantagsvyn visar postslaget
+  `fallt_statusbyte` (sju postslag), med bara nej när leverabeln bytt läge
+  sedan förslaget. Jaet skriver statusbytet genom rutinvägens skrivfunktion med
+  `registrerad_av = 'manniska'` och Davids id, och en beslutsrad med källan
+  `koforslag`; nejet ändrar inget läge; ett inaktuellt ja står kvar som mottaget
+  (409 `forslaget_inaktuellt` i verkställigheten). Registret har 220 åtgärder.
+  Ingen migration. Prov: nya `uppdragsytan-rutinforslag.test.ts` (30 fall),
+  mobilprovets M1–M2, vyprovets U6, mandatprovets rad och P8:s två villkor.
+  Körningarna: typkontrollen utan fel och hela `npm test` gav
+  `Test Files 228 passed (228)`, `Tests 4682 passed (4682)`. Inga RESTER, inga
+  UTANFÖR. Utanför repot: Hermes prov kontrollytan måste känna postslaget
+  `fallt_statusbyte` innan Story 14.2 lämnar källhändelser.
 
 - **2026-11-28 — 6-3-modulens-tomlagen-sager-vad-tomheten-betyder (med omtag).**
   Omtaget (code-review, tre fynd [High], samma fel): historikens tomläge på

@@ -185,6 +185,15 @@ export const FIELD_LABELS: Readonly<Record<string, string>> = {
   valid_from: 'Gäller från',
   voucher_date: 'Verifikationsdatum',
   voucher_id: 'Verifikat',
+  // Story 14.4: det fällda rutinbytets platta källhändelse och regelns skäl.
+  kallhandelse_typ: 'Källhändelse',
+  handling_sort: 'Handlingens sort',
+  handling_identitet: 'Handlingens identitet',
+  handling_kalla: 'Handlingens konto',
+  godkand_av: 'Godkänt av',
+  godkannandekanal: 'Kanal',
+  kallhandelse_ref: 'Källhändelsens nyckel',
+  rutinskal: 'Regelns skäl',
 };
 export const VALUE_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   niva: { uppdrag: 'Uppdrag', strom: 'Ström', leverabel: 'Leverabel' },
@@ -198,6 +207,14 @@ export const VALUE_LABELS: Readonly<Record<string, Readonly<Record<string, strin
   box: { '06': '06', '07': '07', '08': '08', '20': '20', '21': '21', '22': '22', '23': '23', '24': '24', '37': '37', '38': '38', '40': '40' },
   sfar: { foretag: 'Företag', privat: 'Privat' },
   roll: { kund: 'Kund', leverantor: 'Leverantör', partner: 'Partner', myndighet: 'Myndighet', intern: 'Intern' },
+  kallhandelse_typ: { transmittal: 'Överlämning', godkannande: 'Godkännande' },
+  handling_sort: { mejl: 'Mejl', drive: 'Dokument i Drive' },
+  godkannandekanal: { telefon: 'Telefon', mejl: 'Mejl', mote: 'Möte', protokoll: 'Protokoll' },
+  rutinskal: {
+    obehorig_godkannare: 'Avsändaren är varken avtalets godkännare eller eskalering',
+    signal_tand: 'En scopesignal i avtalet är obesvarad',
+    indikator_tand: 'Avvikelseindikatorn är tänd för leverabeln eller en nivå över den',
+  },
 };
 const text = (value: string): FieldValue => ({ kind: 'text', text: value });
 type IdLookup = (client: PoolClient, companyId: string, id: string, action: string, siblings: Record<string, unknown>) => Promise<FieldValue>;

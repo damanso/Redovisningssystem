@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { Actor } from '../http/middleware/authenticate.js';
 import { assertSafeOre } from '../domain/money.js';
 import { forslagHash } from '../lib/beslutsunderlag.js';
+import { LEVERABELORD } from '../lib/bedomningsbegaran.js';
 import { byggNejutkast, type Nejutkast } from '../lib/utkast.js';
 import { OVRIGT_SCHEMA, type Ovrigtatgard } from '../lib/avtalsdelsfalt.js';
 import type { Lasvarde } from '../lib/lasvarde.js';
@@ -27,7 +28,7 @@ import {
 /** Vem som verkställer och vilken köpost, från åtgärdens kontext. */
 export interface Beslutskontext { userId: string; actor: Actor; approvalId?: string }
 /** Listan är sluten: ett tillägg kräver registerkontrakt och parameteriserat prov. */
-export const MANDATATGARDER = ['satt_baseline', 'andra_baseline', 'upsert_contract_part', 'update_contract', 'binda_kostnad', 'avsluta_uppdrag', 'registrera_uppdragsbeslut'] as const;
+export const MANDATATGARDER = ['satt_baseline', 'andra_baseline', 'upsert_contract_part', 'update_contract', 'binda_kostnad', 'avsluta_uppdrag', 'registrera_uppdragsbeslut', 'registrera_fallt_rutinbyte'] as const;
 export type Mandatatgard = (typeof MANDATATGARDER)[number];
 export const KALLTYPER = ['anteckning', 'kvitto', 'scopesignal', 'baselineforslag', 'avslut', 'koforslag'] as const;
 export type Kalltyp = (typeof KALLTYPER)[number];
@@ -50,10 +51,13 @@ export const KALLA: Record<Mandatatgard, (i: Indata, approvalId: string) => Kall
   avsluta_uppdrag: (i) => ({ typ: 'avslut', id: id(i, 'project_id') }),
   // Story 1.14: ”ryms” ur Övrigt-raden. Källan är raden, som för ett tillägg.
   registrera_uppdragsbeslut: (i) => ({ typ: 'anteckning', id: id(objekt(i.kalla), 'id') }),
+  // Story 14.4: källhändelsen har ingen egen rad förrän ett ja registrerat den, så källan är köposten.
+  registrera_fallt_rutinbyte: (_i, q) => ({ typ: 'koforslag', id: q }),
 };
 const avtal = async (_c: PoolClient, _co: string, i: Indata) => id(i, 'contract_id');
 export const AVTAL: Record<Mandatatgard, (c: PoolClient, co: string, i: Indata) => Promise<string | null>> = {
   satt_baseline: avtal, andra_baseline: avtal, upsert_contract_part: avtal, update_contract: avtal, registrera_uppdragsbeslut: avtal,
+  registrera_fallt_rutinbyte: avtal,
   avsluta_uppdrag: async () => null,
   binda_kostnad: async (c, co, i) => {
     const r = await c.query<{ contract_id: string }>('SELECT contract_id FROM contract_parts WHERE company_id=$1 AND id=$2', [co, id(i, 'contract_part_id')]);
@@ -88,6 +92,11 @@ export const HANDLING: Record<Mandatatgard, (c: PoolClient, co: string, i: Indat
   },
   registrera_uppdragsbeslut: async (_c, _co, _i, r) => {
     const v = objekt(r); return { typ: 'ryms', anteckning_id: v.anteckning_id, avtalsdel_kod: v.avtalsdel_kod };
+  },
+  // Story 14.4: händelsen och handlingens referens som jaet skrev, med källhändelsens nyckel.
+  registrera_fallt_rutinbyte: async (_c, _co, _i, r) => {
+    const v = objekt(r); return { typ: 'statusbyte_registrerat', leverabel_kod: v.leverabel_kod, fran: v.fran, till: v.status,
+      handelse_id: v.handelse_id, referens_id: v.referens_id, kallhandelse_typ: v.kallhandelse_typ, kallhandelse_ref: v.kallhandelse_ref };
   },
 };
 
@@ -198,6 +207,8 @@ export async function registreraNej(client: PoolClient, companyId: string, beslu
   const utkast = kalla.typ === 'anteckning' && avtalId !== null ? await nejutkast(client, companyId, avtalId, kalla.id, skal) : null;
   return skrivBeslut(client, companyId, beslut, q, atgard, input as Indata, { kalla, utfall: 'nej', underlag, skal: q.beslut_skal, handling: null, utkast });
 }
+/** Leverabelns läge i ord; ett okänt läge blir aldrig råvärdet (lärdom 9). */
+const lageord = (lage: string): string => (Object.hasOwn(LEVERABELORD, lage) ? LEVERABELORD[lage]! : 'okänt läge');
 /** Handlingens faktiska verkan i ord, utan gissning för okänd form. */
 export function beskrivHandling(handling: unknown): string {
   const h = objekt(handling); const p = objekt(h.contract_part);
@@ -208,6 +219,9 @@ export function beskrivHandling(handling: unknown): string {
   if (h.typ === 'baseline_satt' && typeof h.avtalsdelar_skrivna === 'number') return `Baseline satt: ${h.avtalsdelar_skrivna} avtalsdelar`;
   if (h.typ === 'uppdrag_avslutat') return 'Uppdraget avslutat';
   if (h.typ === 'ryms' && typeof h.avtalsdel_kod === 'string') return `Ryms i ${h.avtalsdel_kod}: ingen ändring av avtalet`;
+  if (h.typ === 'statusbyte_registrerat' && typeof h.leverabel_kod === 'string' && typeof h.fran === 'string' && typeof h.till === 'string') {
+    return `${h.leverabel_kod}: ${lageord(h.fran)} till ${lageord(h.till)}, registrerat ur källhändelsen`;
+  }
   return 'Handlingen saknas i underlaget';
 }
 
