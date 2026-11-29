@@ -153,6 +153,24 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — Story 6.3 (crm): likviditeten de kommande tre månaderna i styrvyn (FR-44):**
+  Den nya rena vymodulen `server/src/http/view/likviditet.ts` (UX K11) ritar
+  avsnittet «Likviditet de kommande tre månaderna» med nyckeltalen Första
+  underskott och Behov under horisonten, månadstabellen per kalendermånad med
+  caption och fem kolumner (staplas på telefonbredd), färskhetsraden, den
+  obelagda tabellen «Räknas inte in — saknar belagd tidpunkt» med källa, belopp,
+  skäl och underlagets reservation, och länken till kassaflödesvyn. Styrvyns
+  rutt läser `liquidityByMonth` för samma dag som kostnadstäckningen (`s.as_of`),
+  samma funktion som läsåtgärden `liquidity_by_month`, och ritar avsnittet
+  direkt efter den. Tre lägen: underskott (månad och belopp), okänt med källan
+  i ord (aldrig 0 kr; kända saldon märks «ofullständigt») och inget underskott
+  (det lugna chippet i ord). Vyn räknar inget. Prov: `steering-liquidity` L1–L9
+  (renderaren, rent, med negativa kontroller) och S1–S3 (styrvyns sida mot
+  Postgres). Körda: `steering-liquidity` `Tests 67 passed (67)`, typkontrollen
+  ren, tio grannprov `Test Files 10 passed (10)`. Ingen migration, åtgärd,
+  tabell, miljövariabel eller CSS-klass, och inget nytt beroende. **Inte kört:**
+  hela sviten (kedjan kör den); grannproven i Förkrav utanför K-3 (kedjan kör
+  dem); `npm run build` (inte i byggarens slutna lista, kedjan kör det).
 - **2026-11-29 — 7-1-underlaget-visas-dar-signalen-tands-och-avgors (omtag efter granskningen).**
   Två fynd (Medium) med samma felklass: ett avgörandes underlag lästes ur
   signalen. Sedan 7.1 kan ett avgörande vila på ett annat underlag än signalen
