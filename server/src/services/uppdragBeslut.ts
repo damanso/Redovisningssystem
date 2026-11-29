@@ -88,7 +88,12 @@ export const HANDLING: Record<Mandatatgard, (c: PoolClient, co: string, i: Indat
   },
   avsluta_uppdrag: async (_c, _co, _i, r) => {
     const v = objekt(r); return { typ: 'uppdrag_avslutat', project_id: v.project_id, status: v.status,
-      avtal: Array.isArray(v.avtal) ? v.avtal.map((a: unknown) => ({ contract_id: objekt(a).contract_id, oppna: objekt(a).oppna })) : [] };
+      avtal: Array.isArray(v.avtal) ? v.avtal.map((a: unknown) => {
+        // Story 8.1: slutkopian per avtal, så att handlingen går att följa till den frysta versionen (FR-41).
+        const s = objekt(objekt(a).slutkopia);
+        return { contract_id: objekt(a).contract_id, oppna: objekt(a).oppna,
+          slutkopia: { registerkopia_id: s.registerkopia_id, registerversion: s.registerversion, registerhash: s.registerhash } };
+      }) : [] };
   },
   registrera_uppdragsbeslut: async (_c, _co, _i, r) => {
     const v = objekt(r); return { typ: 'ryms', anteckning_id: v.anteckning_id, avtalsdel_kod: v.avtalsdel_kod };

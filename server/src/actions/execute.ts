@@ -14,7 +14,7 @@ import {
   type Approval,
 } from '../services/approvals.js';
 import { checkApprovalDependency, type ApprovalDependency } from './dependencies.js';
-import { getAction, type ActionContext } from './registry.js';
+import { getAction, type ActionContext, type ActionDef } from './registry.js';
 
 export type ActionResult =
   | { status: 'ok'; action: string; result: unknown }
@@ -88,7 +88,7 @@ export async function executeAction(params: {
     throw new ConflictError('koas_av_svepet', 'Ett förslag ur Övrigt-raden räknas och köas bara av svepet.');
   }
 
-  if (action.sensitivity === 'sensitive') return koaForslaget(params, action.name, input);
+  if (action.sensitivity === 'sensitive') return koaForslaget(params, action, input);
 
   try {
     const result = await withTenantTransaction(params.userId, params.companyId, async (client, role) => {
@@ -113,7 +113,7 @@ export async function executeAction(params: {
     // människa beslutar. Transaktionen är tillbakarullad (felet kastas före första
     // skrivningen, och allt i den rullas tillbaka ändå); förslaget köas i en ny.
     if (action.koasForAgent && params.actor !== 'human' && err instanceof KraverGodkannandeError) {
-      return koaForslaget(params, action.name, input);
+      return koaForslaget(params, action, input);
     }
     throw err;
   }
@@ -121,10 +121,14 @@ export async function executeAction(params: {
 
 /** Lägger anropet i godkännandekön med auditrad, i en egen transaktion. Körs aldrig här. */
 async function koaForslaget(
-  params: { companyId: string; userId: string; actor: Actor }, actionName: string, input: unknown,
+  params: { companyId: string; userId: string; actor: Actor }, action: ActionDef<never>, input: unknown,
 ): Promise<ActionResult> {
+  const actionName = action.name;
   const { approval, dependency } = await withTenantTransaction(params.userId, params.companyId, async (client, role) => {
     assertActionAllowed(role);
+    // Story 8.1: åtgärdens förprövning, före köposten och i samma transaktion.
+    // Ett fel rullar tillbaka allt: ingen köpost och ingen auditrad.
+    await action.provaForslag?.(client, params.companyId, input as never);
     const created = await createApproval(
       client,
       params.companyId,

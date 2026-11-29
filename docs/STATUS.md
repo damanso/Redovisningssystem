@@ -153,6 +153,60 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda (omtag efter kedjans kontroller).**
+  Fem prov röda i hela `npm test` (kontraktsluckor V1, lasvarde F2 a och b,
+  leveranserna (b) och (c)), en felklass: avslutsblocket på Leveranserna bröt
+  sidans två regler. Det ritade de öppna koderna i `.code` en gång till, fast
+  `.code` på sidan är registrets placering (en gång per rad), och det visade
+  tal utan källa och lästid (FR-35), eftersom avslutets läsning inte bar någon
+  lästid. Mekanismen: `lasAvslutsunderlag` tar sin lästid en gång per anrop och
+  bär `farskhet` (källa och lästid), och blocket ritar färskhetsraden ur den
+  sist i alla tre lägen; de öppna leverablerna nämns med koden i `<strong>` och
+  läget i husets chip. Undantagsvyns fält Registret bär redan postens
+  färskhetsrad och har ingen placeringsregel. Nytt fall VY f prövar båda
+  reglerna i fem lägen, i bräda och tabell, med negativ kontroll. P16:s lista
+  för avslutstjänsten fick `../lib/lasvarde.js`. Ingen ny klass, rutt, åtgärd
+  eller beroende. Typkontrollen ren; hela `npm test`: `Test Files 235 passed
+  (235)`, `Tests 4886 passed (4886)`. `npm run build` inte kört (nekas i
+  kedjan). `impeccable` gick inte att ladda; `emil-design-eng` följdes.
+
+- **2026-11-29 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda.**
+  Avslutet kräver att varje leverabel är godkänd tills Story 8.2: regeln står
+  på ett ställe, `server/src/lib/avslutsregel.ts`, och läses genom
+  `lasAvslutsunderlag` av förprövningen när förslaget läggs (nytt deklarativt
+  fält `provaForslag` i `ActionDef`, kört i köningens transaktion före
+  köposten), av verkställigheten, av Leveranserna och av undantagsvyns post.
+  Fällt förslag ger 409 `avslutsregel_obeslutad` utan köpost och auditrad.
+  Slutkopian fryses och köas i avslutets transaktion före stängningen, och
+  beslutsradens `handling` bär `slutkopia` per avtal. En migration tillkom:
+  0103 `avslut` (avslutstriggern på `uppdrag_anteckning`, ett undantag i
+  `vagrar_skrivning_pa_avslutat()` för registerkopians köpost med de fyra
+  kolumnerna `ko_status`, `ko_fel`, `forsok` och `extern_id`, och
+  kolumnkommentaren FRYST HISTORIK på `contracts.avslutat_med_oppna`). Ingen ny
+  åtgärd, ingen ny rutt, inget nytt beroende, inga nya klasser. Svepet delar ut
+  kön också för stängda uppdrag och tar emot kvittensen för registerkopians
+  köpost; anteckningen på ett stängt uppdrag ger 409 `uppdrag_avslutat`.
+  Leveranserna har blocket Avslut (knappen Föreslå avslut postar
+  `handling=avsluta` till Lägets rutt och leder till undantagsvyn), och
+  undantagsvyns post visar Registret och Ja bara när avslutet går att
+  genomföra. Inga RESTER, inga RÄTTAT.
+  Prov: AR, AV, FB, VY och UV i `uppdragsytan-avslutsregel.test.ts`; SK, TR, SV
+  och DK i `uppdragsytan-slutkopian.test.ts`; fixturbyten och planteringar i
+  avslut-, statusbytes-, mandat-, besluts-, undantags-, undantagsvy-, meny-,
+  Läget-, ägandegräns- och svepproven enligt berättelsen. Utöver berättelsens
+  fillista: fixturen `post('avslut')` i `undantagsvynHelper.ts` fick fältet
+  `avslut` (R4 läser den rena fixturen), och `vy-kansliga-knappar.test.ts` fick
+  Lägets avslutsknapp som fall i `POSTFALL` med deklarerad redirect till
+  undantagsvyn (VK3.2 kräver ett fall per känslig knapp). SV h prövar på
+  Kontraktet att köpostens id bara står som pekarens `data-referens` (panelen
+  Vägen till dokumentet, Story 6.4). Körning 1–6, med typkontrollen ren i
+  varje: `5 passed / 5`, `602 passed / 602`, `347 passed / 347`,
+  `377 passed / 377`, `228 passed / 228`, `423 passed / 423`.
+  `npm run build` inte kört (nekas i kedjan). `impeccable` gick inte att ladda;
+  `accessibility` följdes. Rött utanför repot före bygget, orört av berättelsen:
+  bmadglidning, scope_grind och overlamningsregister_fr6 RÖDA, modulprov och
+  continuityvakt KUNDE_INTE i provvaktens körning 2026-11-29.
+
 - **2026-11-29 — 7-1-underlaget-visas-dar-signalen-tands-och-avgors (omtag efter granskningen).**
   Två fynd (Medium) med samma felklass: ett avgörandes underlag lästes ur
   signalen. Sedan 7.1 kan ett avgörande vila på ett annat underlag än signalen

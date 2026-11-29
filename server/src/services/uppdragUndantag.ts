@@ -22,6 +22,7 @@ import { getContractUsage, type Delforbrukning } from './contracts.js';
 import { RutinforslagSchema, jaHinder, lasJalage, rutinsteg, type Jahinder, type Jalage, type Rutinforslag } from './uppdragStatus.js';
 import { RUTINSKALTEXT } from '../lib/rutinregel.js';
 import { LEVERABELORD } from '../lib/bedomningsbegaran.js';
+import { lasAvslutsunderlag } from './uppdragAvslut.js';
 
 export const BESLUTSRADEN = 'Beslutet sparas i uppdragets historik med förslaget och källorna.';
 
@@ -144,6 +145,19 @@ export interface Undantagspost {
    * ingen knapp som bara kan ge 409).
    */
   statusbyte?: { genomforbart: boolean };
+  /**
+   * Story 8.1: bara poster av slaget `avslut` bär fältet. Registret per leverabel
+   * i varje avtal, och `genomforbart` är regelns utfall ur `lasAvslutsunderlag`,
+   * samma regel som förprövningen och verkställigheten, så att ett ja går att
+   * verkställa; vyn visar annars bara nej med skäl (B-3: ingen knapp som bara kan
+   * ge 409).
+   */
+  avslut?: Avslutspost;
+}
+/** Registret som avslutsposten visar, så att David avgör där han ser det (FR-8). */
+export interface Avslutspost {
+  genomforbart: boolean;
+  leverabler: Array<{ contract_name: string; kod: string; namn: string | null; status: string; lage_ord: string }>;
 }
 /** Övrigt-raden som posten gäller, läst ur raden och aldrig kopierad in i underlaget. */
 export interface Forfragan { id: string; text: string; datum: string; utanfor_avtal: boolean }
@@ -454,12 +468,20 @@ export function beskrivKostnadsbindning(u: Kostnadsunderlag, bas: string, lastNa
     ja_registrerar: `Kvittot binds till ${u.del.code}. Beloppet läses ur redovisningen och kopieras inte. ${BESLUTSRADEN}` };
 }
 
-/** Ren: avslutets öppna leverabler kommer ur tjänstens läsning, per avtal. */
+/**
+ * Ren: avslutets öppna leverabler kommer ur tjänstens läsning, per avtal.
+ * Story 8.1: med registret (`avslut`) bär posten det, och när avslutet inte går
+ * att genomföra säger valet varför och att bara nej med skäl står till buds.
+ */
 export function beskrivAvslut(
-  u: Kounderlag & { oppnaLeverabler: Array<{ contract_name: string; code: string }> }, bas: string, lastNar: string,
+  u: Kounderlag & { oppnaLeverabler: Array<{ contract_name: string; code: string }>; avslut?: Avslutspost },
+  bas: string, lastNar: string,
 ): Undantagspost {
   return { ...kopostbas(u, 'avslut', lastNar),
-    val: { kod: 'ja_nej', text: 'Godkänn avslutet, eller säg nej med skäl.' },
+    val: { kod: 'ja_nej', text: u.avslut?.genomforbart === false
+      ? 'Avslutet kan inte godkännas medan någon leverabel är öppen, eftersom avslut med öppna leverabler inte är infört än. Säg nej med skäl.'
+      : 'Godkänn avslutet, eller säg nej med skäl.' },
+    ...(u.avslut ? { avslut: u.avslut } : {}),
     varfor_mandat: 'Avslutet stänger uppdraget och gör historiken skrivskyddad. Det beslutet är ditt.',
     forslag: last({ fran: null, till: `Uppdraget avslutas. ${u.oppnaLeverabler.length > 0
       ? u.oppnaLeverabler.map((l) => `${l.contract_name}: ${l.code}`).join(' · ') : 'Alla leverabler är godkända.'}`, belopp_ore: null }, KALLA_REDOVISNING, lastNar),
@@ -854,13 +876,15 @@ export async function koburnaPoster(client: PoolClient, companyId: string, kopos
       }
       poster.push(beskrivFalltStatusbyte({ ...underlag, forslag: prov.data, lage }, bas, lastNar));
     } else {
-      const leverabler = await client.query<{ contract_name: string; code: string }>(
-        `SELECT c.name AS contract_name,l.kod AS code FROM uppdrag_leverabel l
-           JOIN contracts c ON c.company_id=l.company_id AND c.id=l.contract_id
-          WHERE l.company_id=$1 AND c.project_id=$2 AND l.status<>'godkand'
-          ORDER BY c.created_at,c.id,l.kod,l.id`, [companyId, r.project_id],
-      );
-      poster.push(beskrivAvslut({ ...underlag, oppnaLeverabler: leverabler.rows }, bas, lastNar));
+      // Story 8.1: registret och regeln ur avslutets enda läsning, samma som
+      // förprövningen och verkställigheten. De öppna leverablerna är regelns
+      // `oppna`, i samma ordning som förut, så förslagets text ändras inte.
+      const a = await lasAvslutsunderlag(client, companyId, r.project_id);
+      poster.push(beskrivAvslut({ ...underlag,
+        oppnaLeverabler: a.regel.oppna.map((l) => ({ contract_name: l.contract_name, code: l.kod })),
+        avslut: { genomforbart: a.regel.tillatet, leverabler: a.leverabler.map((l) => ({
+          contract_name: l.contract_name, kod: l.kod, namn: l.namn, status: l.status, lage_ord: lageord(l.status) })) },
+      }, bas, lastNar));
     }
   }
   return { poster, hoppade };

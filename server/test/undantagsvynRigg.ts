@@ -145,6 +145,10 @@ export async function femSlag(bolag: Bolag): Promise<FemSlag> {
   const kostnadsbindning = await koa(bolag, 'binda_kostnad', {
     receipt_id: await kvitto(bolag), contract_part_id: await del(bolag, a.contractId),
   });
+  // Story 8.1: B:s leverabler är godkända, så att förprövningen släpper avslutet
+  // och avslutsposten går att säga ja till (Ja står kvar i vyn).
+  await withAdmin((c) => c.query("UPDATE uppdrag_leverabel SET status = 'godkand' WHERE company_id = $1 AND contract_id = $2",
+    [bolag.id, b.contractId]));
   const avslut = await koa(bolag, 'avsluta_uppdrag', { project_id: b.projektId });
   const scopeavgorande = (await ok(bolag, 'tand_scopesignal', {
     contract_id: a.contractId, fras: 'kan ni även', klausul: '5.4',

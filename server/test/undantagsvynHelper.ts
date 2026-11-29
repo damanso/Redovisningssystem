@@ -97,6 +97,11 @@ export function post(slag: Postslag, over: Partial<Undantagspost> = {}): Undanta
   }
   // Story 14.4: det fällda statusbytet bär om ett ja går att verkställa.
   if (slag === 'fallt_statusbyte') bas.statusbyte = { genomforbart: true };
+  // Story 8.1: avslutet bär registret och om ett ja går att verkställa.
+  if (slag === 'avslut') {
+    bas.avslut = { genomforbart: true, leverabler: [
+      { contract_name: 'Leveranskontrakt NVR-001', kod: 'L1', namn: 'Förstudie', status: 'godkand', lage_ord: 'godkänd' }] };
+  }
   return { ...bas, ...over };
 }
 
