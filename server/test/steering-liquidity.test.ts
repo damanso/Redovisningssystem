@@ -3,6 +3,7 @@
 // belopp och skäl och når aldrig en månad.
 // 6.6: läsåtgärden ger samma svar som funktionen, bara för det egna bolaget, och dokumentet och rubrikstycket följer registret.
 // 6.1: täckningsgapet räknas i tjänsten med tecken och null utan kostnader, och styrvyn visar det som schablon i två kolumner.
+// 6.3: styrvyn visar likviditeten per kalendermånad ur samma funktion som läsåtgärden, med okänt och det obelagda i ord.
 import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -15,7 +16,8 @@ import { api, app, registerUser, createCompany, createFiscalYear, type TestUser 
 import { liquidityByMonth, COUNTED_LIQUIDITY_SOURCES, recurringMonthOre, accountSums } from '../src/services/reports.js';
 import { coverageGapOre, steeringOverview, type SteeringOverview } from '../src/services/steering.js';
 import { kostnadstackning } from '../src/http/view/kostnadstackning.js';
-import { amount } from '../src/http/view/html.js';
+import { likviditet } from '../src/http/view/likviditet.js';
+import { amount, staplabaraTabeller } from '../src/http/view/html.js';
 import { pool } from '../src/db/pool.js';
 import { setTenantContext } from '../src/db/tx.js';
 import type { Liquidity, LiquidityByMonth } from '../src/services/reports.js';
@@ -1330,5 +1332,522 @@ describe('styrvyn — kostnadstäckningen på sidan (6.1 S)', () => {
     expect(sida).not.toContain('Abonnemang per månad');
     const abonnemang = tackningsrader(sida).find((r) => r.namn === 'Abonnemang × 3');
     expect(abonnemang?.forklaring).toBe(FORKLARING.abonnemang('0,00'));
+  });
+});
+
+const LIKVIDITETSRUBRIK = 'Likviditet de kommande tre månaderna';
+const OBELAGT_RUBRIK = 'Räknas inte in — saknar belagd tidpunkt';
+const FARSKHET_63 = (d: string): string =>
+  `Kassa på 19xx per ${d} · kundfakturor och leverantörsfakturor per förfallodag · skatter per förfallodag`;
+const KOLUMNER_63 = ['Månad', 'Ingående medel', 'Belagda inbetalningar', 'Belagda utbetalningar', 'Utgående saldo'];
+const KALLNAMN_63 = [
+  'Abonnemang utan ställd faktura',
+  'Ofakturerad tid',
+  'ROT/RUT-fordran (1513)',
+  'Övriga kortfristiga fordringar (1500–1699)',
+  'Momsnettot (26xx)',
+  'Restsaldot på 2710/2730',
+  'Bolagsskatt, uppskattad',
+  'Skatteskulder (2500–2599)',
+  'Upplupna semesterlöner (2920)',
+  'Övriga kortfristiga skulder (2890–2899)',
+  'Övriga kortfristiga skulder (2400–2999)',
+];
+const LANKTEXT_63 = 'Kassaflöde & likviditet →';
+const LUGNT_63 = 'Inget underskott de kommande tre månaderna';
+
+/** Det obelagda i de literala svaren: elva rader i domänens ordning, fyra med belopp. */
+function obelagt63(): LiquidityByMonth['not_counted'] {
+  const rader: Array<[string, 'in' | 'out', number, string | null, string | null]> = [
+    ['abonnemang', 'in', 900000, null, null],
+    ['ofakturerad_tid', 'in', 0, null, null],
+    ['rot_rut_1513', 'in', 0, null, null],
+    ['ovriga_fordringar_15_16', 'in', -5000, null, null],
+    ['moms_26xx', 'out', 250000, '2026-12-14', 'Momsens reservation i provet.'],
+    ['agi_rest_2710_2730', 'out', 30000, '2026-12-12', 'AGI-restens reservation i provet.'],
+    ['bolagsskatt', 'out', 0, null, null],
+    ['skatteskulder_25xx', 'out', 0, null, null],
+    ['semesterloner_2920', 'out', 0, null, null],
+    ['ovriga_kortfristiga_2890', 'out', 0, null, null],
+    ['ovriga_skulder_24_29', 'out', 0, null, null],
+  ];
+  return rader.map(([id, side, amount_ore, next_due_date, reservation]) => ({
+    id, side, amount_ore, next_due_date, reason: `Skäl för ${id}.`, reservation,
+  }));
+}
+/** Ingående, in, ut, utgående, förfallet in, förfallet ut — i ören. */
+type Manad63 = [number | null, number, number, number | null, number, number];
+const MANADSRAMAR_63 = [
+  ['2026-11', '2026-11-20', '2026-11-30'],
+  ['2026-12', '2026-12-01', '2026-12-31'],
+  ['2027-01', '2027-01-01', '2027-01-31'],
+] as const;
+function svar63(
+  manader: [Manad63, Manad63, Manad63],
+  utfall: Pick<LiquidityByMonth, 'outcome' | 'first_deficit' | 'need_ore' | 'complete' | 'unknown'>,
+): LiquidityByMonth {
+  const months = MANADSRAMAR_63.map(([ym, from, to], i) => {
+    const [opening_ore, inflow_ore, outflow_ore, closing_ore, overdue_inflow_ore, overdue_outflow_ore] = manader[i]!;
+    return { ym, from, to, opening_ore, inflow_ore, outflow_ore, closing_ore, overdue_inflow_ore, overdue_outflow_ore };
+  });
+  const summa = (falt: 'inflow_ore' | 'outflow_ore' | 'overdue_inflow_ore' | 'overdue_outflow_ore') =>
+    months.reduce((s, m) => s + m[falt], 0);
+  return {
+    as_of: '2026-11-20', horizon_end: '2027-01-31', months, ...utfall,
+    counted: [
+      { id: 'kundfakturor', side: 'in', amount_ore: summa('inflow_ore'), overdue_ore: summa('overdue_inflow_ore') },
+      { id: 'leverantorsfakturor', side: 'out', amount_ore: summa('outflow_ore'), overdue_ore: summa('overdue_outflow_ore') },
+      { id: 'agi_lonebesked', side: 'out', amount_ore: 0, overdue_ore: 0 },
+    ],
+    beyond_horizon: { inflow_ore: 0, outflow_ore: 0 },
+    not_counted: obelagt63(),
+  };
+}
+const UNDERSKOTT = svar63([
+  [10000, 2000, 13000, -1000, 2000, 0],
+  [-1000, 0, 4000, -5000, 0, 0],
+  [-5000, 3000, 0, -2000, 0, 0],
+], { outcome: 'deficit', first_deficit: { ym: '2026-11', amount_ore: 1000 }, need_ore: 5000, complete: true, unknown: [] });
+
+/** Likviditetsavsnittet: från rubriken till och med länken vidare, eller '' när något av dem saknas. */
+function likviditetsdel(html: string): string {
+  const start = html.indexOf(`<h2 style="margin-top:18px">${LIKVIDITETSRUBRIK}`);
+  if (start < 0) return '';
+  const slut = html.indexOf(`${LANKTEXT_63}</a>`, start);
+  if (slut < 0) return '';
+  return html.slice(start, slut + `${LANKTEXT_63}</a>`.length);
+}
+function nyckeltal(del: string): Array<{ etikett: string; varde: string }> {
+  return [...del.matchAll(/<div class="kpi"><div class="l">([\s\S]*?)<\/div><div class="v">([\s\S]*?)<\/div><\/div>/g)]
+    .map((m) => ({ etikett: utanTaggar(m[1]!), varde: utanTaggar(m[2]!) }));
+}
+const tabeller63 = (del: string): string[] => del.match(/<table\b[^>]*>[\s\S]*?<\/table>/g) ?? [];
+/** Månadstabellen är avsnittets enda tabell med `<caption>`. */
+const manadstabell = (del: string): string | undefined => tabeller63(del).find((t) => /<caption\b/.test(t));
+/** Cellernas text per rad i en tabells `<tbody>`; `<td\b`, så att staplingens attribut inte stör. */
+function tabellrader(tabell: string): string[][] {
+  const tbody = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/.exec(tabell)?.[1] ?? '';
+  return (tbody.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/g) ?? [])
+    .map((rad) => [...rad.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g)].map((m) => utanTaggar(m[1]!)));
+}
+function manadsrader(del: string): { caption: string; kolumner: string[]; rader: string[][] } {
+  const tabell = manadstabell(del) ?? '';
+  const thead = /<thead\b[^>]*>([\s\S]*?)<\/thead>/.exec(tabell)?.[1] ?? '';
+  return {
+    caption: utanTaggar(/<caption\b[^>]*>([\s\S]*?)<\/caption>/.exec(tabell)?.[1] ?? ''),
+    kolumner: [...thead.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) => utanTaggar(m[1]!)),
+    rader: tabellrader(tabell),
+  };
+}
+function okandaKallor(del: string): Array<{ source: string; text: string }> {
+  return [...del.matchAll(/<p data-okand-kalla="([^"]*)"[^>]*>([\s\S]*?)<\/p>/g)]
+    .map((m) => ({ source: m[1]!, text: utanTaggar(m[2]!) }));
+}
+/** Den obelagda tabellen är den första tabellen efter sin rubrik. */
+const obelagdTabell = (del: string): string | undefined => {
+  const efter = del.split(OBELAGT_RUBRIK)[1];
+  return efter === undefined ? undefined : tabeller63(efter)[0];
+};
+function obelagdaRader(del: string): Array<{ kalla: string; belopp: string; varfor: string }> {
+  return tabellrader(obelagdTabell(del) ?? '').map(([kalla = '', belopp = '', varfor = '']) => ({ kalla, belopp, varfor }));
+}
+interface Likviditetsfacit {
+  nyckeltal: [string, string][];
+  okanda: [string, string][];
+  caption: string;
+  rader: string[][];
+  obelagda: number;
+  obelagdaRader: Partial<Record<string, { belopp: string; varfor: string }>>;
+  chip: boolean;
+  bolag: string;
+  asOf: string;
+}
+/** Skillnaderna mot facit, rent och bara inom avsnittet: varje fält med värdet och facit. */
+function likviditetsBrister(html: string, facit: Likviditetsfacit): string[] {
+  const del = likviditetsdel(html);
+  if (del === '') return ['likviditetsavsnittet saknas'];
+  const brister: string[] = [];
+  const jamfor = (falt: string, varde: unknown, ratt: unknown) => {
+    if (JSON.stringify(varde) !== JSON.stringify(ratt)) brister.push(`${falt}: ${JSON.stringify(varde)}, facit ${JSON.stringify(ratt)}`);
+  };
+  jamfor('nyckeltal', nyckeltal(del).map((n) => [n.etikett, n.varde]), facit.nyckeltal);
+  jamfor('okända källor', okandaKallor(del).map((k) => [k.source, k.text]), facit.okanda);
+  const tabell = manadsrader(del);
+  jamfor('caption', tabell.caption, facit.caption);
+  jamfor('kolumner', tabell.kolumner, KOLUMNER_63);
+  jamfor('månadsrader', tabell.rader, facit.rader);
+  const obelagda = obelagdaRader(del);
+  jamfor('antal obelagda rader', obelagda.length, facit.obelagda);
+  for (const [kalla, ratt] of Object.entries(facit.obelagdaRader)) {
+    const rad = obelagda.find((r) => r.kalla === kalla);
+    if (rad === undefined) brister.push(`obelagd rad saknas: ${kalla}`);
+    else jamfor(`obelagd rad ${kalla}`, { belopp: rad.belopp, varfor: rad.varfor }, ratt);
+  }
+  const farskhet = /<p class="farskhet"[^>]*>([\s\S]*?)<\/p>/.exec(del);
+  jamfor('färskhetsraden', farskhet ? utanTaggar(farskhet[1]!) : null, FARSKHET_63(facit.asOf));
+  const lugna = [...del.matchAll(/<span class="chip chip--ok">([\s\S]*?<\/span>)?([^<]*)<\/span>/g)]
+    .filter((m) => normalisera(m[2]!) === LUGNT_63).length;
+  jamfor('det lugna chippet', lugna > 0, facit.chip);
+  const lankar = [...del.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)]
+    .filter((m) => m[1] === `/app/c/${facit.bolag}/cashflow` && utanTaggar(m[2]!) === LANKTEXT_63).length;
+  jamfor('länken till kassaflödesvyn', lankar, 1);
+  return brister;
+}
+
+const FACIT_UNDERSKOTT: Likviditetsfacit = {
+  nyckeltal: [['Första underskott', 'november 2026: 10,00 kr'], ['Behov under horisonten', '50,00 kr']],
+  okanda: [],
+  caption: 'De kommande tre kalendermånaderna från 2026-11-20',
+  rader: [
+    ['november 2026', '+100,00', '20,00 varav förfallet 20,00', '130,00', `${MINUS}10,00`],
+    ['december 2026', `${MINUS}10,00`, '0,00', '40,00', `${MINUS}50,00`],
+    ['januari 2027', `${MINUS}50,00`, '30,00', '0,00', `${MINUS}20,00`],
+  ],
+  obelagda: 11,
+  obelagdaRader: {
+    'Momsnettot (26xx) utbetalning': {
+      belopp: '2 500,00',
+      varfor: 'Skäl för moms_26xx. Nästa förfallodag 2026-12-14. Underlagets reservation: Momsens reservation i provet.',
+    },
+    'Restsaldot på 2710/2730 utbetalning': {
+      belopp: '300,00',
+      varfor: 'Skäl för agi_rest_2710_2730. Nästa förfallodag 2026-12-12. Underlagets reservation: AGI-restens reservation i provet.',
+    },
+    'Abonnemang utan ställd faktura inbetalning': { belopp: '9 000,00', varfor: 'Skäl för abonnemang.' },
+    'Övriga kortfristiga fordringar (1500–1699) inbetalning': { belopp: `${MINUS}50,00`, varfor: 'Skäl för ovriga_fordringar_15_16.' },
+  },
+  chip: false,
+  bolag: 'bolag-63',
+  asOf: '2026-11-20',
+};
+
+describe('likviditet — K11 i styrvyn, underskott (6.3 L)', () => {
+  const fragment = (): string => likviditet('bolag-63', UNDERSKOTT).value;
+  it('L1: rubriken en gång, nyckeltalen med månad och belopp, inget lugnt chip och inga okända källor', () => {
+    const f = fragment();
+    expect(f.split(`<h2 style="margin-top:18px">${LIKVIDITETSRUBRIK}</h2>`).length - 1).toBe(1);
+    expect(f.split('<h2').length - 1).toBe(1);
+    expect(nyckeltal(likviditetsdel(f)).map((n) => [n.etikett, n.varde]))
+      .toStrictEqual([['Första underskott', 'november 2026: 10,00 kr'], ['Behov under horisonten', '50,00 kr']]);
+    expect(f).not.toContain('chip--ok');
+    expect(f).not.toContain('data-okand-kalla');
+  });
+  it('L2: månadstabellen med caption, utskrivna månader, minus som text och varav förfallet i första månaden', () => {
+    const f = fragment();
+    const tabell = manadsrader(likviditetsdel(f));
+    expect(tabell.caption).toBe('De kommande tre kalendermånaderna från 2026-11-20');
+    expect(tabell.kolumner).toStrictEqual(KOLUMNER_63);
+    expect(tabell.rader).toStrictEqual(FACIT_UNDERSKOTT.rader);
+    const rader = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/.exec(manadstabell(f) ?? '')?.[1]?.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/g) ?? [];
+    expect(rader).toHaveLength(3);
+    const utgaende = rader.map((r) => [...r.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g)].at(-1)?.[1] ?? '');
+    expect(utgaende.filter((c) => c.includes('amount--neg'))).toHaveLength(3);
+    expect(rader.map((r) => r.includes('varav förfallet'))).toStrictEqual([true, false, false]);
+  });
+  it('L3: färskhetsraden och länken till kassaflödesvyn en gång, efter den obelagda tabellen', () => {
+    const f = fragment();
+    const farskhet = /<p class="farskhet">([\s\S]*?)<\/p>/.exec(f);
+    expect(farskhet).not.toBeNull();
+    expect(utanTaggar(farskhet![1]!)).toBe(FARSKHET_63('2026-11-20'));
+    const lank = `href="/app/c/bolag-63/cashflow">${LANKTEXT_63}</a>`;
+    expect(f.split(lank).length - 1).toBe(1);
+    expect(f.indexOf(lank)).toBeGreaterThan(f.indexOf(OBELAGT_RUBRIK));
+    expect(f.indexOf(lank)).toBeGreaterThan(f.lastIndexOf('</table>'));
+  });
+  it('L4: det obelagda står för sig, elva rader med källa, belopp, skäl och reservation, och når aldrig månadstabellen', () => {
+    const f = fragment();
+    expect(f).toContain(`<h3 style="margin-top:14px">${OBELAGT_RUBRIK}</h3>`);
+    const tabell = obelagdTabell(likviditetsdel(f)) ?? '';
+    expect(/^<table\b[^>]*>/.exec(tabell)?.[0]).toContain('style="min-width:0"');
+    const thead = /<thead\b[^>]*>([\s\S]*?)<\/thead>/.exec(tabell)?.[1] ?? '';
+    expect([...thead.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) => utanTaggar(m[1]!))).toStrictEqual(['Källa', 'Belopp', 'Varför']);
+    const rader = obelagdaRader(likviditetsdel(f));
+    expect(rader).toHaveLength(11);
+    const sidor = UNDERSKOTT.not_counted.map((r) => (r.side === 'in' ? 'inbetalning' : 'utbetalning'));
+    expect(rader.map((r) => r.kalla)).toStrictEqual(KALLNAMN_63.map((namn, i) => `${namn} ${sidor[i]}`));
+    for (const [kalla, ratt] of Object.entries(FACIT_UNDERSKOTT.obelagdaRader)) {
+      expect(rader.find((r) => r.kalla === kalla), kalla).toStrictEqual({ kalla, ...ratt });
+    }
+    const manader = manadsrader(likviditetsdel(f)).rader.flat().join(' | ');
+    expect(manader).not.toContain('9 000,00');
+    expect(manader).not.toContain('2 500,00');
+    // Positiv kontroll mot hela facit.
+    expect(likviditetsBrister(f, FACIT_UNDERSKOTT)).toEqual([]);
+    // Negativ kontroll: utan momsens reservation fälls facit.
+    const utanReservation = structuredClone(UNDERSKOTT);
+    utanReservation.not_counted.find((r) => r.id === 'moms_26xx')!.reservation = null;
+    expect(likviditetsBrister(likviditet('bolag-63', utanReservation).value, FACIT_UNDERSKOTT).length).toBeGreaterThan(0);
+    // Ett okänt id försvinner aldrig: id:t står som källa.
+    const tolv = structuredClone(UNDERSKOTT);
+    tolv.not_counted.push({ id: 'ny_rad_63', side: 'out', amount_ore: 100, next_due_date: null, reason: 'Skäl för ny_rad_63.', reservation: null });
+    const tolvRader = obelagdaRader(likviditetsdel(likviditet('bolag-63', tolv).value));
+    expect(tolvRader).toHaveLength(12);
+    expect(tolvRader.at(-1)).toStrictEqual({ kalla: 'ny_rad_63 utbetalning', belopp: '1,00', varfor: 'Skäl för ny_rad_63.' });
+  });
+});
+
+const KASSANS_SKAL = 'Inga bokförda rader på 1900–1999 t.o.m. 2026-11-20: kassan är okänd, inte noll.';
+const LEVERANTORERNAS_SKAL = 'Bolaget har aldrig bokfört en leverantörsfaktura.';
+const OKAND_KASSA = svar63([
+  [null, 0, 0, null, 0, 0],
+  [null, 0, 0, null, 0, 0],
+  [null, 0, 20000, null, 0, 0],
+], { outcome: 'unknown', first_deficit: null, need_ore: null, complete: false, unknown: [{ source: 'kassa_19xx', reason: KASSANS_SKAL }] });
+const OKANDA_LEVERANTORER = svar63([
+  [5000, 0, 0, 5000, 0, 0],
+  [5000, 0, 0, 5000, 0, 0],
+  [5000, 0, 0, 5000, 0, 0],
+], { outcome: 'unknown', first_deficit: null, need_ore: null, complete: false, unknown: [{ source: 'leverantorsfakturor', reason: LEVERANTORERNAS_SKAL }] });
+const INGET_UNDERSKOTT = svar63([
+  [50000, 0, 10000, 40000, 0, 0],
+  [40000, 20000, 0, 60000, 0, 0],
+  [60000, 0, 5000, 55000, 0, 0],
+], { outcome: 'no_deficit', first_deficit: null, need_ore: 0, complete: true, unknown: [] });
+
+const OKANDA_NYCKELTAL: [string, string][] = [['Första underskott', 'Okänt'], ['Behov under horisonten', 'Okänt']];
+const OFULLSTANDIG_CAPTION = 'De kommande tre kalendermånaderna från 2026-11-20 — ofullständigt underlag';
+const FACIT_OKAND_KASSA: Likviditetsfacit = {
+  ...FACIT_UNDERSKOTT,
+  nyckeltal: OKANDA_NYCKELTAL,
+  okanda: [['kassa_19xx', `Okänt — kassan på 19xx har inga bokförda rader ${KASSANS_SKAL}`]],
+  caption: OFULLSTANDIG_CAPTION,
+  rader: [
+    ['november 2026', 'Okänt', '0,00', '0,00', 'Okänt'],
+    ['december 2026', 'Okänt', '0,00', '0,00', 'Okänt'],
+    ['januari 2027', 'Okänt', '0,00', '200,00', 'Okänt'],
+  ],
+};
+const FACIT_OKANDA_LEVERANTORER: Likviditetsfacit = {
+  ...FACIT_UNDERSKOTT,
+  nyckeltal: OKANDA_NYCKELTAL,
+  okanda: [['leverantorsfakturor', `Okänt — leverantörsfakturorna går inte att läsa ${LEVERANTORERNAS_SKAL}`]],
+  caption: OFULLSTANDIG_CAPTION,
+  rader: ['november 2026', 'december 2026', 'januari 2027']
+    .map((m) => [m, '+50,00 ofullständigt', '0,00', '0,00', '+50,00 ofullständigt']),
+};
+const FACIT_INGET_UNDERSKOTT: Likviditetsfacit = {
+  ...FACIT_UNDERSKOTT,
+  nyckeltal: [['Första underskott', 'Inget underskott'], ['Behov under horisonten', 'Inget']],
+  rader: [
+    ['november 2026', '+500,00', '0,00', '100,00', '+400,00'],
+    ['december 2026', '+400,00', '200,00', '0,00', '+600,00'],
+    ['januari 2027', '+600,00', '0,00', '50,00', '+550,00'],
+  ],
+  chip: true,
+};
+const OKANT_SPAN = '<span class="amount amount--nil">Okänt</span>';
+
+/**
+ * Telefonformen, rent och bara inom likviditetsavsnittet på HTML som gått genom
+ * `staplabaraTabeller`: månadstabellen staplas med rätt etikett i varje cell och
+ * ingen tom cell, nyckeltalen och raderna om okända källor står före den, och
+ * den obelagda tabellen följer spaltens bredd utan att staplas.
+ */
+function telefonBrister(html: string): string[] {
+  const del = likviditetsdel(html);
+  if (del === '') return ['likviditetsavsnittet saknas'];
+  const tabell = manadstabell(del);
+  if (tabell === undefined) return ['månadstabellen saknas'];
+  const brister: string[] = [];
+  const oppning = /^<table\b[^>]*>/.exec(tabell)![0];
+  if (!oppning.includes('data-staplas')) brister.push(`månadstabellen staplas inte: ${oppning}`);
+  const tbody = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/.exec(tabell)?.[1] ?? '';
+  const rader = tbody.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/g) ?? [];
+  if (rader.length === 0) brister.push('månadstabellen har inga rader');
+  rader.forEach((rad, i) => {
+    const celler = [...rad.matchAll(/<td\b([^>]*)>([\s\S]*?)<\/td>/g)];
+    if (celler.length !== KOLUMNER_63.length) brister.push(`rad ${i + 1} har ${celler.length} celler`);
+    celler.forEach((cell, k) => {
+      const etikett = /data-etikett="([^"]*)"/.exec(cell[1]!)?.[1];
+      if (etikett !== KOLUMNER_63[k]) brister.push(`rad ${i + 1} cell ${k + 1}: data-etikett «${etikett}», facit «${KOLUMNER_63[k]}»`);
+      if (utanTaggar(cell[2]!) === '') brister.push(`rad ${i + 1} cell ${k + 1} är tom`);
+    });
+  });
+  const start = del.indexOf(tabell);
+  const kpi = del.indexOf('class="kpi-grid"');
+  if (kpi < 0 || kpi > start) brister.push('nyckeltalen står inte före månadstabellen');
+  for (const m of del.matchAll(/<p data-okand-kalla="([^"]*)"/g)) {
+    if ((m.index ?? 0) > start) brister.push(`den okända källan ${m[1]} står efter månadstabellen`);
+  }
+  const obelagd = obelagdTabell(del);
+  if (obelagd === undefined) brister.push('den obelagda tabellen saknas');
+  else {
+    const o = /^<table\b[^>]*>/.exec(obelagd)![0];
+    if (!o.includes('style="min-width:0"')) brister.push(`den obelagda tabellen saknar min-width:0: ${o}`);
+    if (o.includes('data-staplas')) brister.push('den obelagda tabellen staplas');
+  }
+  return brister;
+}
+
+describe('likviditet — okänt, lugnt och telefonbredd (6.3 L)', () => {
+  const fragment = (svar: LiquidityByMonth): string => likviditet('bolag-63', svar).value;
+  it('L5: okänd kassa — Okänt i nyckeltalen och i varje saldocell, källan i ord, flödena kvar', () => {
+    const f = fragment(OKAND_KASSA);
+    const del = likviditetsdel(f);
+    expect(nyckeltal(del).map((n) => [n.etikett, n.varde])).toStrictEqual(OKANDA_NYCKELTAL);
+    expect(okandaKallor(del)).toStrictEqual([
+      { source: 'kassa_19xx', text: `Okänt — kassan på 19xx har inga bokförda rader ${KASSANS_SKAL}` },
+    ]);
+    const tabell = manadsrader(del);
+    expect(tabell.caption.endsWith('— ofullständigt underlag')).toBe(true);
+    expect(tabell.rader).toStrictEqual(FACIT_OKAND_KASSA.rader);
+    expect(obelagdaRader(del)).toHaveLength(11);
+    expect(f).not.toContain('chip--ok');
+    expect(likviditetsBrister(f, FACIT_OKAND_KASSA)).toEqual([]);
+    // Ett okänt id försvinner aldrig: id:t står i texten.
+    const ny = structuredClone(OKAND_KASSA);
+    ny.unknown.push({ source: 'ny_kalla_63', reason: 'Skäl för ny_kalla_63.' });
+    const kallor = okandaKallor(likviditetsdel(fragment(ny)));
+    expect(kallor).toHaveLength(2);
+    expect(kallor[1]).toStrictEqual({ source: 'ny_kalla_63', text: 'Okänt — källan ny_kalla_63 går inte att läsa Skäl för ny_kalla_63.' });
+  });
+  it('L6: okända leverantörsfakturor — Okänt i nyckeltalen och ofullständigt efter varje känt saldo', () => {
+    const f = fragment(OKANDA_LEVERANTORER);
+    const del = likviditetsdel(f);
+    expect(nyckeltal(del).map((n) => n.varde)).toStrictEqual(['Okänt', 'Okänt']);
+    const kallor = okandaKallor(del);
+    expect(kallor.map((k) => k.source)).toStrictEqual(['leverantorsfakturor']);
+    expect(kallor[0]!.text.startsWith('Okänt — leverantörsfakturorna går inte att läsa')).toBe(true);
+    const tabell = manadsrader(del);
+    expect(tabell.rader.flatMap((r) => [r[1], r[4]])).toStrictEqual(Array(6).fill('+50,00 ofullständigt'));
+    expect(tabell.caption.endsWith('— ofullständigt underlag')).toBe(true);
+    expect(obelagdaRader(del)).toHaveLength(11);
+    expect(likviditetsBrister(f, FACIT_OKANDA_LEVERANTORER)).toEqual([]);
+  });
+  it('L7: inget underskott — det lugna chippet i ord, Inget i nyckeltalen, det obelagda och länken kvar', () => {
+    const f = fragment(INGET_UNDERSKOTT);
+    const del = likviditetsdel(f);
+    expect(nyckeltal(del).map((n) => [n.etikett, n.varde])).toStrictEqual(FACIT_INGET_UNDERSKOTT.nyckeltal);
+    const chip = /<span class="chip chip--ok">(?:<span\b[^>]*>[^<]*<\/span>)?[^<]*<\/span>/.exec(del);
+    expect(chip).not.toBeNull();
+    expect(utanTaggar(chip![0])).toBe(`✓${LUGNT_63}`);
+    const tabell = manadsrader(del);
+    expect(tabell.rader.map((r) => r[4])).toStrictEqual(['+400,00', '+600,00', '+550,00']);
+    expect(tabell.caption).not.toContain('ofullständigt');
+    expect(obelagdaRader(del)).toHaveLength(11);
+    expect(del).toContain(`href="/app/c/bolag-63/cashflow">${LANKTEXT_63}</a>`);
+    expect(likviditetsBrister(f, FACIT_INGET_UNDERSKOTT)).toEqual([]);
+  });
+  it('L8: negativa kontroller — saldo som 0, ett okänt svar med tal och ett bortklippt obelagt fälls', () => {
+    const l5 = fragment(OKAND_KASSA);
+    expect(likviditetsBrister(l5, FACIT_OKAND_KASSA)).toEqual([]);
+    // (a) Varje Okänt i månadstabellen ritat som 0,00.
+    const tabell = manadstabell(l5)!;
+    const nollor = l5.replace(tabell, tabell.replaceAll(OKANT_SPAN, '<span class="amount">0,00</span>'));
+    expect(nollor).not.toBe(l5);
+    expect(likviditetsBrister(nollor, FACIT_OKAND_KASSA).length).toBeGreaterThan(0);
+    // (b) Saldot 0 i stället för null i svaret.
+    const nollsvar = structuredClone(OKAND_KASSA);
+    for (const m of nollsvar.months) { m.opening_ore = 0; m.closing_ore = 0; }
+    expect(likviditetsBrister(fragment(nollsvar), FACIT_OKAND_KASSA).length).toBeGreaterThan(0);
+    // (c) Det lugna läget utan den obelagda tabellen och dess rubrik.
+    const l7 = fragment(INGET_UNDERSKOTT);
+    expect(likviditetsBrister(l7, FACIT_INGET_UNDERSKOTT)).toEqual([]);
+    const rubrik = l7.indexOf(`<h3 style="margin-top:14px">${OBELAGT_RUBRIK}</h3>`);
+    const slut = l7.indexOf('</table></div>', rubrik) + '</table></div>'.length;
+    expect(rubrik).toBeGreaterThan(0);
+    const utanObelagt = l7.slice(0, rubrik) + l7.slice(slut);
+    expect(utanObelagt).not.toContain(OBELAGT_RUBRIK);
+    expect(likviditetsBrister(utanObelagt, FACIT_INGET_UNDERSKOTT).length).toBeGreaterThan(0);
+    // (d) Grenen läser utfallet, inte talen: ett okänt svar med behov 0 och ett underskott säger Okänt.
+    const medTal = structuredClone(OKAND_KASSA);
+    medTal.need_ore = 0;
+    medTal.first_deficit = { ym: '2026-11', amount_ore: 1 };
+    expect(nyckeltal(likviditetsdel(fragment(medTal))).map((n) => n.varde)).toStrictEqual(['Okänt', 'Okänt']);
+  });
+  it('L9: på telefonbredd staplas månadstabellen, nyckeltalen står först och inget belopp eller tillstånd döljs', () => {
+    for (const [namn, svar] of [['UNDERSKOTT', UNDERSKOTT], ['OKAND_KASSA', OKAND_KASSA], ['INGET_UNDERSKOTT', INGET_UNDERSKOTT]] as const) {
+      expect(telefonBrister(staplabaraTabeller(fragment(svar))), namn).toEqual([]);
+    }
+    const staplad = staplabaraTabeller(fragment(UNDERSKOTT));
+    // Negativ kontroll: nyckeltalen flyttade till efter månadstabellen.
+    const kpiStart = staplad.indexOf('<div class="kpi-grid">');
+    const kpiSlut = staplad.indexOf('<div class="table-wrap"', kpiStart);
+    const kpi = staplad.slice(kpiStart, kpiSlut);
+    const utanKpi = staplad.slice(0, kpiStart) + staplad.slice(kpiSlut);
+    const efterTabell = utanKpi.indexOf('</table></div>') + '</table></div>'.length;
+    const flyttad = utanKpi.slice(0, efterTabell) + kpi + utanKpi.slice(efterTabell);
+    expect(kpiStart).toBeGreaterThan(0);
+    expect(flyttad).not.toBe(staplad);
+    expect(telefonBrister(flyttad).length).toBeGreaterThan(0);
+    // Negativ kontroll: den obelagda tabellen utan min-width:0.
+    const i = staplad.indexOf(OBELAGT_RUBRIK);
+    const utanMinWidth = staplad.slice(0, i) + staplad.slice(i).replace(' style="min-width:0"', '');
+    expect(utanMinWidth).not.toBe(staplad);
+    expect(telefonBrister(utanMinWidth).length).toBeGreaterThan(0);
+  });
+});
+
+const MANADER_63 = [
+  'januari', 'februari', 'mars', 'april', 'maj', 'juni',
+  'juli', 'augusti', 'september', 'oktober', 'november', 'december',
+];
+
+describe('styrvyn — likviditeten på sidan (6.3 S)', () => {
+  let user: TestUser;
+  let likvid: string;
+  let tomt: string;
+  let ua: ReturnType<typeof supertest.agent>;
+  // Sidan läser dagens datum, så fixturen dateras samma dag (Kända gränser).
+  const idag = new Date().toISOString().slice(0, 10);
+  const ar = idag.slice(0, 4);
+  const sidan = async (bolag: string) => {
+    const res = await ua.get(`/app/c/${bolag}/steering`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return res.text;
+  };
+  beforeAll(async () => {
+    user = await registerUser('likvid63');
+    likvid = await createCompany(user.token, 'Likvid AB');
+    const fy = await createFiscalYear(likvid, auth(user), { label: ar, start_date: `${ar}-01-01`, end_date: `${ar}-12-31` });
+    await kapitalSeed(user, likvid, fy.id, idag, 100000);
+    await supplierInvoice(user, likvid, fy.id, idag, idag, 400000);
+    tomt = await createCompany(user.token, 'Tomt AB');
+    ua = supertest.agent(app);
+    const login = await ua.post('/app/login').type('form').send({ email: user.email, password: 'mycket-hemligt-losen-123' });
+    expect([302, 303], JSON.stringify(login.body)).toContain(login.status);
+  });
+  it('S1: sidan visar renderarens fragment för funktionens svar samma dag, direkt efter kostnadstäckningen', async () => {
+    const svar = await iTenant(user, likvid, (k) => liquidityByMonth(k, likvid, idag));
+    // Positiv kontroll: facit räknat för hand (kassa 1 000 kr, leverantörsfaktura 5 000 kr brutto i dag).
+    expect(svar.outcome).toBe('deficit');
+    expect(svar.complete).toBe(true);
+    expect(svar.first_deficit).toStrictEqual({ ym: idag.slice(0, 7), amount_ore: 400000 });
+    expect(svar.need_ore).toBe(400000);
+    expect(svar.months[0]!.opening_ore).toBe(100000);
+    expect(svar.months[0]!.closing_ore).toBe(-400000);
+    const steering = await iTenant(user, likvid, (k) => steeringOverview(k, likvid));
+    const sida = await sidan(likvid);
+    const fragment = staplabaraTabeller(likviditet(likvid, svar).value);
+    const tackning = kostnadstackning(steering).value;
+    expect(sida).toContain(fragment);
+    expect(sida).toContain(tackning);
+    const efterTackning = sida.indexOf(tackning) + tackning.length;
+    const start = sida.indexOf(fragment);
+    expect(start).toBeGreaterThanOrEqual(efterTackning);
+    expect(sida.slice(efterTackning, start)).toMatch(/^\s*$/);
+    const manad = `${MANADER_63[Number(idag.slice(5, 7)) - 1]} ${ar}`;
+    expect(nyckeltal(likviditetsdel(sida))[0]).toStrictEqual({ etikett: 'Första underskott', varde: `${manad}: 4 000,00 kr` });
+    expect(telefonBrister(sida)).toEqual([]);
+  });
+  it('S2: ett tomt bolag — Okänt i nyckeltalen och i varje saldo, båda källorna i ord och det obelagda kvar', async () => {
+    const sida = await sidan(tomt);
+    const del = likviditetsdel(sida);
+    expect(del).not.toBe('');
+    expect(nyckeltal(del).map((n) => [n.etikett, n.varde])).toStrictEqual(OKANDA_NYCKELTAL);
+    expect(okandaKallor(del).map((k) => k.source)).toStrictEqual(['kassa_19xx', 'leverantorsfakturor']);
+    const rader = manadsrader(del).rader;
+    expect(rader).toHaveLength(3);
+    expect(rader.flatMap((r) => [r[1], r[4]])).toStrictEqual(Array(6).fill('Okänt'));
+    expect(obelagdaRader(del)).toHaveLength(11);
+    expect(telefonBrister(sida)).toEqual([]);
+  });
+  it('S3: öppna affärer en gång och inget Linear, kostnadstäckningen före likviditeten och en enda rubrik', async () => {
+    const sida = await sidan(likvid);
+    expect(gamlaFormuleringar(sida)).toEqual([]);
+    const rubrik = `<h2 style="margin-top:18px">${LIKVIDITETSRUBRIK}</h2>`;
+    expect(sida.indexOf(TACKNINGSRUBRIK)).toBeGreaterThan(-1);
+    expect(sida.indexOf(TACKNINGSRUBRIK)).toBeLessThan(sida.indexOf(LIKVIDITETSRUBRIK));
+    expect(sida.split(rubrik).length - 1).toBe(1);
   });
 });
