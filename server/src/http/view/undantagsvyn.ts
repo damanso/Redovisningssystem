@@ -289,9 +289,10 @@ function nejformular(mal: string, p: Undantagspost): Raw {
 
 /**
  * Story 14.4: det fällda statusbytet. Ja och nej som de andra köburna slagen när
- * ett ja går att verkställa. Har leverabeln bytt läge sedan förslaget står bara
- * nej med skäl (B-3: ingen knapp visas som bara kan ge 409); postens text säger
- * varför. Ett saknat fält ger aldrig en Ja-knapp.
+ * ett ja går att verkställa. Har ett ja ett hinder (samma regel som
+ * verkställigheten avgör `statusbyte`) står bara nej med skäl (B-3: ingen knapp
+ * visas som bara kan ge 409); postens text säger varför. Ett saknat fält ger
+ * aldrig en Ja-knapp.
  */
 function falltFormular(companyId: string, p: Undantagspost): Raw {
   if (p.statusbyte?.genomforbart === true) return koburetFormular(companyId, p);

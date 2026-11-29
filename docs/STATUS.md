@@ -153,6 +153,21 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — 14-4-ett-fallt-rutinbyte-nar-david-som-beslutsforslag-och-hans-ja-eller-nej-registreras-med-kallan-kvar, omtag.**
+  Granskningens tre uppföljningar (en spärrad Drive-handling köades och visades
+  med Ja fast verkställigheten alltid gav 409 `utanfor_sparr`) var en felklass:
+  genomförbarheten för ett ja avgjordes med tre olika predikat. Nu finns en regel,
+  `jaHinder`, och en läsning, `lasJalage`, i `server/src/services/uppdragStatus.ts`,
+  med den slutna listan `JAHINDER` (uppdraget avslutat, leverabeln i annat läge,
+  saknad mottagare, handlingen utanför spärrmappen, handlingen är en
+  registerkopia). Rutinvägen köar aldrig ett förslag med ett hinder utan svarar
+  409 med hindret, undantagsvyn visar Ja bara utan hinder, och verkställigheten
+  kastar hindret före varje skrivning; `overlamningsreferens` står kvar som sista
+  spärr. Nya prov 14.4-H1–H5 (varje hinder före och efter köningen, och regeln mot
+  spärren). `docs/ARKITEKTUR.md` och `docs/MCP_ACTIONS.md` följer. Ingen migration,
+  inget nytt beroende. `npm run typecheck` ren; hela `npm test`: 228 filer, 4687
+  prov gröna. RESTER och UTANFÖR: inga.
+
 - **2026-11-28 — 14-4-ett-fallt-rutinbyte-nar-david-som-beslutsforslag-och-hans-ja-eller-nej-registreras-med-kallan-kvar.**
   Ett rutinbyte som rutinregeln fäller med bara förslagsbara skäl (obehörig
   godkännare, tänd signal, tänd indikator; `FORSLAGSBARA_SKAL`) köas nu av

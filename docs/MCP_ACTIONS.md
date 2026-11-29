@@ -2165,7 +2165,9 @@ står kvar oförändrade.
   ingenting skrivs. **foreslagen**: regeln fällde med bara förslagsbara skäl
   (obehörig godkännare, tänd signal, tänd indikator), och ett beslutsförslag
   till David köades; svaret bär leverabelns kod, dess läge, regelns skäl och
-  köpostens id, och bara köposten och dess auditrad skrivs.
+  köpostens id, och bara köposten och dess auditrad skrivs. Har ett ja redan
+  ett hinder (se Det fällda rutinbytet nedan) köas ingenting, och vägen svarar
+  409 med hindret, som den medgivna grenen för samma handling.
   **redan_foreslagen**: samma källhändelse har redan ett förslag, i vilken
   status som helst, och ingenting skrivs; förslaget avgörs bara av David, också
   efter hans nej. `falld`: övriga skäl (fel utgångsläge, saknad mottagare,
@@ -2220,9 +2222,20 @@ verkställigheten och nej-vägen är husets.
   varför mandatet krävs (regelns skäl i ord), förslaget (leverabelns kod och
   nuvarande läge till målet), källan (handlingen, dagen och, för godkännandet,
   avsändaren och kanalen) och vad ett ja registrerar. Fältet statusbyte säger om
-  ett ja går att verkställa. Har leverabeln bytt läge sedan förslaget börjar
-  källan med att läget ändrats, och posten har bara nej med skäl. En köpost som
+  ett ja går att verkställa. Har ett ja fått ett hinder sedan förslaget börjar
+  källan med vad som ändrats, och posten har bara nej med skäl. En köpost som
   schemat fäller blir ingen post utan hoppas över med orsaken underlag_ogiltigt.
+- **Hindren för ett ja** avgörs av en regel och en läsning i statustjänsten,
+  och samma regel gäller på tre ställen: rutinvägen köar aldrig ett förslag med
+  ett hinder utan svarar 409 med hindret före varje skrivning, undantagsvyn
+  visar Ja bara utan hinder (ingen knapp visas som bara kan ge 409), och
+  verkställigheten kastar hindret före varje skrivning. Hindren, i den ordning
+  de prövas: uppdraget är avslutat (uppdrag_avslutat), leverabeln står inte i
+  stegets utgångsläge (**forslaget_inaktuellt**), avtalet saknar godkännare
+  (saknad_mottagare), handlingen ligger enligt svepet utanför uppdragets
+  spärrmapp (utanfor_sparr), och handlingens id tillhör en av uppdragets
+  registerkopior (referens_finns_redan). Referenshindren följer överlämningens
+  referensuppslag, som verkställigheten behåller som sista spärr.
 - **Ja** (approveAction, bara en människa) registrerar statusbytet genom
   rutinvägens skrivfunktion: raden bär `registrerad_av = 'manniska'`, Davids id
   som bekräftare, handlingen som referens och källhändelsens nyckel; källans
@@ -2231,8 +2244,9 @@ verkställigheten och nej-vägen är husets.
   handlingstypen statusbyte_registrerat.
 - **Nej** (avboj_beslutsforslag, bara en människa) sparar skälet med det frysta
   förslaget i uppdrag_beslut och ändrar inget läge. Inget utkast skrivs.
-- **Det inaktuella jaet.** Har leverabeln bytt läge mellan förslaget och jaet
-  kastar verkställigheten 409 **forslaget_inaktuellt** före varje skrivning.
+- **Det inaktuella jaet.** Får jaet ett hinder mellan förslaget och klicket,
+  till exempel att leverabeln bytt läge, kastar verkställigheten 409 med
+  hindret (då **forslaget_inaktuellt**) före varje skrivning.
   Köposten står kvar som mottagen utan beslutsrad (REST svarar 202), svepets
   återförsök tar om den utan nytt ja, och felet är en driftpost, aldrig en ny
   fråga. Jaet visas aldrig som genomfört.

@@ -25,8 +25,10 @@ import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js'
 import { withTenantTransaction } from '../src/db/tx.js';
 import { upsertSvepvarden } from '../src/services/uppdragSvep.js';
 import {
-  RutinforslagSchema, kallhandelseUrForslag, verkstallRutinforslag, type Kallhandelse, type Rutinforslag,
+  JAHINDER, RutinforslagSchema, jaHinder, kallhandelseUrForslag, lasJalage, overlamningsreferens, verkstallRutinforslag,
+  type Jahinder, type Jalage, type Kallhandelse, type Rutinforslag,
 } from '../src/services/uppdragStatus.js';
+import { skapaReferens, verifieraReferens } from '../src/services/uppdragReferens.js';
 
 // ---------------------------------------------------------------------------
 // Riggen: egna kopior av 14.1-provets hjälpare, aldrig importerade ur en annan provfil.
@@ -145,6 +147,20 @@ const saklage = async (a: Avtal) => ({ statusar: await statusar(a), handelser: a
   svepcache: await svepcache(a) });
 // Sakläget och kön: det ett fällt anrop utan förslag aldrig får ändra.
 const ofort = async (a: Avtal) => ({ ...await saklage(a), koposter: await koposter(), undantag: (await undantag()).poster.map((p) => p.id) });
+// Undantagsvyns sida som inloggad människa, en posts artikel och dess formulär.
+const artikel = (sida: string, id: string) => {
+  const i = sida.search(new RegExp(`<article[^>]*\\bid="post-${id}"`));
+  expect(i, `artikeln post-${id}`).toBeGreaterThan(-1);
+  return sida.slice(i, sida.indexOf('</article>', i) + '</article>'.length);
+};
+const formular = (a: string) => [...a.matchAll(/<form\b[\s\S]*?<\/form>/g)].map((m) => m[0]);
+const sidan = async () => {
+  const res = await vy.get(`/app/c/${companyId}/uppdrag`);
+  expect(res.status).toBe(200);
+  return res.text;
+};
+/** Ett friskt läge för ett ja på en transmittal: inget hinder. */
+const FRISKT: Jalage = { status: 'pagar', godkannare: 'Styrgruppen', projektstatus: 'active', handlingsstatus: null, kopiestatus: [] };
 
 beforeAll(async () => {
   user = await registerUser('rutinforslag');
@@ -470,7 +486,7 @@ describe('Story 14.4: posten i undantagsvyn', () => {
   const uppdrag = { project_id: ETT.projectId, number: 1, name: 'Uppdraget', contract_id: ETT.contractId, contract_name: 'Avtalet' };
   const beskriv = (f: Rutinforslag, nuvarande: string) => beskrivFalltStatusbyte({
     kopost: { id: 'q', action: 'registrera_fallt_rutinbyte', input: f, requested_actor: 'agent', created_at: new Date(TID) },
-    uppdrag, forslag: f, nuvarande }, '/app/c/bolag', TID);
+    uppdrag, forslag: f, lage: { ...FRISKT, status: nuvarande } }, '/app/c/bolag', TID);
   const texter = (p: ReturnType<typeof beskriv>) => [p.val.text, p.varfor_mandat, p.forslag.varde?.fran ?? '', p.forslag.varde?.till ?? '',
     p.skal.varde ?? '', p.ja_registrerar];
 
@@ -530,18 +546,6 @@ describe('Story 14.4: posten i undantagsvyn', () => {
       kallor: x.kallor.varde, uppdrag: x.uppdrag.varde, ja_registrerar: x.ja_registrerar, statusbyte: x.statusbyte });
     expect(karna(ap)).toEqual(karna(p));
   });
-
-  const artikel = (sida: string, id: string) => {
-    const i = sida.search(new RegExp(`<article[^>]*\\bid="post-${id}"`));
-    expect(i, `artikeln post-${id}`).toBeGreaterThan(-1);
-    return sida.slice(i, sida.indexOf('</article>', i) + '</article>'.length);
-  };
-  const formular = (a: string) => [...a.matchAll(/<form\b[\s\S]*?<\/form>/g)].map((m) => m[0]);
-  const sidan = async () => {
-    const res = await vy.get(`/app/c/${companyId}/uppdrag`);
-    expect(res.status).toBe(200);
-    return res.text;
-  };
 
   it('14.4-U3: undantagsvyn visar ja och nej med skäl, och vyns ja registrerar', async () => {
     const a = await nyttAvtal('14.4 U3'); await paborja(a, 'L1');
@@ -774,6 +778,240 @@ describe('Story 14.4: den fällda grenen köar', () => {
     expect(kallbrister(femte)).toHaveLength(1);
     const andra = new Map(karta).set('services/uppdragStatus.ts', `${karta.get('services/uppdragStatus.ts')!}\ncreateApproval(x);`);
     expect(kallbrister(andra)).toEqual(['statustjänsten anropar createApproval 2 gånger']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// H: hindren för ett ja (granskningens uppföljning). Ett ja som verkställigheten
+// fäller får aldrig köas och aldrig visas som genomförbart. En regel (`jaHinder`)
+// och en läsning (`lasJalage`) avgör det i rutinvägen, i undantagsvyn och i
+// verkställigheten. Fallen prövar varje hinder före och efter köningen, och
+// regeln mot verkställighetens kvarvarande referensspärr.
+// ---------------------------------------------------------------------------
+
+/** Varje hinder som ändringar av det friska läget, för ett steg med utgångsläget `fran`. */
+const HINDERLAGE: Record<Jahinder, Array<(fran: string) => Partial<Jalage>>> = {
+  uppdrag_avslutat: [() => ({ projektstatus: 'closed' })],
+  forslaget_inaktuellt: [(fran) => ({ status: fran === 'pagar' ? 'levererad' : 'godkand' }), () => ({ status: 'ej_paborjad' })],
+  saknad_mottagare: [() => ({ godkannare: null }), () => ({ godkannare: '   ' })],
+  utanfor_sparr: [() => ({ handlingsstatus: 'utanfor_sparr' }), () => ({ kopiestatus: ['overifierad', 'utanfor_sparr'] })],
+  referens_finns_redan: [() => ({ kopiestatus: ['overifierad'] }), () => ({ kopiestatus: ['levande', 'drift'] })],
+};
+/** En Drive-handling: bara filer har en spärrmapp. */
+const DOK = (kod: string): Kallhandelse => ({ typ: 'transmittal',
+  handling: { sort: 'drive', extern_id: `1AbCdok${kod}`, extern_kalla: 'drive:locollabs' }, handelse_datum: '2026-09-12' });
+
+describe('Story 14.4: hindren för ett ja', () => {
+  const tandSignal = (a: Avtal) => ok<{ id: string }>('tand_scopesignal', { contract_id: a.contractId, fras: 'kan ni även ta' });
+  const sakläge = async (a: Avtal) => ({ statusar: await statusar(a), handelser: await handelser(a), referenser: await referenser(a) });
+  /** Handlingen länkad som referens, och, om sagt, bedömd av svepet mot spärrmappen. */
+  async function lanka(a: Avtal, k: Kallhandelse, sparr?: 'innanfor' | 'utanfor'): Promise<string> {
+    return withTenantTransaction(user.userId, companyId, async (c) => {
+      const r = await skapaReferens(c, companyId, { contract_id: a.contractId, ...k.handling,
+        extern_nyckel: k.handling.sort === 'drive' ? 'drive#file' : 'rfc822#message-id' });
+      if (sparr) await verifieraReferens(c, companyId, r.id, { finns: true }, { sparr });
+      return r.id;
+    });
+  }
+  const sparra = (refId: string, sparr: 'innanfor' | 'utanfor') => withTenantTransaction(user.userId, companyId,
+    (c) => verifieraReferens(c, companyId, refId, { finns: true }, { sparr }));
+  /**
+   * En skriven kopiepost för en fryst registerversion med handlingens fil-id: en
+   * kopiepost är aldrig en handling. Versionen gör att den kan stå bredvid en länkad handling.
+   */
+  const kopiepost = (a: Avtal, k: Kallhandelse, status = 'overifierad') => withAdmin(async (c) => {
+    const v = (await c.query<{ id: string; registerhash: string }>(`INSERT INTO uppdrag_registerkopia
+        (company_id, contract_id, registerversion, innehall, rader, registerhash)
+      SELECT $1, $2, COALESCE(MAX(registerversion), 0) + 1, 'kopian', '[]'::jsonb, repeat('a', 64)
+        FROM uppdrag_registerkopia WHERE company_id = $1 AND contract_id = $2 RETURNING id, registerhash`,
+    [companyId, a.contractId])).rows[0]!;
+    await c.query(`INSERT INTO uppdrag_referens
+      (company_id, contract_id, sort, extern_id, extern_nyckel, extern_kalla, ko_status, status, registerkopia_id, registerhash)
+      VALUES ($1, $2, 'drive', $3, 'registerkopia', 'drive:sparrmapp', 'skriven', $4, $5, $6)`,
+    [companyId, a.contractId, k.handling.extern_id, status, v.id, v.registerhash]);
+  });
+  const avsluta = (a: Avtal) => withAdmin((c) => c.query("UPDATE projects SET status='closed' WHERE id=$1 AND company_id=$2",
+    [a.projectId, companyId]));
+  const utanMottagare = (a: Avtal) => withAdmin((c) => c.query('UPDATE contracts SET godkannare=NULL WHERE id=$1 AND company_id=$2',
+    [a.contractId, companyId]));
+  const post = async (id: string) => (await undantag()).poster.find((p) => p.id === id);
+
+  it('14.4-H1: regeln känner varje hinder, i en ordning, och fäller ingenting annat (ren)', () => {
+    expect(Object.keys(HINDERLAGE).sort()).toEqual([...JAHINDER].sort());
+    const a = { projectId: 'p', contractId: '00000000-0000-4000-8000-0000000000b2' };
+    for (const f of [forslagUr(a, 'L1', DOK('L1'), ['signal_tand']), forslagUr(a, 'L2', GODKANNANDE('L2', 'Eva Larsson'), ['obehorig_godkannare'])]) {
+      const fran = f.kallhandelse_typ === 'transmittal' ? 'pagar' : 'levererad';
+      const frisk: Jalage = { ...FRISKT, status: fran };
+      expect(jaHinder(f, Object.freeze(frisk))).toBeNull();
+      // En länkad handling som inte är spärrad återanvänds, och kopieposter rör den inte.
+      for (const handlingsstatus of ['overifierad', 'levande', 'drift', 'trasig']) {
+        for (const kopiestatus of [[], ['overifierad'], ['utanfor_sparr']]) {
+          expect(jaHinder(f, { ...frisk, handlingsstatus, kopiestatus }), `${handlingsstatus} ${kopiestatus.join(',')}`).toBeNull();
+        }
+      }
+      for (const [hinder, varianter] of Object.entries(HINDERLAGE)) {
+        for (const v of varianter) expect(jaHinder(f, Object.freeze({ ...frisk, ...v(fran) })), `${f.kallhandelse_typ} ${hinder}`).toBe(hinder);
+      }
+      // Ordningen: två hinder samtidigt ger det som står först i listan.
+      JAHINDER.forEach((forst, i) => {
+        for (const sedan of JAHINDER.slice(i + 1)) {
+          expect(jaHinder(f, { ...frisk, ...HINDERLAGE[sedan][0]!(fran), ...HINDERLAGE[forst][0]!(fran) }), `${forst} före ${sedan}`).toBe(forst);
+        }
+      });
+    }
+  });
+
+  it('14.4-H2: posten för varje hinder har bara nej och säger varför, utan råa koder (ren)', () => {
+    const TID = '2026-11-28T08:00:00.000Z';
+    const a = { projectId: '00000000-0000-4000-8000-0000000000b1', contractId: '00000000-0000-4000-8000-0000000000b2' };
+    const uppdrag = { project_id: a.projectId, number: 1, name: 'Uppdraget', contract_id: a.contractId, contract_name: 'Avtalet' };
+    const f = forslagUr(a, 'L1', DOK('L1'), ['signal_tand']);
+    const beskriv = (lage: Jalage) => beskrivFalltStatusbyte({
+      kopost: { id: 'q', action: 'registrera_fallt_rutinbyte', input: f, requested_actor: 'agent', created_at: new Date(TID) },
+      uppdrag, forslag: f, lage }, '/app/c/bolag', TID);
+    // Positiv kontroll: det friska läget går att verkställa.
+    expect(beskriv(FRISKT).statusbyte).toEqual({ genomforbart: true });
+    for (const [hinder, varianter] of Object.entries(HINDERLAGE)) {
+      for (const v of varianter) {
+        const p = beskriv({ ...FRISKT, ...v('pagar') });
+        expect(p.statusbyte, hinder).toEqual({ genomforbart: false });
+        expect(p.skal.varde!.startsWith('Läget har ändrats sedan förslaget: '), hinder).toBe(true);
+        expect(p.ja_registrerar.startsWith('Ett ja kan inte verkställas'), hinder).toBe(true);
+        expect(p.ja_registrerar.endsWith(BESLUTSRADEN), hinder).toBe(true);
+        for (const text of [p.val.text, p.varfor_mandat, p.forslag.varde?.fran ?? '', p.skal.varde ?? '', p.ja_registrerar]) {
+          for (const kod of JAHINDER) expect(text, `${hinder}: ${kod}`).not.toContain(kod);
+          for (const nyckel of Object.keys(f)) expect(text, `${hinder}: ${nyckel}`).not.toContain(nyckel);
+          expect(text).not.toContain('%');
+        }
+      }
+    }
+  });
+
+  it('14.4-H3: ett känt hinder före köningen ger 409 med hindret och ingen fråga, som rutinvägens medgivna gren', async () => {
+    const fall: Array<[string, Jahinder, (a: Avtal) => Promise<unknown>]> = [
+      ['handlingen spärrad', 'utanfor_sparr', (a) => lanka(a, DOK('L1'), 'utanfor')],
+      ['handlingen är en kopiepost', 'referens_finns_redan', (a) => kopiepost(a, DOK('L1'))],
+      ['kopieposten spärrad', 'utanfor_sparr', (a) => kopiepost(a, DOK('L1'), 'utanfor_sparr')],
+      ['uppdraget avslutat', 'uppdrag_avslutat', avsluta],
+    ];
+    for (const [namn, hinder, gor] of fall) {
+      const a = await rutinavtal(`14.4 H3 ${namn}`); await paborja(a, 'L1'); await tandSignal(a);
+      await gor(a);
+      const fore = await ofort(a);
+      const res = await rutin(a, 'L1', DOK('L1'));
+      expect(res.status, `${namn}: ${JSON.stringify(res.body)}`).toBe(409);
+      expect(res.body.error, namn).toBe(hinder);
+      expect(await ofort(a), namn).toEqual(fore);
+    }
+    // Positiva kontroller: en länkad handling innanför spärren återanvänds och blir ett förslag,
+    // och samma spärrade handling ger samma 409 i den medgivna grenen (14.1).
+    const lankad = await rutinavtal('14.4 H3 länkad'); await paborja(lankad, 'L1'); await tandSignal(lankad);
+    await lanka(lankad, DOK('L1'), 'innanfor');
+    const res = await rutin(lankad, 'L1', DOK('L1'));
+    expect(res.body.result, JSON.stringify(res.body)).toMatchObject({ utfall: 'foreslagen', skal: ['signal_tand'] });
+    const medgiven = await rutinavtal('14.4 H3 medgiven'); await paborja(medgiven, 'L1'); await lanka(medgiven, DOK('L1'), 'utanfor');
+    const m = await rutin(medgiven, 'L1', DOK('L1'));
+    expect(m.status, JSON.stringify(m.body)).toBe(409);
+    expect(m.body.error).toBe('utanfor_sparr');
+  });
+
+  it('14.4-H4: ett hinder som uppstår efter köningen ger bara nej, och ett ja står kvar som mottaget utan att verkställas', async () => {
+    const fall: Array<[string, Jahinder, (a: Avtal, ref: string | null) => Promise<unknown>, boolean]> = [
+      ['handlingen spärras', 'utanfor_sparr', (_a, ref) => sparra(ref!, 'utanfor'), true],
+      ['handlingen blir en kopiepost', 'referens_finns_redan', (a) => kopiepost(a, DOK('L1')), false],
+      ['en spärrad kopiepost', 'utanfor_sparr', (a) => kopiepost(a, DOK('L1'), 'utanfor_sparr'), false],
+      ['mottagaren tas bort', 'saknad_mottagare', utanMottagare, false],
+      ['leverabeln byter läge', 'forslaget_inaktuellt', (a) => overlamna(a, 'L1'), false],
+    ];
+    for (const [namn, hinder, gor, lankadFore] of fall) {
+      const a = await nyttAvtal(`14.4 H4 ${namn}`); await paborja(a, 'L1');
+      const ref = lankadFore ? await lanka(a, DOK('L1'), 'innanfor') : null;
+      const id = await plantera(a, 'L1', DOK('L1'), ['signal_tand']);
+      expect((await post(id))?.statusbyte, `${namn}: före hindret`).toEqual({ genomforbart: true });
+      await gor(a, ref);
+      const p = await post(id);
+      expect(p, namn).toBeDefined();
+      expect(p!.statusbyte, namn).toEqual({ genomforbart: false });
+      expect(p!.skal.varde!.startsWith('Läget har ändrats sedan förslaget'), namn).toBe(true);
+      expect(p!.ja_registrerar, namn).toContain('kan inte verkställas');
+      const art = artikel(await sidan(), id);
+      const f = formular(art);
+      expect(f, namn).toHaveLength(1);
+      expect(f[0], namn).toContain('name="handling" value="nej"');
+      expect(art, namn).not.toContain('name="handling" value="ja"');
+      const fore = await sakläge(a);
+      await expect(verkstall(forslagUr(a, 'L1', DOK('L1'), ['signal_tand'])), namn).rejects.toMatchObject({ status: 409, code: hinder });
+      const ja = await godkann(id);
+      expect(ja.status, `${namn}: ${JSON.stringify(ja.body)}`).toBe(202);
+      expect(ja.body.approval.status, namn).toBe('approved');
+      expect(await sakläge(a), namn).toEqual(fore);
+      expect((await beslutsrader(a)).filter((b) => b.approval_id === id), namn).toEqual([]);
+    }
+    // Ett avslutat uppdrag: posten hoppas över, och verkställigheten fäller jaet med hindret.
+    const stangt = await nyttAvtal('14.4 H4 avslutat'); await paborja(stangt, 'L1');
+    const stangd = await plantera(stangt, 'L1', DOK('L1'), ['signal_tand']);
+    await avsluta(stangt);
+    const svar = await undantag();
+    expect(svar.poster.map((p) => p.id)).not.toContain(stangd);
+    expect(svar.hoppade).toContainEqual({ id: stangd, identitet: 'kopost', atgard: 'registrera_fallt_rutinbyte', orsak: 'uppdrag_avslutat' });
+    await expect(verkstall(forslagUr(stangt, 'L1', DOK('L1'), ['signal_tand']))).rejects.toMatchObject({ status: 409, code: 'uppdrag_avslutat' });
+
+    // Positiv kontroll: när svepet häver spärren går jaet att verkställa igen, med den länkade referensen.
+    const havd = await nyttAvtal('14.4 H4 hävd spärr'); await paborja(havd, 'L1');
+    const ref = await lanka(havd, DOK('L1'), 'innanfor');
+    const id = await plantera(havd, 'L1', DOK('L1'), ['signal_tand']);
+    await sparra(ref, 'utanfor');
+    expect((await post(id))?.statusbyte).toEqual({ genomforbart: false });
+    await sparra(ref, 'innanfor');
+    expect((await post(id))?.statusbyte).toEqual({ genomforbart: true });
+    expect(formular(artikel(await sidan(), id))).toHaveLength(2);
+    const ja = await godkann(id);
+    expect(ja.status, JSON.stringify(ja.body)).toBe(200);
+    expect(ja.body.approval.status).toBe('executed');
+    expect((await handelser(havd)).find((h) => h.kallhandelse_ref === 'drive:1AbCdokL1')).toMatchObject({ referens_id: ref, registrerad_av: 'manniska' });
+  });
+
+  it('14.4-H5: regeln och verkställighetens referensspärr säger samma sak om varje handling', async () => {
+    const ROLLBACK = new Error('rulla tillbaka');
+    // Spärren som verkställigheten behåller, i en transaktion som alltid rullas tillbaka.
+    async function sparrensSvar(a: Avtal, k: Kallhandelse): Promise<string | null> {
+      try {
+        await withTenantTransaction(user.userId, companyId, async (c) => {
+          await overlamningsreferens(c, companyId, a.contractId, k.handling);
+          throw ROLLBACK;
+        });
+      } catch (e) {
+        if (e === ROLLBACK) return null;
+        return (e as { code?: string }).code ?? String(e);
+      }
+      return 'ingen återställning';
+    }
+    const mejlSparrad = async (a: Avtal) => {
+      const ref = await lanka(a, TRANSMITTAL('L1'));
+      await withAdmin((c) => c.query("UPDATE uppdrag_referens SET status='utanfor_sparr' WHERE id=$1 AND company_id=$2", [ref, companyId]));
+    };
+    const lagen: Array<[string, Kallhandelse, (a: Avtal) => Promise<unknown>]> = [
+      ['olänkad', DOK('L1'), async () => undefined],
+      ['länkad, ej bedömd', DOK('L1'), (a) => lanka(a, DOK('L1'))],
+      ['länkad, innanför', DOK('L1'), (a) => lanka(a, DOK('L1'), 'innanfor')],
+      ['länkad, utanför', DOK('L1'), (a) => lanka(a, DOK('L1'), 'utanfor')],
+      ['kopiepost', DOK('L1'), (a) => kopiepost(a, DOK('L1'))],
+      ['kopiepost utanför', DOK('L1'), (a) => kopiepost(a, DOK('L1'), 'utanfor_sparr')],
+      ['länkad och kopiepost', DOK('L1'), async (a) => { await lanka(a, DOK('L1'), 'innanfor'); await kopiepost(a, DOK('L1')); }],
+      ['mejl länkat', TRANSMITTAL('L1'), (a) => lanka(a, TRANSMITTAL('L1'))],
+      ['mejl länkat och spärrat', TRANSMITTAL('L1'), mejlSparrad],
+    ];
+    const utfall = new Set<string | null>();
+    for (const [namn, k, gor] of lagen) {
+      const a = await nyttAvtal(`14.4 H5 ${namn}`); await paborja(a, 'L1');
+      await gor(a);
+      const f = forslagUr(a, 'L1', k, ['signal_tand']);
+      const regeln = await withTenantTransaction(user.userId, companyId, async (c) => jaHinder(f, (await lasJalage(c, companyId, f))!));
+      expect(regeln, namn).toBe(await sparrensSvar(a, k));
+      utfall.add(regeln);
+    }
+    // Både ja och de två referenshindren förekommer, så likheten ovan säger något.
+    expect(utfall).toEqual(new Set([null, 'utanfor_sparr', 'referens_finns_redan']));
   });
 });
 

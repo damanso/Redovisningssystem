@@ -742,7 +742,8 @@ describe('Rena regler och beskrivningar utan klocka eller databas', () => {
     const signal = beskrivScopeavgorande({ signal: { id: 's', fras: 'kan ni även', klausul: null, tand_av: null, tand_nar: new Date(tid) }, uppdrag }, bas, tid);
     expect(signal.forslag.lage).toBe('saknas'); expect(signal.skal.varde).toContain('av okänd');
     const f = rutinforslag('cccccccc-1111-4222-8333-444455556666');
-    const fallt = beskrivFalltStatusbyte({ kopost: { ...kopost, action: 'registrera_fallt_rutinbyte', input: f }, uppdrag, forslag: f, nuvarande: 'pagar' }, bas, tid);
+    const fallt = beskrivFalltStatusbyte({ kopost: { ...kopost, action: 'registrera_fallt_rutinbyte', input: f }, uppdrag, forslag: f,
+      lage: { status: 'pagar', godkannare: 'Styrgruppen', projektstatus: 'active', handlingsstatus: null, kopiestatus: [] } }, bas, tid);
     expect(fallt.forslag.varde!.belopp_ore).toBeNull(); expect(fallt.statusbyte).toEqual({ genomforbart: true });
     for (const p of [baseline, kostnad, avslut, signal, fallt]) for (const v of [p.uppdrag, p.forslag, p.skal, p.kallor]) arLasvarde(v);
   });

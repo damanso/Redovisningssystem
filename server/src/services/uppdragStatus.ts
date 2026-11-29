@@ -1,8 +1,9 @@
 // Story 4.2 (FR-12/FR-13/FR-26): överlämningen registreras ur handlingen.
 // De tre människovägarna bär kravManniska. Rutinvägen (Story 14.1) registrerar
 // bara det som rutinregeln medger ur en källhändelse. Det fällda med
-// förslagsbara skäl köas som ett beslutsförslag till David (Story 14.4); övrigt
-// fällt svarar med skälen och skriver ingenting.
+// förslagsbara skäl köas som ett beslutsförslag till David när ett ja går att
+// verkställa (Story 14.4, `jaHinder`); övrigt fällt svarar med skälen och
+// skriver ingenting.
 // Transmittalen kommer ur handlingen och kontraktet: handlingen blir en
 // referens, datumet läses ur den och mottagaren förifylls ur avtalet och kan
 // anges, men gissas aldrig. Saknas mottagaren skrivs ingenting.
@@ -18,7 +19,7 @@ import { koaRegisterkopia, skapaReferens } from './uppdragReferens.js';
 import { kanonisktReferensId, referensFormFel, type Referenssort } from '../lib/referens.js';
 import {
   FORSLAGSBARA_SKAL, KALLHANDELSETYPER, OVERGANGAR, RUTINSKAL,
-  arForslagsbart, provaRutinhandelse, type Kallhandelsetyp, type Rutinindata, type Rutinskal, type Rutinutfall,
+  arForslagsbart, provaRutinhandelse, type Kallhandelsetyp, type Overgang, type Rutinindata, type Rutinskal, type Rutinutfall,
 } from '../lib/rutinregel.js';
 import { createApproval } from './approvals.js';
 import { writeAudit } from './auditService.js';
@@ -508,6 +509,99 @@ export function kallhandelseUrForslag(f: Rutinforslag): Kallhandelse {
   return { typ: 'godkannande', handling, handelse_datum: f.handelse_datum, godkand_av: f.godkand_av, kanal: f.godkannandekanal };
 }
 
+/** Steget för källhändelsens typ; regeln har exakt ett per typ. */
+export function rutinsteg(typ: Kallhandelsetyp): Readonly<Overgang> {
+  const steg = OVERGANGAR.find((o) => o.kallhandelse === typ);
+  if (!steg) throw new Error(`okänd källhändelse: ${typ}`);
+  return steg;
+}
+
+/**
+ * Det som fäller ett ja på ett fällt rutinbyte (Story 14.4), i den ordning det
+ * prövas. Sluten lista, och den enda platsen där genomförbarheten avgörs:
+ * rutinvägen köar aldrig ett förslag med ett hinder, undantagsvyn visar Ja bara
+ * utan hinder, och verkställigheten kastar hindret före varje skrivning, alla
+ * tre med `jaHinder` på `lasJalage`. B-3: ingen knapp visas som bara kan ge 409.
+ * B-4: ett förslag som köas går att avgöra.
+ */
+export const JAHINDER = ['uppdrag_avslutat', 'forslaget_inaktuellt', 'saknad_mottagare', 'utanfor_sparr', 'referens_finns_redan'] as const;
+export type Jahinder = (typeof JAHINDER)[number];
+
+/** Svarets text för varje hinder; spärrarnas egna texter där de finns. */
+const JAHINDERTEXT: Record<Jahinder, string> = {
+  uppdrag_avslutat: 'Uppdraget är avslutat, så statusbytet kan inte registreras.',
+  forslaget_inaktuellt: 'Leverabeln står inte längre i det läge förslaget gällde, så statusbytet kan inte registreras.',
+  saknad_mottagare: 'saknad mottagare — avtalets godkännare är inte ifylld, och mottagaren hittas aldrig på',
+  utanfor_sparr: 'filen ligger enligt svepet utanför uppdragets spärrmapp och kan inte länkas',
+  referens_finns_redan: 'handlingens id tillhör en av uppdragets registerkopior, och en kopiepost är aldrig en handling',
+};
+
+/** Läget som avgör om ett ja går att verkställa, läst i en sats (`lasJalage`). */
+export interface Jalage {
+  /** Leverabelns status nu. */
+  status: string;
+  godkannare: string | null;
+  projektstatus: string;
+  /** Status för handlingens egen referens, eller null när handlingen inte är länkad. */
+  handlingsstatus: string | null;
+  /** Status för varje kopiepost i avtalet med handlingens id. */
+  kopiestatus: string[];
+}
+
+/**
+ * Ren: det första hindret för ett ja på förslaget, eller null när jaet går att
+ * verkställa. Referensdelen följer `overlamningsreferens`, som verkställigheten
+ * behåller som sista spärr: handlingens egen referens återanvänds om den inte
+ * är spärrad, och utan den fäller en kopiepost med samma id länkningen.
+ */
+export function jaHinder(forslag: Rutinforslag, lage: Jalage): Jahinder | null {
+  if (lage.projektstatus === 'closed') return 'uppdrag_avslutat';
+  if (lage.status !== rutinsteg(forslag.kallhandelse_typ).fran) return 'forslaget_inaktuellt';
+  if (!lage.godkannare?.trim()) return 'saknad_mottagare';
+  if (lage.handlingsstatus !== null) return lage.handlingsstatus === 'utanfor_sparr' ? 'utanfor_sparr' : null;
+  if (lage.kopiestatus.length === 0) return null;
+  return lage.kopiestatus.includes('utanfor_sparr') ? 'utanfor_sparr' : 'referens_finns_redan';
+}
+
+/**
+ * Läget för ett ja i en sats: leverabeln, avtalets godkännare, projektets status
+ * och handlingens referenser med samma uppslag som `overlamningsreferens`. Tar
+ * inga lås: rutinvägen och verkställigheten läser efter sina egna, undantagsvyn
+ * läser utan. `null` när leverabeln inte finns.
+ */
+export async function lasJalage(client: PoolClient, companyId: string, forslag: Rutinforslag): Promise<Jalage | null> {
+  const res = await client.query<Jalage>(
+    `SELECT l.status, c.godkannare, p.status AS projektstatus,
+            (SELECT r.status FROM uppdrag_referens r
+              WHERE r.company_id = $1 AND r.contract_id = $2 AND r.sort = $4 AND r.extern_id = $5
+                AND r.extern_nyckel IS DISTINCT FROM 'registerkopia'
+              ORDER BY r.created_at, r.id LIMIT 1) AS handlingsstatus,
+            ARRAY(SELECT r.status FROM uppdrag_referens r
+                   WHERE r.company_id = $1 AND r.contract_id = $2 AND r.sort = $4 AND r.extern_id = $5
+                     AND r.extern_nyckel = 'registerkopia'
+                   ORDER BY r.status) AS kopiestatus
+       FROM uppdrag_leverabel l
+       JOIN contracts c ON c.id = l.contract_id AND c.company_id = l.company_id
+       JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
+      WHERE l.company_id = $1 AND l.contract_id = $2 AND l.kod = $3`,
+    [companyId, forslag.contract_id, forslag.leverabel_kod, forslag.handling_sort,
+      kanonisktReferensId(forslag.handling_sort, forslag.handling_identitet)],
+  );
+  return res.rows[0] ?? null;
+}
+
+/**
+ * Prövar ett ja efter anroparens lås och kastar det första hindret som 409, före
+ * varje skrivning. Svarar mottagaren, avtalets godkännare trimmad (14.1 B5).
+ */
+async function kravJa(client: PoolClient, companyId: string, forslag: Rutinforslag): Promise<string> {
+  const lage = await lasJalage(client, companyId, forslag);
+  if (!lage) throw new NotFoundError('leverabel');
+  const hinder = jaHinder(forslag, lage);
+  if (hinder) throw new ConflictError(hinder, JAHINDERTEXT[hinder]);
+  return lage.godkannare!.trim();
+}
+
 /**
  * Larmkoderna ur svepets tröskellarm, eller `null` när värdet inte är ett
  * larmutfall. Cachen är fri JSON och lovar ingen form (samma försiktighet som
@@ -678,7 +772,9 @@ async function skrivKallhandelse(
  * fällda blir aldrig ett tyst byte. Är varje skäl förslagsbart (`arForslagsbart`)
  * köas ett beslutsförslag till David (Story 14.4): köposten och dess auditrad
  * skrivs och ingenting annat — ingen händelse, ingen status, ingen referens,
- * ingen registerkopia och ingen cache — och svaret är `foreslagen`. Övrigt fällt
+ * ingen registerkopia och ingen cache — och svaret är `foreslagen`. Har ett ja
+ * redan ett hinder (`jaHinder`) köas ingenting, och hindret svaras som 409,
+ * eftersom en fråga vars ja bara kan fällas aldrig ställs. Övrigt fällt
  * svarar `falld` med regelns skäl och skriver ingenting. Samma källhändelse
  * registreras aldrig två gånger och köas aldrig två gånger; finns ett förslag
  * avgör bara David den (`redan_foreslagen`), också efter hans nej.
@@ -771,7 +867,10 @@ export async function registreraRutinstatus(
   });
 
   // (6) Fälld med förslagsbara skäl: ett beslutsförslag till David i husets kö,
-  // prövat mot samma schema som åtgärden och undantagsvyn läser det med. Köposten
+  // prövat mot samma schema som åtgärden och undantagsvyn läser det med. Ett ja
+  // som redan nu skulle fällas blir ingen fråga: hindret prövas med samma regel
+  // och läsning som verkställigheten och vyn (`kravJa`) och kastas som 409 före
+  // varje skrivning, som den medgivna grenen gör för samma handling. Köposten
   // och dess auditrad i samma form som `executeAction`, och ingenting annat.
   // Källhändelsens nyckel står i köpostens indata och aldrig i auditradens
   // `details`, eftersom den är en extern identifierare som kan bära ett namn.
@@ -783,6 +882,7 @@ export async function registreraRutinstatus(
       ...(kallhandelse.typ === 'godkannande' ? { godkand_av: kallhandelse.godkand_av, godkannandekanal: kallhandelse.kanal } : {}),
       kallhandelse_ref: kallhandelsensNyckel(kallhandelse.handling), rutinskal: utfall.skal,
     });
+    await kravJa(client, companyId, indata);
     const kopost = await createApproval(client, companyId, koande.userId, koande.actor, 'registrera_fallt_rutinbyte', indata);
     await writeAudit(client, {
       companyId, userId: koande.userId, action: 'action.approval_requested', entityType: 'approval', entityId: kopost.id,
@@ -809,17 +909,20 @@ export async function registreraRutinstatus(
  * Anropas bara av verkställigheten efter mottagandet; `userId` är köpostens
  * `decided_by` ur åtgärdskontexten, aldrig indata. Jaet är beslutet över regelns
  * skäl, så regeln prövas inte igen. Det som ett ja inte kan undanröja prövas
- * däremot före varje skrivning: leverabeln ska stå i stegets utgångsläge och
- * avtalet ha en mottagare. Annars kastas 409, verkställighetens transaktion
- * rullas tillbaka och köposten står kvar som mottagen utan att visas som
- * genomförd (B-1, B-4). Datumfönstret prövades när källhändelsen lämnades.
+ * däremot före varje skrivning, med samma regel som rutinvägen och undantagsvyn
+ * (`jaHinder`): uppdraget öppet, leverabeln i stegets utgångsläge, en mottagare
+ * i avtalet och en handling som går att länka. Annars kastas 409,
+ * verkställighetens transaktion rullas tillbaka och köposten står kvar som
+ * mottagen utan att visas som genomförd (B-1, B-4). `overlamningsreferens` står
+ * kvar som sista spärr i skrivfunktionen. Datumfönstret prövades när
+ * källhändelsen lämnades.
  */
 export async function verkstallRutinforslag(
   client: PoolClient, companyId: string, userId: string, forslag: Rutinforslag,
 ): Promise<Extract<Rutinstatusutfall, { utfall: 'registrerad' }>> {
   // (1) Leverabeln, låst för raden, och sedan avtalet: samma ordning som rutinvägen.
-  const lev = await client.query<{ id: string; kod: string; status: string }>(
-    `SELECT id, kod, status FROM uppdrag_leverabel
+  const lev = await client.query<{ id: string; kod: string }>(
+    `SELECT id, kod FROM uppdrag_leverabel
       WHERE company_id = $1 AND contract_id = $2 AND kod = $3
       FOR UPDATE`,
     [companyId, forslag.contract_id, forslag.leverabel_kod],
@@ -827,32 +930,16 @@ export async function verkstallRutinforslag(
   const leverabel = lev.rows[0];
   if (!leverabel) throw new NotFoundError('leverabel');
 
-  // (2) Avtalet, FOR NO KEY UPDATE och aldrig FOR UPDATE. Mottagaren gissas aldrig.
-  const avtal = await client.query<{ godkannare: string | null }>(
-    `SELECT godkannare FROM contracts WHERE id = $1 AND company_id = $2
-       FOR NO KEY UPDATE`,
+  // (2) Avtalet, FOR NO KEY UPDATE och aldrig FOR UPDATE.
+  const avtal = await client.query(
+    'SELECT 1 FROM contracts WHERE id = $1 AND company_id = $2 FOR NO KEY UPDATE',
     [forslag.contract_id, companyId],
   );
-  const avtalsrad = avtal.rows[0];
-  if (!avtalsrad) throw new NotFoundError('avtal');
-  const mottagare = avtalsrad.godkannare?.trim();
-  if (!mottagare) {
-    throw new ConflictError(
-      'saknad_mottagare',
-      'saknad mottagare — avtalets godkännare är inte ifylld, och mottagaren hittas aldrig på',
-    );
-  }
+  if (avtal.rowCount === 0) throw new NotFoundError('avtal');
 
-  // (3) Steget för källhändelsens typ. Har leverabeln bytt läge sedan förslaget
-  // köades kan jaet inte utföras, och ingenting skrivs.
-  const steg = OVERGANGAR.find((o) => o.kallhandelse === forslag.kallhandelse_typ);
-  if (!steg) throw new Error(`okänd källhändelse: ${forslag.kallhandelse_typ}`);
-  if (leverabel.status !== steg.fran) {
-    throw new ConflictError(
-      'forslaget_inaktuellt',
-      'Leverabeln står inte längre i det läge förslaget gällde, så statusbytet kan inte registreras.',
-    );
-  }
+  // (3) Hindren efter låsen, och mottagaren ur samma läsning. Ingenting skrivs före.
+  const mottagare = await kravJa(client, companyId, forslag);
+  const steg = rutinsteg(forslag.kallhandelse_typ);
 
   // (4) Samma skrivfunktion som rutinvägen, som människa.
   return skrivKallhandelse(client, companyId, forslag.contract_id, { id: leverabel.id, kod: leverabel.kod },
