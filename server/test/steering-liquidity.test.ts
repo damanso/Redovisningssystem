@@ -4,6 +4,7 @@
 // 6.6: läsåtgärden ger samma svar som funktionen, bara för det egna bolaget, och dokumentet och rubrikstycket följer registret.
 // 6.1: täckningsgapet räknas i tjänsten med tecken och null utan kostnader, och styrvyn visar det som schablon i två kolumner.
 // 6.3: styrvyn visar likviditeten per kalendermånad ur samma funktion som läsåtgärden, med okänt och det obelagda i ord.
+// 7.5: pipen bär sitt eget läge ur affärsläsningen, räknas aldrig in i schablonen eller gapet, och står på egen rad i styrvyn — okänd aldrig som 0 kr.
 import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -14,10 +15,13 @@ import { HOUSEWORK_RECEIVABLE_ACCOUNT } from '../src/services/housework.js';
 
 import { api, app, registerUser, createCompany, createFiscalYear, type TestUser } from './helpers.js';
 import { liquidityByMonth, COUNTED_LIQUIDITY_SOURCES, recurringMonthOre, accountSums } from '../src/services/reports.js';
-import { coverageGapOre, steeringOverview, type SteeringOverview } from '../src/services/steering.js';
+import {
+  coverageGapOre, pipelineSummary, steeringOverview, type SteeringOverview, type SteeringPipeline,
+} from '../src/services/steering.js';
 import { kostnadstackning } from '../src/http/view/kostnadstackning.js';
 import { likviditet } from '../src/http/view/likviditet.js';
-import { amount, staplabaraTabeller } from '../src/http/view/html.js';
+import { pipen } from '../src/http/view/pipen.js';
+import { amount, farskhetstid, staplabaraTabeller } from '../src/http/view/html.js';
 import { pool } from '../src/db/pool.js';
 import { setTenantContext } from '../src/db/tx.js';
 import type { Liquidity, LiquidityByMonth } from '../src/services/reports.js';
@@ -1024,7 +1028,9 @@ describe('steeringOverview — täckningsgapet (6.1 K)', () => {
   });
   it('K2: Täckning AB — de befintliga fälten har dagens värden, och gapet är ett överskott', async () => {
     const svar = await lagesvar(tackning);
-    expect(Object.keys(svar).sort()).toStrictEqual(['as_of', 'concentration', 'cost', 'coverage', 'revenue']);
+    expect(Object.keys(svar).sort()).toStrictEqual(['as_of', 'concentration', 'cost', 'coverage', 'pipeline', 'revenue']);
+    // Ett historiskt as_of: ögonblicksbilden är nuläget, så pipen är okänd utan tidpunkt (7.5).
+    expect(svar.pipeline).toStrictEqual({ status: 'unknown', observed_at: null, open_value_ore: null, open_count: null, unknown_value_count: null });
     expect(svar.cost).toStrictEqual({ total_12m_ore: 1200000, avg_month_ore: 100000 });
     expect(svar.coverage).toStrictEqual({
       receivables_ore: 1000000, unbilled_time_ore: 200000, recurring_month_ore: 300000,
@@ -1096,7 +1102,7 @@ function tackningsrader(fragment: string): Tackningsrad[] {
   });
 }
 interface Tackningsfacit { rader: Tackningsrad[]; harledning: string }
-/** Skillnaderna mot facit, rent: varje rad i ordning, härledningsraden och meningen om öppna affärer. */
+/** Skillnaderna mot facit, rent: varje rad i ordning, härledningsraden och inga öppna affärer. */
 function tackningsBrister(fragment: string, facit: Tackningsfacit): string[] {
   const brister: string[] = [];
   const rader = tackningsrader(fragment);
@@ -1111,8 +1117,9 @@ function tackningsBrister(fragment: string, facit: Tackningsfacit): string[] {
   const harledning = /<p class="harledning"[^>]*>([\s\S]*?)<\/p>/.exec(fragment);
   const text = harledning ? utanTaggar(harledning[1]!) : null;
   if (text !== facit.harledning) brister.push(`härledningsraden: «${text}», facit «${facit.harledning}»`);
-  const affarer = utanTaggar(fragment).split('Öppna affärer').length - 1;
-  if (affarer !== 1 || !utanTaggar(fragment).includes(OPPNA_AFFARER)) brister.push(`meningen om öppna affärer står ${affarer} gånger`);
+  // Pipen bor aldrig i kostnadstäckningens tabell; den står i en egen efter den (7.5).
+  const affarer = utanTaggar(fragment).toLowerCase().split('öppna affärer').length - 1;
+  if (affarer !== 0) brister.push(`öppna affärer står ${affarer} gånger i kostnadstäckningen, inte noll`);
   return brister;
 }
 /** Tvåspaltsformen, rent: inget staplas, två rubriker, två celler per rad, förklaringen under radnamnet. */
@@ -1213,7 +1220,7 @@ const FACIT_V3: Tackningsfacit = {
 };
 
 describe('kostnadstackning — K10 i styrvyn (6.1 V)', () => {
-  it('V1: överskottet — sex rader som går jämnt, härledningsraden och meningen om öppna affärer', () => {
+  it('V1: överskottet — sex rader som går jämnt, härledningsraden och inga öppna affärer', () => {
     const fragment = kostnadstackning(OVERSKOTT).value;
     expect(fragment).toContain(`<h2 style="margin-top:18px">${TACKNINGSRUBRIK}</h2>`);
     expect(tackningsBrister(fragment, FACIT_V1)).toEqual([]);
@@ -1256,17 +1263,18 @@ describe('kostnadstackning — K10 i styrvyn (6.1 V)', () => {
   });
 });
 
-const GAMLA_FORMULERINGAR = ['Känt de närmaste 3 månaderna', 'Känd täckning framåt', 'de bor i Linear'];
+const GAMLA_FORMULERINGAR = ['Känt de närmaste 3 månaderna', 'Känd täckning framåt', 'de bor i Linear', OPPNA_AFFARER];
 /**
  * Sidans brister, rent: varje gammal formulering, ordet Linear någonstans på
- * sidan, och öppna affärer i `<main>` annat än exakt en gång i den fasta meningen.
+ * sidan, och öppna affärer i `<main>` annat än exakt en gång, eller utan
+ * märkningen Inte intäkt — räknas inte in (pipens rad, 7.5).
  */
 function gamlaFormuleringar(sida: string): string[] {
   const brister = GAMLA_FORMULERINGAR.filter((g) => sida.includes(g)).map((g) => `«${g}» står på sidan`);
   if (sida.includes('Linear')) brister.push('ordet Linear står på sidan');
   const main = utanTaggar(/<main>([\s\S]*?)<\/main>/.exec(sida)?.[1] ?? '');
   const antal = main.toLowerCase().split('öppna affärer').length - 1;
-  if (antal !== 1 || !main.includes(OPPNA_AFFARER)) brister.push(`öppna affärer står ${antal} gånger i <main>, inte en gång i den fasta meningen`);
+  if (antal !== 1 || !main.includes(INTE_INTAKT)) brister.push(`öppna affärer står ${antal} gånger i <main>, inte en gång med «${INTE_INTAKT}»`);
   return brister;
 }
 
@@ -1807,7 +1815,7 @@ describe('styrvyn — likviditeten på sidan (6.3 S)', () => {
     const login = await ua.post('/app/login').type('form').send({ email: user.email, password: 'mycket-hemligt-losen-123' });
     expect([302, 303], JSON.stringify(login.body)).toContain(login.status);
   });
-  it('S1: sidan visar renderarens fragment för funktionens svar samma dag, direkt efter kostnadstäckningen', async () => {
+  it('S1: sidan visar renderarens fragment för funktionens svar samma dag, direkt efter kostnadstäckningen och pipen', async () => {
     const svar = await iTenant(user, likvid, (k) => liquidityByMonth(k, likvid, idag));
     // Positiv kontroll: facit räknat för hand (kassa 1 000 kr, leverantörsfaktura 5 000 kr brutto i dag).
     expect(svar.outcome).toBe('deficit');
@@ -1825,7 +1833,9 @@ describe('styrvyn — likviditeten på sidan (6.3 S)', () => {
     const efterTackning = sida.indexOf(tackning) + tackning.length;
     const start = sida.indexOf(fragment);
     expect(start).toBeGreaterThanOrEqual(efterTackning);
-    expect(sida.slice(efterTackning, start)).toMatch(/^\s*$/);
+    // Mellan kostnadstäckningen och likviditeten står exakt pipen, ritad med dagen som rutten räknar den (7.5).
+    const pip = pipen(likvid, steering.pipeline, new Date().toLocaleDateString('sv-SE')).value;
+    expect(sida.slice(efterTackning, start).trim()).toBe(pip.trim());
     const manad = `${MANADER_63[Number(idag.slice(5, 7)) - 1]} ${ar}`;
     expect(nyckeltal(likviditetsdel(sida))[0]).toStrictEqual({ etikett: 'Första underskott', varde: `${manad}: 4 000,00 kr` });
     expect(telefonBrister(sida)).toEqual([]);
@@ -1849,5 +1859,452 @@ describe('styrvyn — likviditeten på sidan (6.3 S)', () => {
     expect(sida.indexOf(TACKNINGSRUBRIK)).toBeGreaterThan(-1);
     expect(sida.indexOf(TACKNINGSRUBRIK)).toBeLessThan(sida.indexOf(LIKVIDITETSRUBRIK));
     expect(sida.split(rubrik).length - 1).toBe(1);
+  });
+});
+
+describe('pipelineSummary — pipen ur affärsläsningen, rent (7.5 P)', () => {
+  // Tidpunkterna i formen `openDeals` ger dem: sekundprecision och Z.
+  const FARSK = '2026-11-29T05:00:00Z';
+  const GAMMAL = '2026-11-27T05:00:00Z';
+  const affarer = (...varden: Array<number | null>) => varden.map((value_ore) => ({ value_ore }));
+  const P1 = () => pipelineSummary({ status: 'ok', observed_at: FARSK, deals: affarer(12000000, null, 3000000) });
+  const P2 = () => pipelineSummary({ status: 'ok', observed_at: FARSK, deals: affarer(null, null) });
+  const P3 = () => pipelineSummary({ status: 'ok', observed_at: FARSK, deals: [] });
+  const P4 = () => pipelineSummary({ status: 'empty', observed_at: FARSK, deals: [] });
+  const P5 = (): SteeringPipeline[] => [
+    pipelineSummary({ status: 'unknown', observed_at: GAMMAL, deals: [] }),
+    pipelineSummary({ status: 'unknown', observed_at: null, deals: [] }),
+    pipelineSummary({ status: 'ok', observed_at: null, deals: affarer(12000000) }),
+  ];
+  it('P1: tre affärer, två med värde och en utan — summan är de kända värdena', () => {
+    expect(P1()).toStrictEqual({
+      status: 'ok', observed_at: FARSK, open_value_ore: 15000000, open_count: 3, unknown_value_count: 1,
+    });
+  });
+  it('P2: två affärer utan värde — summan av inga kända värden är 0, och båda räknas som utan värde', () => {
+    expect(P2()).toStrictEqual({ status: 'ok', observed_at: FARSK, open_value_ore: 0, open_count: 2, unknown_value_count: 2 });
+  });
+  it('P3: läget ok utan affärer ger tre nollor', () => {
+    expect(P3()).toStrictEqual({ status: 'ok', observed_at: FARSK, open_value_ore: 0, open_count: 0, unknown_value_count: 0 });
+  });
+  it('P4: tomt bär tidpunkten och tre nollor', () => {
+    expect(P4()).toStrictEqual({ status: 'empty', observed_at: FARSK, open_value_ore: 0, open_count: 0, unknown_value_count: 0 });
+  });
+  it('P5: okänt med och utan tidpunkt, och ok utan tidpunkt — tre null, aldrig 0', () => {
+    expect(P5()).toStrictEqual([
+      { status: 'unknown', observed_at: GAMMAL, open_value_ore: null, open_count: null, unknown_value_count: null },
+      { status: 'unknown', observed_at: null, open_value_ore: null, open_count: null, unknown_value_count: null },
+      { status: 'unknown', observed_at: null, open_value_ore: null, open_count: null, unknown_value_count: null },
+    ]);
+  });
+  it('P6: en summa utanför säkert heltal och ett värde som inte är heltal kastar', () => {
+    // Husets beloppsvakt kastar, inte ett anrop av något som saknas.
+    expect(() => pipelineSummary({ status: 'ok', observed_at: FARSK, deals: affarer(Number.MAX_SAFE_INTEGER, 1) }))
+      .toThrow(/säkert heltalsintervall/);
+    expect(() => pipelineSummary({ status: 'ok', observed_at: FARSK, deals: affarer(1.5) })).toThrow(/heltal ören/);
+  });
+  it('P7: svaret har exakt de fem nycklarna i varje läge', () => {
+    for (const svar of [P1(), P2(), P3(), P4(), ...P5()]) {
+      expect(Object.keys(svar).sort(), svar.status).toStrictEqual(['observed_at', 'open_count', 'open_value_ore', 'status', 'unknown_value_count']);
+    }
+  });
+});
+
+/** En ISO-tid `h` timmar bakåt från nuet avrundat nedåt till hel sekund, i formen `openDeals` ger `observed_at`. */
+function timmarSedan(h: number): string {
+  return new Date(Math.floor(Date.now() / 1000) * 1000 - h * 3_600_000).toISOString().replace('.000Z', 'Z');
+}
+/** En affär i Hermes form med två dygn gammal aktivitet; en affär utan värde får inget `value_ore` i indatat. */
+const pipaffar = (ref: string, over: { value_ore?: number; organization?: { name: string } } = {}) => ({
+  source_ref: `linear:${ref}`, title: `Affär ${ref}`, organization: { name: 'Pipkund AB' }, last_activity_at: timmarSedan(48), ...over,
+});
+/** Skickar en ögonblicksbild genom `sync_crm_deals` och kräver att varje affär cachades. */
+async function synka(user: TestUser, bolag: string, observedAt: string, deals: readonly Record<string, unknown>[]) {
+  const svar = await action(user, bolag, 'sync_crm_deals', { observed_at: observedAt, deals });
+  expect(svar.skipped, JSON.stringify(svar)).toStrictEqual([]);
+  expect(svar.cached, JSON.stringify(svar)).toBe(deals.length);
+  return svar;
+}
+const TACKNINGSFALT = [
+  'receivables_ore', 'unbilled_time_ore', 'recurring_month_ore', 'known_next_3_months_ore', 'months_covered', 'gap_ore',
+] as const;
+/**
+ * Pipen inräknad, rent: två svar för samma bolag och dag, utan och med affärer.
+ * Varje täckningsfält som skiljer sig, en kostnad som skiljer sig och en
+ * schablon i `med` som inte är summan av sina tre källor är en brist.
+ */
+function inraknadBrister(utan: SteeringOverview, med: SteeringOverview): string[] {
+  const brister = TACKNINGSFALT.filter((f) => med.coverage[f] !== utan.coverage[f])
+    .map((f) => `coverage.${f} är ${med.coverage[f]} med affärer och ${utan.coverage[f]} utan`);
+  if (JSON.stringify(med.cost) !== JSON.stringify(utan.cost)) {
+    brister.push(`cost är ${JSON.stringify(med.cost)} med affärer och ${JSON.stringify(utan.cost)} utan`);
+  }
+  const c = med.coverage;
+  const summa = c.receivables_ore + c.unbilled_time_ore + 3 * c.recurring_month_ore;
+  if (c.known_next_3_months_ore !== summa) brister.push(`schablonen ${c.known_next_3_months_ore} är inte summan ${summa} av sina tre källor`);
+  return brister;
+}
+
+describe('steeringOverview — pipen räknas aldrig in (7.5 Q)', () => {
+  let user: TestUser;
+  let granne: TestUser;
+  let pipen: string;
+  let tyst: string;
+  let grannpipen: string;
+  let utan: SteeringOverview;
+  // Sidan och tjänsten läser dagens datum, så fixturen dateras samma dag som 6.1:s S-grupp.
+  const idag = new Date().toISOString().slice(0, 10);
+  const ar = idag.slice(0, 4);
+  const svaret = (bolag: string) => iTenant(user, bolag, (k) => steeringOverview(k, bolag));
+  const A = () => pipaffar('LOC-7501', { value_ore: 12000000 });
+  const B = () => pipaffar('LOC-7502');
+  const C = () => pipaffar('LOC-7503', { value_ore: 3000000 });
+  const D = () => pipaffar('LOC-7504', { value_ore: 500000 });
+  /** Täckningen och kostnaden är fält för fält desamma som utan affärer. */
+  const somUtan = (med: SteeringOverview) => {
+    expect(med.coverage).toStrictEqual(utan.coverage);
+    expect(med.cost).toStrictEqual(utan.cost);
+  };
+  beforeAll(async () => {
+    user = await registerUser('pipen75q');
+    pipen = await createCompany(user.token, 'Pipen AB');
+    const fy = await createFiscalYear(pipen, auth(user), { label: ar, start_date: `${ar}-01-01`, end_date: `${ar}-12-31` });
+    await kostnadSeed(user, pipen, fy.id, idag, 1200000);
+    await customerInvoice(user, pipen, fy.id, idag, idag, 400000);
+    tyst = await createCompany(user.token, 'Tyst pipe AB');
+    granne = await registerUser('granne75q');
+    grannpipen = await createCompany(granne.token, 'Grannpipen AB');
+    await synka(granne, grannpipen, timmarSedan(1), [pipaffar('LOC-7509', { value_ore: 99900000, organization: { name: 'Grannkund AB' } })]);
+    // Svaret utan affärer räknas innan någon ögonblicksbild finns i bolaget.
+    utan = await svaret(pipen);
+  });
+  it('Q1: inget bolag med ögonblicksbild — pipen är okänd utan tidpunkt, och täckningen har facit', () => {
+    expect(utan.pipeline).toStrictEqual({ status: 'unknown', observed_at: null, open_value_ore: null, open_count: null, unknown_value_count: null });
+    expect(utan.coverage.known_next_3_months_ore).toBe(500000);
+    expect(utan.cost.avg_month_ore).toBe(100000);
+    expect(utan.coverage.gap_ore).toBe(200000);
+  });
+  it('Q2: tre affärer genom sync_crm_deals — pipen ok med 150 000 kr, 3 och 1, och täckningen är densamma', async () => {
+    const observedAt = timmarSedan(1);
+    await synka(user, pipen, observedAt, [A(), B(), C()]);
+    const med = await svaret(pipen);
+    expect(med.pipeline).toStrictEqual({ status: 'ok', observed_at: observedAt, open_value_ore: 15000000, open_count: 3, unknown_value_count: 1 });
+    somUtan(med);
+  });
+  it('Q3: en fjärde affär med värde ändrar pipen men inte schablonen eller gapet', async () => {
+    const observedAt = timmarSedan(1);
+    await synka(user, pipen, observedAt, [A(), B(), C(), D()]);
+    const med = await svaret(pipen);
+    expect(med.pipeline).toStrictEqual({ status: 'ok', observed_at: observedAt, open_value_ore: 15500000, open_count: 4, unknown_value_count: 1 });
+    expect(med.pipeline).not.toStrictEqual({ status: 'ok', observed_at: observedAt, open_value_ore: 15000000, open_count: 3, unknown_value_count: 1 });
+    somUtan(med);
+  });
+  it('Q4: en ögonblicksbild som är 27 timmar gammal — okänd med tidpunkten och tre null', async () => {
+    const observedAt = timmarSedan(27);
+    await synka(user, pipen, observedAt, [A()]);
+    const med = await svaret(pipen);
+    expect(med.pipeline).toStrictEqual({ status: 'unknown', observed_at: observedAt, open_value_ore: null, open_count: null, unknown_value_count: null });
+    somUtan(med);
+  });
+  it('Q5: en färsk tom ögonblicksbild — tomt med 0, 0 och 0 och tidpunkten', async () => {
+    const observedAt = timmarSedan(1);
+    await synka(user, pipen, observedAt, []);
+    const med = await svaret(pipen);
+    expect(med.pipeline).toStrictEqual({ status: 'empty', observed_at: observedAt, open_value_ore: 0, open_count: 0, unknown_value_count: 0 });
+    somUtan(med);
+  });
+  it('Q6: färsk ögonblicksbild men as_of i går — okänd utan tidpunkt; as_of i dag — ok', async () => {
+    const observedAt = timmarSedan(1);
+    await synka(user, pipen, observedAt, [A()]);
+    // Samma klocka för båda anropen, så att ett dygnsskifte under provet inte byter dag.
+    const nu = new Date();
+    const dag = nu.toISOString().slice(0, 10);
+    const igar = new Date(nu.getTime() - 86_400_000).toISOString().slice(0, 10);
+    const historiskt = await iTenant(user, pipen, (k) => steeringOverview(k, pipen, { as_of: igar, now: nu }));
+    expect(historiskt.pipeline).toStrictEqual({ status: 'unknown', observed_at: null, open_value_ore: null, open_count: null, unknown_value_count: null });
+    // Positiv kontroll: samma ögonblicksbild läses när as_of är grindens dag.
+    const aktuellt = await iTenant(user, pipen, (k) => steeringOverview(k, pipen, { as_of: dag, now: nu }));
+    expect(aktuellt.pipeline).toStrictEqual({ status: 'ok', observed_at: observedAt, open_value_ore: 12000000, open_count: 1, unknown_value_count: 0 });
+  });
+  it('Q7: grannbolagets ögonblicksbild syns aldrig i vårt svar, och grannens eget svar bär den', async () => {
+    const vart = await svaret(tyst);
+    expect(vart.pipeline).toStrictEqual({ status: 'unknown', observed_at: null, open_value_ore: null, open_count: null, unknown_value_count: null });
+    // Positiv kontroll: grannens ögonblicksbild finns och är färsk.
+    const grannens = await iTenant(granne, grannpipen, (k) => steeringOverview(k, grannpipen));
+    expect(grannens.pipeline).toMatchObject({ status: 'ok', open_value_ore: 99900000, open_count: 1, unknown_value_count: 0 });
+    const intrang = await api.post(`${co(pipen)}/actions/sync_crm_deals`).set(auth(granne))
+      .send({ observed_at: timmarSedan(1), deals: [pipaffar('LOC-7599', { value_ore: 100 })] });
+    expect(intrang.status, JSON.stringify(intrang.body)).toBe(404);
+  });
+  it('Q8: negativ kontroll — två riktiga par är rena, och pipen planterad i schablonen eller gapet fälls', async () => {
+    await synka(user, pipen, timmarSedan(1), [A(), B(), C()]);
+    const med2 = await svaret(pipen);
+    await synka(user, pipen, timmarSedan(1), [A(), B(), C(), D()]);
+    const med3 = await svaret(pipen);
+    expect(inraknadBrister(utan, med2)).toEqual([]);
+    expect(inraknadBrister(utan, med3)).toEqual([]);
+    expect(med2.pipeline).toMatchObject({ status: 'ok', open_value_ore: 15000000 });
+    expect(med3.pipeline).toMatchObject({ status: 'ok', open_value_ore: 15500000 });
+    const pip = med2.pipeline.open_value_ore!;
+    // Tre planterade kopior av svaret med Q2:s ögonblicksbild, var och en med pipens värde inräknat.
+    const [schablonOchGap, baraGap, fordringar] = [structuredClone(med2), structuredClone(med2), structuredClone(med2)];
+    schablonOchGap.coverage.known_next_3_months_ore += pip;
+    schablonOchGap.coverage.gap_ore = schablonOchGap.coverage.gap_ore! + pip;
+    baraGap.coverage.gap_ore = baraGap.coverage.gap_ore! + pip;
+    fordringar.coverage.receivables_ore += pip;
+    fordringar.coverage.known_next_3_months_ore += pip;
+    for (const [namn, kopia] of [['schablonen och gapet', schablonOchGap], ['bara gapet', baraGap], ['fordringarna och schablonen', fordringar]] as const) {
+      expect(inraknadBrister(utan, kopia).length, namn).toBeGreaterThan(0);
+    }
+  });
+});
+
+const PIPRUBRIK = '<th scope="col">Pipen</th>';
+const INTE_INTAKT = 'Inte intäkt — räknas inte in';
+/** Pipens tabell: den första vars `<thead>` har kolumnrubriken Pipen, eller null. */
+function piptabell(html: string): string | null {
+  return tabeller63(html).find((t) => (/<thead\b[^>]*>([\s\S]*?)<\/thead>/.exec(t)?.[1] ?? '').includes(PIPRUBRIK)) ?? null;
+}
+/** Pipens enda rad, läst som `tackningsrader`: radnamnet före `<br>`, förklaringen efter, beloppet i andra cellen. */
+function piprad(html: string): Tackningsrad {
+  const tbody = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/.exec(piptabell(html) ?? '')?.[1] ?? '';
+  const rad = /<tr\b[^>]*>[\s\S]*?<\/tr>/.exec(tbody)?.[0] ?? '';
+  const celler = [...rad.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]!);
+  const [namn = '', forklaring = ''] = (celler[0] ?? '').split(/<br\s*\/?>/);
+  return { namn: utanTaggar(namn), belopp: utanTaggar(celler[1] ?? ''), forklaring: utanTaggar(forklaring) };
+}
+/**
+ * Pipens brister, rent: tvåspaltsformen utan stapling, exakt en rad med
+ * radnamnet Öppna affärer och facit, länken till affärsvyn i stycket direkt
+ * efter tabellen, och öppna affärer, märkningen och länken exakt en gång.
+ */
+function pipBrister(fragment: string, bolag: string, facit: { forklaring: string; belopp: string }): string[] {
+  const tabell = piptabell(fragment);
+  if (tabell === null) return ['ingen tabell med kolumnrubriken Pipen'];
+  const brister: string[] = [];
+  const oppning = /^<table\b[^>]*>/.exec(tabell)![0];
+  if (!oppning.includes('style="min-width:0"')) brister.push(`öppningstaggen saknar min-width:0: ${oppning}`);
+  if (oppning.includes('data-staplas')) brister.push('tabellen staplas');
+  const thead = /<thead\b[^>]*>([\s\S]*?)<\/thead>/.exec(tabell)?.[1] ?? '';
+  const rubriker = [...thead.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) => utanTaggar(m[1]!));
+  if (JSON.stringify(rubriker) !== JSON.stringify(['Pipen', 'Värde'])) brister.push(`kolumnrubrikerna är ${JSON.stringify(rubriker)}`);
+  const tbody = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/.exec(tabell)?.[1] ?? '';
+  const rader = tbody.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/g) ?? [];
+  if (rader.length !== 1) brister.push(`${rader.length} rader, inte en`);
+  const celler = [...(rader[0] ?? '').matchAll(/<td\b([^>]*)>([\s\S]*?)<\/td>/g)];
+  if (celler.length !== 2) {
+    brister.push(`raden har ${celler.length} celler`);
+  } else {
+    if (!/<br\s*\/?>/.test(celler[0]![2]!)) brister.push('första cellen saknar <br>');
+    if (!celler[0]![2]!.includes('<span class="muted">')) brister.push('första cellen saknar förklaringen');
+    if (!celler[1]![1]!.includes('class="num"')) brister.push('andra cellen saknar class="num"');
+  }
+  const rad = piprad(fragment);
+  if (rad.namn !== 'Öppna affärer') brister.push(`radnamnet är «${rad.namn}»`);
+  if (rad.forklaring !== facit.forklaring) brister.push(`förklaringen: «${rad.forklaring}», facit «${facit.forklaring}»`);
+  if (rad.belopp !== facit.belopp) brister.push(`beloppet: «${rad.belopp}», facit «${facit.belopp}»`);
+  const lank = `<a href="/app/c/${bolag}/affarer">Affärer →</a>`;
+  const efter = fragment.slice(fragment.indexOf(tabell) + tabell.length);
+  const stycke = /^\s*(?:<\/div>\s*)?<p\b[^>]*>([\s\S]*?)<\/p>/.exec(efter)?.[1] ?? '';
+  if (!stycke.includes(lank)) brister.push(`länken ${lank} står inte i stycket direkt efter tabellen`);
+  const text = utanTaggar(fragment);
+  for (const [vad, antal] of [
+    ['öppna affärer', text.toLowerCase().split('öppna affärer').length - 1],
+    [INTE_INTAKT, text.split(INTE_INTAKT).length - 1],
+    ['länken', fragment.split(lank).length - 1],
+  ] as const) {
+    if (antal !== 1) brister.push(`${vad} står ${antal} gånger, inte en`);
+  }
+  return brister;
+}
+
+describe('pipen — raden i styrvyn, rent (7.5 W)', () => {
+  const BOLAG = 'bolag-75';
+  const IDAG = '2026-11-29';
+  const GAMMAL = '2026-11-27T05:00:00Z';
+  const FARSK = '2026-11-29T05:00:00Z';
+  const OK3: SteeringPipeline = { status: 'ok', observed_at: FARSK, open_value_ore: 15000000, open_count: 3, unknown_value_count: 1 };
+  const OK1: SteeringPipeline = { status: 'ok', observed_at: FARSK, open_value_ore: 12000000, open_count: 1, unknown_value_count: 0 };
+  const OK_UTAN_VARDE: SteeringPipeline = { status: 'ok', observed_at: FARSK, open_value_ore: 0, open_count: 2, unknown_value_count: 2 };
+  const OK_UTAN_RADER: SteeringPipeline = { status: 'ok', observed_at: FARSK, open_value_ore: 0, open_count: 0, unknown_value_count: 0 };
+  const TOMT: SteeringPipeline = { status: 'empty', observed_at: FARSK, open_value_ore: 0, open_count: 0, unknown_value_count: 0 };
+  const ALDRIG: SteeringPipeline = { status: 'unknown', observed_at: null, open_value_ore: null, open_count: null, unknown_value_count: null };
+  const INAKTUELL: SteeringPipeline = { status: 'unknown', observed_at: GAMMAL, open_value_ore: null, open_count: null, unknown_value_count: null };
+  const facit = (lage: string, belopp: string) => ({ forklaring: `${lage} · ${INTE_INTAKT}`, belopp });
+  const FALL: Array<[string, SteeringPipeline, { forklaring: string; belopp: string }]> = [
+    ['OK3', OK3, facit('3 affärer, varav 1 utan värde', '150 000,00')],
+    ['OK1', OK1, facit('1 affär, varav 0 utan värde', '120 000,00')],
+    ['OK_UTAN_VARDE', OK_UTAN_VARDE, facit('2 affärer, varav 2 utan värde', 'Okänt')],
+    ['OK_UTAN_RADER', OK_UTAN_RADER, facit('0 affärer, varav 0 utan värde', '0,00')],
+    ['TOMT', TOMT, facit('Ingen öppen affär med affärsetiketten', '0,00')],
+    ['ALDRIG', ALDRIG, facit('Okänt — affärerna har aldrig lästs', 'Okänt')],
+    ['INAKTUELL', INAKTUELL, facit(`Okänt — affärerna har inte lästs sedan ${farskhetstid(GAMMAL, IDAG)}`, 'Okänt')],
+  ];
+  const ritad = (p: SteeringPipeline) => pipen(BOLAG, p, IDAG).value;
+  it('W1: tre affärer — radnamnet, förklaringen, 150 000,00, länken en gång och tvåspaltsformen', () => {
+    expect(pipBrister(ritad(OK3), BOLAG, FALL[0]![2])).toEqual([]);
+    expect(piprad(ritad(OK3))).toStrictEqual({
+      namn: 'Öppna affärer', forklaring: `3 affärer, varav 1 utan värde · ${INTE_INTAKT}`, belopp: '150 000,00',
+    });
+  });
+  it('W2: en affär står i singular', () => {
+    expect(pipBrister(ritad(OK1), BOLAG, facit('1 affär, varav 0 utan värde', '120 000,00'))).toEqual([]);
+  });
+  it('W3: bara affärer utan värde — värdet är Okänt, aldrig 0,00', () => {
+    const fragment = ritad(OK_UTAN_VARDE);
+    expect(pipBrister(fragment, BOLAG, facit('2 affärer, varav 2 utan värde', 'Okänt'))).toEqual([]);
+    expect(fragment).toContain(OKANT_SPAN);
+    expect(normalisera(fragment)).not.toContain('0,00');
+  });
+  it('W4: tomt och ok utan rader — 0,00 med var sin förklaring', () => {
+    expect(pipBrister(ritad(TOMT), BOLAG, facit('Ingen öppen affär med affärsetiketten', '0,00'))).toEqual([]);
+    expect(pipBrister(ritad(OK_UTAN_RADER), BOLAG, facit('0 affärer, varav 0 utan värde', '0,00'))).toEqual([]);
+  });
+  it('W5: aldrig läst — Okänt i ord och ingen tidpunkt', () => {
+    const fragment = ritad(ALDRIG);
+    expect(pipBrister(fragment, BOLAG, facit('Okänt — affärerna har aldrig lästs', 'Okänt'))).toEqual([]);
+    expect(fragment).not.toContain('<time');
+  });
+  it('W6: en gammal ögonblicksbild — Okänt med tidpunkten i datetime', () => {
+    const fragment = ritad(INAKTUELL);
+    expect(pipBrister(fragment, BOLAG, facit(`Okänt — affärerna har inte lästs sedan ${farskhetstid(GAMMAL, IDAG)}`, 'Okänt'))).toEqual([]);
+    expect(fragment).toContain(`<time datetime="${GAMMAL}">`);
+    expect(piprad(fragment).belopp).toBe('Okänt');
+  });
+  it('W7: varje läge — facit, en gång var, inget Linear, inget formulär och inget skript', () => {
+    for (const [namn, p, f] of FALL) {
+      const fragment = ritad(p);
+      expect(pipBrister(fragment, BOLAG, f), namn).toEqual([]);
+      expect(fragment, namn).not.toContain('Linear');
+      expect(fragment, namn).not.toContain('<form');
+      expect(fragment, namn).not.toContain('<script');
+    }
+  });
+  it('W8: negativ kontroll — 0,00 för okänt, ingen länk, den gamla meningen och en tabell utan min-width fälls', () => {
+    const inaktuell = ritad(INAKTUELL);
+    const nollForOkant = inaktuell.replace(`<td class="num">${OKANT_SPAN}</td>`, '<td class="num"><span class="amount">0,00</span></td>');
+    expect(nollForOkant).not.toBe(inaktuell);
+    expect(pipBrister(nollForOkant, BOLAG, FALL[6]![2]).length).toBeGreaterThan(0);
+
+    const ok3 = ritad(OK3);
+    const utanLank = ok3.replace(/<p\b[^>]*><a href="[^"]*">Affärer →<\/a><\/p>/, '');
+    expect(utanLank).not.toBe(ok3);
+    expect(pipBrister(utanLank, BOLAG, FALL[0]![2]).length).toBeGreaterThan(0);
+
+    const gammalMening = `<p class="muted" style="font-size:12.5px;margin-top:10px">${OPPNA_AFFARER}</p>`;
+    expect(pipBrister(gammalMening, BOLAG, FALL[0]![2]).length).toBeGreaterThan(0);
+
+    const utanMinWidth = ok3.replace(' style="min-width:0"', '');
+    expect(utanMinWidth).not.toBe(ok3);
+    expect(pipBrister(utanMinWidth, BOLAG, FALL[0]![2]).length).toBeGreaterThan(0);
+  });
+});
+
+describe('styrvyn — pipen på sidan (7.5 Y)', () => {
+  let user: TestUser;
+  let granne: TestUser;
+  let pipsida: string;
+  let foreEfter: string;
+  let grannsida: string;
+  let ua: ReturnType<typeof supertest.agent>;
+  let uaGranne: ReturnType<typeof supertest.agent>;
+  // Sidan läser dagens datum, så fixturen dateras samma dag som 6.1:s S-grupp.
+  const idag = new Date().toISOString().slice(0, 10);
+  const ar = idag.slice(0, 4);
+  const sidan = async (agent: ReturnType<typeof supertest.agent>, bolag: string) => {
+    const res = await agent.get(`/app/c/${bolag}/steering`);
+    expect(res.status, res.text.slice(0, 500)).toBe(200);
+    return res.text;
+  };
+  const inloggad = async (anvandare: TestUser) => {
+    const agent = supertest.agent(app);
+    const login = await agent.post('/app/login').type('form').send({ email: anvandare.email, password: 'mycket-hemligt-losen-123' });
+    expect([302, 303], JSON.stringify(login.body)).toContain(login.status);
+    return agent;
+  };
+  /** Samma två sådder som Q-gruppen: kostnad 12 000 kr och en kundfaktura på 4 000 kr netto i dag. */
+  const sadd = async (bolag: string) => {
+    const fy = await createFiscalYear(bolag, auth(user), { label: ar, start_date: `${ar}-01-01`, end_date: `${ar}-12-31` });
+    await kostnadSeed(user, bolag, fy.id, idag, 1200000);
+    await customerInvoice(user, bolag, fy.id, idag, idag, 400000);
+  };
+  const harledning = (sida: string) => utanTaggar(/<p class="harledning"[^>]*>([\s\S]*?)<\/p>/.exec(sida)?.[1] ?? '');
+  beforeAll(async () => {
+    user = await registerUser('pipen75y');
+    pipsida = await createCompany(user.token, 'Pipsida AB');
+    await sadd(pipsida);
+    foreEfter = await createCompany(user.token, 'Före efter AB');
+    await sadd(foreEfter);
+    granne = await registerUser('granne75y');
+    grannsida = await createCompany(granne.token, 'Grannsida AB');
+    ua = await inloggad(user);
+    uaGranne = await inloggad(granne);
+  });
+  it('Y1: pipen står direkt efter kostnadstäckningen och direkt före likviditeten, med två affärer varav en utan värde', async () => {
+    await synka(user, pipsida, timmarSedan(1), [pipaffar('LOC-7511', { value_ore: 12000000 }), pipaffar('LOC-7512')]);
+    const svar = await iTenant(user, pipsida, (k) => steeringOverview(k, pipsida));
+    // Positiv kontroll: facit ur Q-gruppen.
+    expect(svar.coverage.known_next_3_months_ore).toBe(500000);
+    expect(svar.cost.avg_month_ore).toBe(100000);
+    expect(svar.coverage.gap_ore).toBe(200000);
+    const sida = await sidan(ua, pipsida);
+    const tackning = kostnadstackning(svar).value;
+    const pip = pipen(pipsida, svar.pipeline, new Date().toLocaleDateString('sv-SE')).value;
+    const rubrik = `<h2 style="margin-top:18px">${LIKVIDITETSRUBRIK}`;
+    const [t, p, l] = [sida.indexOf(tackning), sida.indexOf(pip), sida.indexOf(rubrik)];
+    expect(t, 'kostnadstäckningen').toBeGreaterThan(-1);
+    expect(p, 'pipen').toBeGreaterThan(t);
+    expect(l, 'likviditetens rubrik').toBeGreaterThan(p);
+    expect(sida.slice(t + tackning.length, p)).toMatch(/^\s*$/);
+    expect(sida.slice(p + pip.length, l)).toMatch(/^\s*$/);
+    expect(piprad(sida)).toStrictEqual({ namn: 'Öppna affärer', forklaring: `2 affärer, varav 1 utan värde · ${INTE_INTAKT}`, belopp: '120 000,00' });
+    expect(sida.split(PIPRUBRIK).length - 1).toBe(1);
+    expect(gamlaFormuleringar(sida)).toEqual([]);
+  });
+  it('Y2: en affär med värde ändrar pipraden men inte kostnadstäckningens rader eller härledningsrad', async () => {
+    const fore = await sidan(ua, foreEfter);
+    expect(piprad(fore).forklaring).toBe(`Okänt — affärerna har aldrig lästs · ${INTE_INTAKT}`);
+    expect(piprad(fore).belopp).toBe('Okänt');
+    await synka(user, foreEfter, timmarSedan(1), [pipaffar('LOC-7521', { value_ore: 25000000 })]);
+    const en = await sidan(ua, foreEfter);
+    expect(piprad(en)).toStrictEqual({ namn: 'Öppna affärer', forklaring: `1 affär, varav 0 utan värde · ${INTE_INTAKT}`, belopp: '250 000,00' });
+    await synka(user, foreEfter, timmarSedan(1), [pipaffar('LOC-7521', { value_ore: 25000000 }), pipaffar('LOC-7522', { value_ore: 5000000 })]);
+    const tva = await sidan(ua, foreEfter);
+    expect(piprad(tva)).toStrictEqual({ namn: 'Öppna affärer', forklaring: `2 affärer, varav 0 utan värde · ${INTE_INTAKT}`, belopp: '300 000,00' });
+    // Positiv kontroll: kostnadstäckningen står på sidan med sina sex rader.
+    expect(tackningsrader(fore)).toHaveLength(6);
+    for (const [namn, sida] of [['en affär', en], ['två affärer', tva]] as const) {
+      expect(tackningsrader(sida), namn).toStrictEqual(tackningsrader(fore));
+      expect(harledning(sida), namn).toBe(harledning(fore));
+    }
+  });
+  it('Y3: en ögonblicksbild som är 27 timmar gammal — Okänt med tidpunkten, aldrig 0,00', async () => {
+    const observedAt = timmarSedan(27);
+    await synka(user, pipsida, observedAt, [pipaffar('LOC-7531', { value_ore: 12000000 })]);
+    const sida = await sidan(ua, pipsida);
+    const rad = piprad(sida);
+    expect(rad.forklaring.startsWith('Okänt — affärerna har inte lästs sedan'), rad.forklaring).toBe(true);
+    expect(piptabell(sida)).toContain(`<time datetime="${observedAt}">`);
+    expect(rad.belopp).toBe('Okänt');
+    expect(normalisera(piptabell(sida) ?? '')).not.toContain('0,00');
+  });
+  it('Y4: grannens användare får 404 mot vår styrvy, och grannens egen styrvy säger aldrig lästs', async () => {
+    const intrang = await uaGranne.get(`/app/c/${pipsida}/steering`);
+    expect(intrang.status, intrang.text.slice(0, 500)).toBe(404);
+    for (const ord of ['Pipsida AB', '120 000,00', 'Pipkund AB']) expect(normalisera(intrang.text), ord).not.toContain(ord);
+    // Positiv kontroll: grannens agent når sin egen styrvy, där pipen är okänd.
+    const egen = await sidan(uaGranne, grannsida);
+    expect(piprad(egen).forklaring.startsWith('Okänt — affärerna har aldrig lästs'), piprad(egen).forklaring).toBe(true);
+  });
+});
+
+describe('sessionsraden (7.5 Z)', () => {
+  it('Z1: exakt en post i sessionsloggen gäller Story 7.5 och nämner tjänsten, fältet, märkningen, länken och styrvyn', async () => {
+    const status = await readFile(new URL('../../docs/STATUS.md', import.meta.url), 'utf8');
+    const loggen = status.split('## Sessionslogg')[1] ?? '';
+    const poster = loggen.split(/\n(?=- \*\*)/).filter((p) => p.startsWith('- **'));
+    const vara = poster.filter((p) => p.split('\n')[0]!.includes('Story 7.5 (crm)'));
+    expect(vara, `${poster.length} poster`).toHaveLength(1);
+    for (const ord of ['steeringOverview', 'pipeline', INTE_INTAKT, 'Affärer →', 'styrvyn']) expect(vara[0], ord).toContain(ord);
   });
 });

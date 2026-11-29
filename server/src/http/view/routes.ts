@@ -132,6 +132,7 @@ import {
 } from './uppdragKontraktet.js';
 import { kostnadstackning } from './kostnadstackning.js';
 import { likviditet } from './likviditet.js';
+import { pipen } from './pipen.js';
 
 // En väg in för varje fångstmening i tomlägen och hintar (FR-31): de fem ytorna
 // (Idag, Relationer, åtagandevyn, Lova något och kundkortets Åtaganden) skriver
@@ -9324,6 +9325,7 @@ viewRouter.get('/c/:companyId/steering', pageFor('steering', 'Styrning', async (
             </tbody></table></div>`
     }
     ${kostnadstackning(s)}
+    ${pipen(companyId, s.pipeline, new Date().toLocaleDateString('sv-SE'))}
     ${likviditet(companyId, l)}`;
 }));
 
