@@ -119,6 +119,7 @@ import { ecSalesList, generateEcSalesFile, type EcSalesList } from '../../servic
 import { createFiscalYear, listFiscalYears } from '../../services/accounting/fiscalYears.js';
 import { destination, destinationsAdress, destinationsFraga, ruttensAgare } from './kontrakt.js';
 import { mandatdel, undantagssida } from './undantagsvyn.js';
+import { bedomningsmarke } from './bedomningsmarke.js';
 import { rytmpanel, TAK_INTE_LAST, takstatusChipYta, uppfoljningspanel } from './uppdragUppfoljning.js';
 import { lasvardesdel, lasvardesFarskhet, nivapanel, ofordeladUppdrag, svepvardesFarskhet } from './uppdragForbrukning.js';
 import { golvmarkering, troskelnsFarskhet, troskelregel, utanEgenRamLista } from './uppdragTroskel.js';
@@ -881,7 +882,7 @@ function pageFor(
     const companyId = parseCompanyId(req.params.companyId);
     const { name, body } = await withTenantTransaction(userId, companyId, async (client) => {
       const company = await loadCompany(client, companyId);
-      return { name: company.name, body: await render(client, companyId, req) };
+      return { name: company.name, body: traffytan(sidan.markering === 'page', await render(client, companyId, req)) };
     });
     // AC 2 omfattar också Att göras sidram. Bara visningstexten maskas.
     const companyName = active === 'approvals' ? utanUuid(name) : name;
@@ -1925,7 +1926,7 @@ viewRouter.get('/c/:companyId/projects/:projectId', page(async (req, res) => {
   });
   res.type('html').send(layout({
     title: name, companyId, companyName: name, active: 'projects', objekt: objektnamn,
-    ...uppdragsmarkering(harUppdrag), body,
+    ...uppdragsmarkering(harUppdrag), body: traffytan(harUppdrag, body),
   }).value);
 }));
 
@@ -2312,7 +2313,7 @@ viewRouter.get('/c/:companyId/projects/:projectId/avtal', page(async (req, res) 
   });
   res.type('html').send(layout({
     title: 'Läs in avtal', companyId, companyName: name, active: 'projects', objekt: 'Läs in avtal',
-    ...uppdragsmarkering(harUppdrag), body,
+    ...uppdragsmarkering(harUppdrag), body: traffytan(harUppdrag, body),
   }).value);
 }));
 
@@ -2408,7 +2409,7 @@ viewRouter.post('/c/:companyId/projects/:projectId/avtal/las-in', avtalUpload, p
   })();
   res.type('html').send(layout({
     title: 'Läs in avtal', companyId, companyName: name, active: 'projects', objekt: 'Läs in avtal',
-    ...uppdragsmarkering(bas.harUppdrag), body,
+    ...uppdragsmarkering(bas.harUppdrag), body: traffytan(bas.harUppdrag, body),
   }).value);
 }));
 
@@ -2479,7 +2480,7 @@ viewRouter.post('/c/:companyId/projects/:projectId/avtal/skapa', page(async (req
     });
     res.type('html').send(layout({
       title: 'Läs in avtal', companyId, companyName: name, active: 'projects', objekt: 'Läs in avtal',
-      ...uppdragsmarkering(harUppdrag), body,
+      ...uppdragsmarkering(harUppdrag), body: traffytan(harUppdrag, body),
     }).value);
   };
 
@@ -2569,25 +2570,21 @@ viewRouter.post('/c/:companyId/projects/:projectId/avtal/skapa', page(async (req
 // bedömningen när som helst är fortfarande avsiktligt.
 // ---------------------------------------------------------------------------
 
-/** De tre lägena i skalans ordning, med husets färgspråk och sin innebörd. */
-const BEDOMNINGSLAGE: Record<Bedomningslage, { etikett: string; kind: 'ok' | 'warn' | 'neg'; ikon: string; innebord: string }> = {
+/**
+ * De tre lägenas innebörd i skalans ordning. Lägets symbol, ord och färg står i
+ * `BEDOMNINGSMARKE` och ritas bara av `bedomningsmarke` (Story 6.5), så att
+ * formulärets val, sidhuvudet och historiken aldrig kan glida isär.
+ */
+const BEDOMNINGSLAGE: Record<Bedomningslage, { innebord: string }> = {
   pa_spar: {
-    etikett: 'På spår', kind: 'ok', ikon: '✓',
     innebord: 'Det som lovats håller — omfattning, tid och pengar ligger som avtalet säger.',
   },
   risk: {
-    etikett: 'Risk', kind: 'warn', ikon: '!',
     innebord: 'Det kan spricka. Fortfarande möjligt att hålla, men inte av sig självt.',
   },
   ur_spar: {
-    etikett: 'Ur spår', kind: 'neg', ikon: '!',
     innebord: 'Baselinen håller inte längre. Det ska sägas till kunden, inte upptäckas av kunden.',
   },
-};
-
-const bedomningsChip = (lage: string): Raw => {
-  const l = BEDOMNINGSLAGE[lage as Bedomningslage];
-  return l ? chip(l.etikett, l.kind, l.ikon) : chip(lage, 'muted');
 };
 
 /**
@@ -2864,7 +2861,7 @@ function bedomningsformular(companyId: string, u: Bedomningsunderlag): Raw {
           ${/* Hela rutan är träffyta, inte bara den lilla ringen. */ ''}
           <label style="flex:1 1 230px;display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border:1px solid var(--line-2);border-radius:var(--radius-sm);background:var(--surface);cursor:pointer">
             <input type="radio" name="lage" value="${kod}" required style="width:auto;margin:3px 0 0">
-            <span>${bedomningsChip(kod)}
+            <span>${bedomningsmarke(kod)}
               <span class="muted" style="display:block;font-size:12.5px;margin-top:5px">${BEDOMNINGSLAGE[kod].innebord}</span></span>
           </label>`)}
       </div>
@@ -2905,7 +2902,7 @@ function bedomningsSida(req: Request, companyId: string, u: Bedomningsunderlag, 
   return html`<div class="page-head"><div>${eyebrow('Uppdrag')}<h1>Bedömning</h1>
       <p class="lede">Uppdrag ${String(u.projekt.number)} · ${entityLink(companyId, 'project', u.projekt.id, u.projekt.name)}.
         Håller det som lovats? Svaret ges av en människa, en gång per period, och skrivs aldrig om i efterhand.</p></div>
-      <div class="actions">${senaste ? bedomningsChip(senaste.lage) : chip('Ingen bedömning', 'muted', '○')}
+      <div class="actions">${bedomningsmarke(senaste?.lage ?? null)}
         ${/* Rapporten står först, för den läses före omdömet. Genvägen finns
               därför direkt i huvudet: den som redan bestämt sig — och den som
               tabbar — ska inte behöva passera hela underlaget för att svara. */ ''}
@@ -2949,7 +2946,7 @@ function bedomningsSida(req: Request, companyId: string, u: Bedomningsunderlag, 
             <tbody>${u.historik.map((b) => html`<tr>
               <td class="code">${b.period_start} – ${b.period_slut}</td>
               ${flera ? html`<td>${b.avtalsnamn}</td>` : ''}
-              <td>${bedomningsChip(b.lage)}</td>
+              <td>${bedomningsmarke(b.lage)}</td>
               <td>${b.kommentar ?? '—'}</td>
               <td>${frystCell(b)}</td>
               ${/* Kolumnen talar bara när den har något att säga: varje rad här
@@ -2978,7 +2975,7 @@ viewRouter.get('/c/:companyId/projects/:projectId/bedomning', page(async (req, r
   });
   res.type('html').send(layout({
     title: 'Bedömning', companyId, companyName: name, active: 'projects', objekt: 'Bedömning',
-    ...uppdragsmarkering(medUndermeny), body,
+    ...uppdragsmarkering(medUndermeny), body: traffytan(medUndermeny, body),
   }).value);
 }));
 
@@ -3373,7 +3370,7 @@ viewRouter.get('/c/:companyId/projects/:projectId/signaler', page(async (req, re
   });
   res.type('html').send(layout({
     title: 'Signaler', companyId, companyName: name, active: 'projects', objekt: 'Signaler',
-    ...uppdragsmarkering(medUndermeny), body,
+    ...uppdragsmarkering(medUndermeny), body: traffytan(medUndermeny, body),
   }).value);
 }));
 
@@ -3661,7 +3658,7 @@ viewRouter.get('/c/:companyId/projects/:projectId/planen', page(async (req, res)
   });
   res.type('html').send(layout({
     title: 'Planen', companyId, companyName: name, active: 'projects', objekt: 'Planen',
-    ...uppdragsmarkering(true), body,
+    ...uppdragsmarkering(true), body: traffytan(true, body),
   }).value);
 }));
 
@@ -4021,7 +4018,7 @@ viewRouter.get('/c/:companyId/projects/:projectId/kontraktet', page(async (req, 
   });
   res.type('html').send(layout({
     title: 'Kontraktet', companyId, companyName: name, active: 'projects', objekt: 'Kontraktet',
-    ...uppdragsmarkering(true), body,
+    ...uppdragsmarkering(true), body: traffytan(true, body),
   }).value);
 }));
 
@@ -4113,6 +4110,15 @@ function subnav(companyId: string, projectId: string, aktuell: string): Raw {
  */
 const uppdragsmarkering = (medUndermeny: boolean): { markering?: 'page' } =>
   (medUndermeny ? { markering: 'page' } : {});
+
+/**
+ * Story 6.5 (NFR-8): markeringen och träffytan följer samma val. En sida som
+ * markerar menyn med `page` är en av uppdragsytans sidor, och dess kropp bär
+ * kanons regel för 44 px genom `data-traffyta`. Kanon ändras inte, och en sida
+ * utan undermeny renderas som förut.
+ */
+const traffytan = (medUndermeny: boolean, body: Raw): Raw =>
+  (medUndermeny ? html`<div data-traffyta>${body}</div>` : body);
 
 /** Ett faktakort. Egen behållare så att `.panel + .panel` inte flyttar rutnätet. */
 function faktakort(id: string, rubrik: string, marke: Raw, kropp: Raw, farskhet: Raw): Raw {
@@ -4299,7 +4305,7 @@ function kortBedomning(companyId: string, l: Uppdragslage, idag: string): Raw {
                   <a href="${bas}/rapporterna">Rapporterna</a>. Ett läge förs aldrig vidare av sig självt.`
               : 'Läget är okänt, inte bra — en bedömning sätts alltid av en människa.'}
             <a href="${bas}/bedomning">Bedömning</a> är platsen där den sätts.</p>`
-        : html`<p style="margin:10px 16px 2px">${bedomningsChip(b.lage)}
+        : html`<p style="margin:10px 16px 2px">${bedomningsmarke(b.lage)}
             <span class="code" style="margin-left:6px">${b.period_start} – ${b.period_slut}</span>
             ${/* Raden bär `satt_av` och namnet sedan 0082; äldre rader saknar
                   namnet och säger då bara att en människa satte den. */ ''}
@@ -4311,7 +4317,9 @@ function kortBedomning(companyId: string, l: Uppdragslage, idag: string): Raw {
   })}`;
   return faktakort('kort-bedomning', 'Senaste bedömning',
     // Aldrig grön default: en saknad bedömning är ett öppet läge, inte ett bra.
-    nagon ? chip('Satt', 'muted', '✓') : chip('Saknad', 'warn', '!'),
+    // «Satt» är inget läge: det säger att kortet har en bedömning för perioden,
+    // och läget står i kroppen.
+    nagon ? chip('Satt', 'muted', '✓') : bedomningsmarke(null),
     kropp, farskhetsrad([direktFarskhet(l.farskhet.bedomning, idag)]));
 }
 
@@ -4592,7 +4600,7 @@ viewRouter.get('/c/:companyId/projects/:projectId/laget', page(async (req, res) 
   });
   res.type('html').send(layout({
     title: 'Läget', companyId, companyName: name, active: 'projects', objekt: 'Läget',
-    ...uppdragsmarkering(true), body,
+    ...uppdragsmarkering(true), body: traffytan(true, body),
   }).value);
 }));
 
@@ -4899,11 +4907,11 @@ viewRouter.get('/c/:companyId/uppdrag/lista', pageFor(INGANGEN, 'Uppdragens läg
               <td>${entityLink(companyId, 'project', r.projectId, r.namn)}</td>
               <td>${entityLink(companyId, 'customer', r.kundId, r.kund)}</td>
               <td class="num">${String(r.avtal)}</td>
-              ${/* Saknas bedömningen står det SAKNAD — aldrig en grön förvald
-                    etikett. Ett läge ingen satt är inte ett bra läge. */ ''}
+              ${/* Saknas bedömningen står det att ingen är satt — aldrig en grön
+                    förvald etikett. Ett läge ingen satt är inte ett bra läge. */ ''}
               <td>${r.bedomning === null
-                ? html`${chip('Saknad', 'warn', '!')}`
-                : html`${bedomningsChip(r.bedomning.lage)}
+                ? bedomningsmarke(null)
+                : html`${bedomningsmarke(r.bedomning.lage)}
                     <span class="muted" style="font-size:12.5px">${r.bedomning.created_at.slice(0, 10)}</span>`}</td>
               ${/* Färskheten är svepets, inte sidans: har svepet aldrig kört står
                     det, i stället för ett tomt fält som ser ut som "nyss". */ ''}
@@ -5628,7 +5636,7 @@ function bedomningspost(b: Bedomningsrad & { avtalsnamn: string }, flera: boolea
     ${/* Perioden bryts på två rader: 168px mono rymmer ett datum, inte två. */ ''}
     <div class="log-when">${b.period_start}<br>– ${b.period_slut}</div>
     <div>
-      <div class="log-what">${bedomningsChip(b.lage)}
+      <div class="log-what">${bedomningsmarke(b.lage)}
         ${flera ? html`<span class="muted" style="font-size:12.5px">${b.avtalsnamn}</span>` : ''}</div>
       ${/* Människans egna ord är postens huvudtext — allt annat är omständigheter. */ ''}
       <p style="margin:7px 0 0;font-size:14px">${b.kommentar
@@ -5647,7 +5655,7 @@ function rapportersida(companyId: string, u: Bedomningshistorik, idag: string): 
   return html`<div class="page-head"><div>${eyebrow('Uppdrag')}<h1>Rapporterna</h1>
       <p class="lede">Uppdrag ${String(u.projekt.number)} · ${entityLink(companyId, 'project', u.projekt.id, u.projekt.name)}.
         Vad har vi sagt om uppdraget, när sa vi det — och vilka tal vilade omdömet på?</p></div>
-      <div class="actions">${senaste ? bedomningsChip(senaste.lage) : chip('Ingen bedömning', 'muted', '○')}
+      <div class="actions">${bedomningsmarke(senaste?.lage ?? null)}
         <a class="btn btn--ghost btn--sm" href="${bas}/laget">← Läget</a></div></div>
     ${subnav(companyId, u.projekt.id, 'rapporterna')}
     ${

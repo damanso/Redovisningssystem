@@ -16,17 +16,26 @@
 //    sidan man står på, alltid `<b>` och aldrig en länk.
 //  * **En ändring som läcker till övriga produkter.** Kvitton, en tidpost och
 //    ett projekt utan avtal renderas som före ändringen (M4).
+//  * **Ytorna som tillkommit efter Epic 1, i sitt riktiga tillstånd** (M5,
+//    Story 6.5): ett v1-uppdrag med poster, signal, anteckning och bedömning och
+//    ett v3-uppdrag med rytm och ankare, tabelläget, undantagsvyn med poster och
+//    listan. Och `aria-current="location"` skrivs fortfarande bara på ett ställe
+//    i kanon.
 //
 // Sidorna HÄRLEDS ur den renderade undermenyn på Läget (elva länkar), inte ur
 // en handskriven lista (`project-context.md`, "Prov härleds"). Kontrollen
 // `markeringsbrister` är en ren funktion av sidan, och den prövas först mot
 // planterade fel (M0 (b)–(e)) så att ett grönt svar betyder något.
+import { readFileSync } from 'node:fs';
 import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js';
+import { LEVERANSKONTRAKT_NVR001_V3 } from './fixtures/leveranskontrakt-nvr-001-v3.js';
 import { importeraOchGodkann } from './uppdragImportHelper.js';
 import { api, app, createCompany, createFiscalYear, registerUser, type TestUser } from './helpers.js';
-import { uppdragsdestination } from './undantagsvynRigg.js';
+import {
+  femSlag, nyttBolag, ok as okB, sida as sidaB, uppdragsdestination, type Bolag, type Uppdrag,
+} from './undantagsvynRigg.js';
 
 const PASSWORD = 'mycket-hemligt-losen-123';
 
@@ -293,5 +302,80 @@ describe('M4 övriga produkter', () => {
     expect(markerad(html, HELMENYN)).toEqual([{ varde, id }]);
     expect(markerad(html, SNABBRADEN)).toEqual([{ varde, id }]);
     expect(html).not.toContain('class="subnav"');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// M5: ytorna som tillkommit efter Epic 1 (Story 6.5), i sitt riktiga tillstånd
+// ---------------------------------------------------------------------------
+
+describe('M5 ytorna som tillkommit efter Epic 1', () => {
+  let b: Bolag;
+  /** A: ett fryst v1-uppdrag med poster, en signal, en anteckning och en bedömning. */
+  let a: Uppdrag;
+  /** FR: ett v3-uppdrag med rytm och ankare, så att Bedömning har rytmpanelen och Kontraktet rytmen. */
+  let fr: Uppdrag;
+  /** Varje mätt sida: adressen och dess html. */
+  const matta: Array<{ vag: string; html: string; objektsida: boolean }> = [];
+
+  beforeAll(async () => {
+    b = await nyttBolag('Markering ytorna');
+    a = (await femSlag(b)).a;
+    await okB(b, 'skriv_uppdragsanteckning', { contract_id: a.contractId, text: 'Ringde kunden om L2.' });
+    await okB(b, 'satt_bedomning', {
+      contract_id: a.contractId, period_start: '2026-10-01', period_slut: '2026-10-31', lage: 'pa_spar',
+    });
+    const projektId = (await okB(b, 'create_project', { name: 'Uppdrag FR' })).id as string;
+    const contractId = (await okB(b, 'skapa_uppdrag', {
+      project_id: projektId, name: 'Avtal Uppdrag FR', signed_date: '2026-09-07',
+    })).contract_id as string;
+    fr = { projektId, contractId };
+    await importeraOchGodkann(b.id, b.auth, { contract_id: contractId, kontraktstext: LEVERANSKONTRAKT_NVR001_V3 });
+    // Davids svar 2026-10-07: ankaret är hans egen uppgift.
+    await okB(b, 'satt_bedomningsankare', {
+      contract_id: contractId, ankare: '2026-10-08', kalla: { typ: 'davids_uppgift', datum: '2026-10-07' },
+    });
+
+    for (const u of [a, fr]) {
+      const laget = await sidaB(b, `/app/c/${b.id}/projects/${u.projektId}/laget`);
+      const sub = utsnitt(laget, ...UNDERMENYN);
+      expect(sub, 'Läget saknar undermeny').not.toBeNull();
+      const vagar = [...sub!.text.matchAll(/href="([^"]+)"/g)].map((m) => m[1]!);
+      expect(vagar, `undermenyn för ${u.projektId}`).toHaveLength(11);
+      const leveranserna = vagar.find((v) => v.endsWith('/leveranserna'));
+      expect(leveranserna, 'Leveranserna i undermenyn').toBeDefined();
+      for (const vag of [...vagar, `${leveranserna!}?lage=tabell`]) {
+        matta.push({ vag, html: await sidaB(b, vag), objektsida: true });
+      }
+    }
+    for (const vag of [`/app/c/${b.id}/uppdrag`, `/app/c/${b.id}/uppdrag/lista`]) {
+      matta.push({ vag, html: await sidaB(b, vag), objektsida: false });
+    }
+  }, 180_000);
+
+  it('M5 a varje sida i undermenyn på båda uppdragen, tabelläget, undantagsvyn och listan har inga brister', () => {
+    for (const s of matta) expect(markeringsbrister(s.html, true), s.vag).toEqual([]);
+    // Helmenyns markerade destination är densamma på alla 24 objektsidor.
+    const objekt = matta.filter((s) => s.objektsida);
+    expect(objekt).toHaveLength(24);
+    const forsta = markerad(objekt[0]!.html, HELMENYN);
+    expect(forsta).toHaveLength(1);
+    expect(forsta[0]!.varde).toBe('page');
+    for (const s of objekt) expect(markerad(s.html, HELMENYN), s.vag).toEqual(forsta);
+    // Riggen är i det tillstånd den ska mäta: posterna, rytmen och anteckningen syns.
+    const vyn = matta.find((s) => s.vag.endsWith('/uppdrag'))!;
+    expect(vyn.html.includes('id="post-'), 'undantagsvyn har poster').toBe(true);
+  });
+
+  it('M5 b minst 26 sidor mättes', () => {
+    expect(matta.length).toBeGreaterThanOrEqual(26);
+  });
+
+  it('M5 c kanon skriver aria-current="location" på exakt en kodrad, och den kräver att sidan inte valt page', () => {
+    const rader = readFileSync(new URL('../src/http/view/html.ts', import.meta.url), 'utf8').split('\n')
+      .filter((r) => !/^\s*(\/\/|\*|\/\*)/.test(r));
+    const location = rader.filter((r) => r.includes('aria-current="location"'));
+    expect(location).toHaveLength(1);
+    expect(location[0]).toContain("opts.markering !== 'page'");
   });
 });

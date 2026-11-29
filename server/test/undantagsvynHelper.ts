@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import * as vy from '../src/http/view/undantagsvyn.js';
 import { amount, html } from '../src/http/view/html.js';
 import { KALLA_REDOVISNING, last, olast, saknas } from '../src/lib/lasvarde.js';
+import { INGEN_BEDOMNING_SATT } from '../src/lib/bedomningsrytm.js';
 import {
   MANDATKALLOR, POSTSLAG, beskrivOvrigtBeslut,
   type Kallreferens, type Kalltackning, type Postslag, type Tackningspost, type Undantag, type Undantagspost,
@@ -339,7 +340,9 @@ export function provaSenasteBedomning() {
   const s = falt(enPost(p), 'senaste');
   for (const del of ['▲', 'Risk', '2026-10-02', 'av David']) assert.ok(s.includes(del), `${del} saknas i ${s}`);
   assert.ok(falt(enPost(p), 'period').includes('2026-10-01 – 2026-10-31'));
-  assert.ok(falt(enPost(post('ny_bedomning')), 'senaste').includes('Ingen bedömning är satt ännu'));
+  const saknad = falt(enPost(post('ny_bedomning')), 'senaste');
+  assert.ok(saknad.includes(INGEN_BEDOMNING_SATT), saknad);
+  assert.ok(saknad.includes('chip--muted'), saknad);
 }
 
 // ---------------------------------------------------------------------------

@@ -153,6 +153,38 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — 6-5-modulens-ytor-fungerar-utan-javascript-och-med-tangentbord-och-finger.**
+  Bedömningens status ritas av en enda ritare, `bedomningsmarke` i
+  `server/src/http/view/bedomningsmarke.ts`, med färg, form och ord: ● På spår,
+  ▲ Risk, ■ Ur spår och ○ Ingen bedömning satt. Ritaren används på Bedömning
+  (huvud, historik och formulärets tre val), Lägets kort, uppdragslistan,
+  Rapporterna och undantagsvyns fält «Senaste». `bedomningsChip` är borttagen,
+  och undantagsvyns `BEDOMNINGSVAL` härleds ur tabellen. Varje sida som markerar
+  menyn med `page` får sin kropp inslagen av `traffytan` (routes.ts, de nio
+  layout-anropen och `pageFor`), så att kanons regel för 44 px gäller hela
+  modulen genom samma val som markeringen. Ingen migration, rutt eller åtgärd
+  tillkom, och html.ts ändrades inte. Inget nytt beroende.
+  RÄTTAT | V9 Kontraktet: leveranskartans `.table-wrap` fick
+  `overflow-wrap:anywhere`, husets befintliga mönster, eftersom ett långt ord
+  gjorde den staplade tabellen bredare än sin plats på 390 px. Inga RESTER.
+  Avvikelser i provets detaljer, inte i kriterierna: skärmens bredd mäts mot
+  `document.documentElement.clientWidth`, eftersom Chromium i telefonläge
+  vidgar `innerWidth` med innehållet. JS b mäter också i telefonen en rubrik
+  som kanon döljer med en mediefråga på datorn (Planens datumlista).
+  Prov: BM, ST, KT a–d och IN a–e i `uppdragsytan-ytorna.test.ts`, JS, FO, TR,
+  IK, MK och MB i `uppdragsytan-ytorna-mobil.test.ts` (Chromium, utan
+  JavaScript), M5 a–c i markeringsprovet, samt omskrivna påståenden i
+  rapporterna (Risk-chippet och `CHIP`), laget och lagets-delar (`SAKNAD`) och
+  undantagsvynHelper (`provaSenasteBedomning`). Körning 1–3: typkontrollen ren,
+  Körning 3 `Test Files 11 passed (11)`, `Tests 308 passed (308)`. Körning 4:
+  riktat urval `Test Files 11 passed (11)`, `Tests 333 passed (333)`;
+  typkontrollen ren; hela `npm test` `Test Files 231 passed (231)`,
+  `Tests 4792 passed (4792)`, exit 0, 1280.52 s.
+  `npm run build` inte kört (nekas i kedjan).
+  Rött utanför repot före bygget, orört av berättelsen: bmadglidning,
+  scope_grind och overlamningsregister_fr6 (RÖDA) samt modulprov och
+  continuityvakt (KUNDE_INTE), provvaktens körning 2026-11-28 06.30.
+
 - **2026-11-29 — 6-4-kontraktsytan-bar-avtalets-livscykel.**
   Kontraktet visar utkastets frågerubriker och redigeringsreferens i Drive,
   leveranskartan, rytmen och mottagarkretsen samt frysta dokumentversioner.

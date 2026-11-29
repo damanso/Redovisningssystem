@@ -26,6 +26,8 @@ const OKANT = '00000000-0000-4000-8000-000000000000';
 const KOMMENTAR = 'Analysen drog ut på tiden. Vi hämtar igen det i nästa period.';
 const FORSTA_MENINGEN = 'Analysen drog ut på tiden.';
 const SIGNALFRAS = 'kan ni även';
+/** Saknad bedömning som statusvärde (Story 6.5): dämpad, med form och ord. */
+const SAKNAD = '<span class="chip chip--muted"><span class="chip__i" aria-hidden="true">○</span>Ingen bedömning satt</span>';
 
 let user: TestUser;
 let companyId: string;
@@ -326,7 +328,7 @@ describe('(c) tomfallet', () => {
     expect(kort(html, 'kort-signaler')).toContain('Ingen scopesignal har tänts');
     expect(kort(html, 'handgrepp')).toContain('Underlaget är ofullständigt');
     // Bedömningen får ALDRIG en grön förvald etikett när den saknas.
-    expect(kort(html, 'kort-bedomning')).toContain('Saknad');
+    expect(kort(html, 'kort-bedomning')).toContain(SAKNAD);
     expect(kort(html, 'kort-bedomning')).not.toContain('chip--ok');
   });
 
@@ -365,9 +367,9 @@ describe('(d) uppdragslistan', () => {
     expect(html).toContain('ILT-002 förstudie');
     expect(html).not.toContain('Internt kontorsarbete');
 
-    // Läget ur den senaste bedömningen; saknas den står SAKNAD, aldrig grönt.
+    // Läget ur den senaste bedömningen; saknas den står Ingen bedömning satt, aldrig grönt.
     expect(html).toContain('Risk');
-    expect(html).toContain('Saknad');
+    expect(html).toContain(SAKNAD);
     // Färskheten är svepets. Det svepta uppdraget har en tidpunkt; det osvepta
     // säger rakt ut att svepet inte kört.
     expect(html).toMatch(/<span class="code">\d{2}:\d{2}<\/span>/);

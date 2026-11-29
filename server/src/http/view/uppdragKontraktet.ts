@@ -229,9 +229,12 @@ export function leveranskartapanel(companyId: string, y: Kontraktsyta, idag: str
     <div class="panel__head"><h2 id="karta-${id}">Leveranskartan</h2>
       ${y.registertomhet === null ? chip(n === 1 ? '1 leverabel' : `${String(n)} leverabler`, 'muted') : ''}</div>
     <div class="panel__body">
+      ${/* Story 6.5: på telefonen staplar kanon tabellen, och ett långt ord i
+            kriteriet («Förvaltningsdokumentationen») gjorde den bredare än sin
+            plats. Samma ordbrytning som Leveransernas fält och Dokumenten. */ ''}
       ${y.registertomhet !== null
         ? registretsTomlage(y.registertomhet, { bas: bas(companyId, y), bolag: companyId }, 'kort')
-        : html`<div class="table-wrap" style="margin:10px 0 4px"><table>
+        : html`<div class="table-wrap" style="margin:10px 0 4px;overflow-wrap:anywhere"><table>
             <thead><tr><th scope="col">Id</th><th scope="col">Leverabel</th><th scope="col">Klausul</th>
               <th scope="col">Acceptanskriterium</th><th scope="col">Uppföljningsmått</th><th scope="col">Läsväg</th></tr></thead>
             <tbody>${y.leveranskarta.map((rad, i) => {
