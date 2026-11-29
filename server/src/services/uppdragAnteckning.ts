@@ -81,10 +81,13 @@ export async function skrivUppdragsanteckning(
   // Story 8.1: ett avslutat uppdrag tar inte emot fler rader. Triggern i 0103 är
   // spärren bakom; här får vyn en notis och API:t en egen kod i stället för ett
   // regelbrott från databasen (samma mönster som bedömningens ankardatum).
+  // Statusen läses med samma lås som triggern tar (`FOR SHARE` på projektraden):
+  // en stängning som inte är committad väntas ut, och statusen står till commit.
   const projekt = await client.query<{ status: string }>(
     `SELECT p.status FROM contracts c
        JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
-      WHERE c.id = $1 AND c.company_id = $2`,
+      WHERE c.id = $1 AND c.company_id = $2
+        FOR SHARE OF p`,
     [input.contract_id, companyId],
   );
   if (projekt.rows[0]?.status === 'closed') {

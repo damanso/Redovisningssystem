@@ -1,14 +1,27 @@
 -- Story 8.1 (FR-8, FR-11, B-17): avslutet låser historiken, och slutkopian
--- färdigställs ändå. Tre delar, additiva och idempotenta:
+-- färdigställs ändå. Fyra delar, additiva och idempotenta:
 --
---   1. `vagrar_skrivning_pa_avslutat()` ersätts med samma kropp som i 0068 och
---      ett enda tillägg: ett snävt undantag för registerkopians köpost. Avslutet
---      köar slutkopian före stängningen, och Hermes skriver den i ett senare
---      svep; utan undantaget hade kvittensen fällts av triggern, och kopian hade
---      aldrig kunnat färdigställas utan handpåläggning (NFR-3).
+--   1. `vagrar_skrivning_pa_avslutat()` ersätts. Mot 0068 har den tre tillägg:
+--      (a) ett snävt undantag för registerkopians köpost. Avslutet köar
+--          slutkopian före stängningen, och Hermes skriver den i ett senare
+--          svep; utan undantaget hade kvittensen fällts av triggern, och kopian
+--          hade aldrig kunnat färdigställas utan handpåläggning (NFR-3).
+--      (b) Vid UPDATE prövas BÅDA kopplingarna till uppdraget, den gamla och
+--          den nya, för varje tabell. 0068 gjorde det bara för receipts och
+--          time_entries; för övriga lästes bara NEW, så en rad kunde lyftas
+--          bort från ett avslutat uppdrag genom att byta avtal.
+--      (c) Statusen läses ur projektraden låst FOR SHARE, och låset står till
+--          commit. Avslutet tar FOR UPDATE och set_project_status en UPDATE på
+--          samma rad, och båda krockar med FOR SHARE: en skrivning väntar ut en
+--          stängning som inte är committad och läser sedan `closed`, och
+--          stängningen väntar ut varje skrivning som redan pågår. Utan låset såg
+--          en samtidig skrivning `active` och kunde committas efter avslutet.
 --   2. Triggern läggs på `uppdrag_anteckning`, som saknade den. Anteckningsloggen
 --      är historik som allt annat i modulen.
---   3. `contracts.avslutat_med_oppna` får en kolumnkommentar: fryst historik,
+--   3. Triggern läggs på `contracts.project_id`: avtalets koppling till
+--      uppdraget är historikens koppling, och ett avtal flyttas varken ut ur
+--      eller in i ett avslutat uppdrag (samma regel som (b)).
+--   4. `contracts.avslutat_med_oppna` får en kolumnkommentar: fryst historik,
 --      fylld av avslutet, och av Story 8.2 med de öppna leverablerna.
 --
 -- Ingen tabell, kolumn, policy eller rättighet ändras. `uppdrag_beslut` (B-1:
@@ -19,42 +32,51 @@
 CREATE OR REPLACE FUNCTION vagrar_skrivning_pa_avslutat() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-  rad       record;
-  avtal_ids uuid[];
-  stangt    boolean;
+  rad           record;
+  projekt_ids   uuid[];
+  projektstatus text;
+  stangt        boolean := false;
 BEGIN
   IF TG_OP = 'DELETE' THEN rad := OLD; ELSE rad := NEW; END IF;
 
-  IF TG_TABLE_NAME IN ('receipts', 'time_entries') THEN
+  -- Uppdragen raden hör till. Vid UPDATE både den gamla och den nya kopplingen:
+  -- en rad får varken föras in i eller lyftas bort från ett avslutat uppdrag.
+  IF TG_TABLE_NAME = 'contracts' THEN
+    -- Bara `UPDATE OF project_id` (del 3).
+    projekt_ids := ARRAY[OLD.project_id, NEW.project_id];
+  ELSIF TG_TABLE_NAME IN ('receipts', 'time_entries') THEN
     IF TG_OP = 'UPDATE' THEN
-      SELECT array_agg(cp.contract_id) INTO avtal_ids
-        FROM contract_parts cp
+      SELECT array_agg(c.project_id) INTO projekt_ids
+        FROM contract_parts cp JOIN contracts c ON c.id = cp.contract_id
        WHERE cp.id IN (NEW.contract_part_id, OLD.contract_part_id);
     ELSE
-      SELECT array_agg(cp.contract_id) INTO avtal_ids
-        FROM contract_parts cp
+      SELECT array_agg(c.project_id) INTO projekt_ids
+        FROM contract_parts cp JOIN contracts c ON c.id = cp.contract_id
        WHERE cp.id = rad.contract_part_id;
     END IF;
-  ELSE
+  ELSIF TG_OP = 'UPDATE' THEN
     -- contract_parts + uppdrag_*-tabellerna
-    avtal_ids := ARRAY[rad.contract_id];
-  END IF;
-
-  IF avtal_ids IS NULL OR array_length(avtal_ids, 1) IS NULL THEN
-    RETURN rad;
-  END IF;
-
-  SELECT EXISTS (
-    SELECT 1
+    SELECT array_agg(c.project_id) INTO projekt_ids
       FROM contracts c
-      JOIN projects p ON p.id = c.project_id
-     WHERE c.id = ANY (avtal_ids)
-       AND p.status = 'closed'
-  ) INTO stangt;
+     WHERE c.id IN (OLD.contract_id, NEW.contract_id);
+  ELSE
+    SELECT array_agg(c.project_id) INTO projekt_ids
+      FROM contracts c
+     WHERE c.id = rad.contract_id;
+  END IF;
 
-  IF COALESCE(stangt, false) THEN
+  -- Statusen ur de låsta projektraderna, i id-ordning (del 1c). Efter en
+  -- låsväntan ger FOR SHARE radens senaste committade version, så en stängning
+  -- som just committats läses som `closed`.
+  FOR projektstatus IN
+    SELECT p.status FROM projects p WHERE p.id = ANY (projekt_ids) ORDER BY p.id FOR SHARE
+  LOOP
+    IF projektstatus = 'closed' THEN stangt := true; END IF;
+  END LOOP;
+
+  IF stangt THEN
     -- Story 8.1: undantaget för registerkopians köpost. Det yttre villkoret
-    -- prövar bara tabell och operation; funktionen delas av sexton tabeller,
+    -- prövar bara tabell och operation; funktionen delas av sjutton tabeller,
     -- och plpgsql lovar ingen ordning i ett AND, så versionen läses ur
     -- `to_jsonb(OLD)` först här inne. En direkt fältläsning hade kunnat ge
     -- «record has no field» på en tabell utan kolumnen i stället för undantaget nedan.
@@ -79,6 +101,13 @@ $$;
 DROP TRIGGER IF EXISTS uppdrag_anteckning_vagrar_avslutat ON uppdrag_anteckning;
 CREATE TRIGGER uppdrag_anteckning_vagrar_avslutat
   BEFORE INSERT OR UPDATE OR DELETE ON uppdrag_anteckning
+  FOR EACH ROW EXECUTE FUNCTION vagrar_skrivning_pa_avslutat();
+
+-- Avtalets koppling till uppdraget. Avtalets övriga kolumner skrivs som förut
+-- (0095 och 0097 spärrar baselinens kolumner själva).
+DROP TRIGGER IF EXISTS contracts_projekt_vagrar_avslutat ON contracts;
+CREATE TRIGGER contracts_projekt_vagrar_avslutat
+  BEFORE UPDATE OF project_id ON contracts
   FOR EACH ROW EXECUTE FUNCTION vagrar_skrivning_pa_avslutat();
 
 COMMENT ON COLUMN contracts.avslutat_med_oppna IS

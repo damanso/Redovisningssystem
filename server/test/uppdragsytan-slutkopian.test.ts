@@ -15,14 +15,26 @@
 //     köpostens fyra kolumner för registerkopian, inget annat.
 //   * **En köpost som blir Davids fråga.** Kön och dess fel syns bara på
 //     driftytan (NFR-3), aldrig i vyerna.
+//   * **En rad som flyttas ut ur historiken.** En UPDATE som byter radens avtal,
+//     eller avtalets projekt, prövas mot båda kopplingarna: en rad förs varken in
+//     i eller lyfts bort från ett avslutat uppdrag (TR i).
+//   * **En skrivning som hinner in under avslutet.** Avslutet och varje skrivning
+//     mot historiken delar ett lås på projektraden till commit: en registerändring
+//     som pågår väntas ut innan regeln prövas, och en skrivning medan stängningen
+//     ännu inte är committad väntar och fälls sedan (SM).
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import type { PoolClient } from 'pg';
 import supertest from 'supertest';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { app, api, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
+import { provaMottagetFel } from './uppdragImportHelper.js';
 import { withTenantTransaction } from '../src/db/tx.js';
-import { koaRegisterkopia } from '../src/services/uppdragReferens.js';
+import { setProjectStatus } from '../src/services/projects.js';
+import { avslutaUppdrag } from '../src/services/uppdragAvslut.js';
+import { skrivUppdragsanteckning } from '../src/services/uppdragAnteckning.js';
+import { koaRegisterkopia, rapporteraDriveKopia } from '../src/services/uppdragReferens.js';
 
 const PASSWORD = 'mycket-hemligt-losen-123';
 const VANLIG_DRIVE_ID = '1VaNlIgReFeReNsPaAvTaLa00000000001';
@@ -123,6 +135,53 @@ async function frystHistorik(avtal: string[]): Promise<Record<string, unknown>> 
 }
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/** Ett fels kod och meddelande, eller «skrev» när skrivningen gick igenom. */
+type Skrivutfall = 'skrev' | { code?: string; message?: string };
+const utfallet = (p: Promise<unknown>): Promise<Skrivutfall> =>
+  p.then(() => 'skrev' as const, (e: unknown) => e as { code?: string; message?: string });
+
+interface OppenTransaktion { slapp: () => Promise<void> }
+
+/**
+ * Kör `fn` i en tenanttransaktion och håller transaktionen öppen, utan COMMIT,
+ * tills `slapp()` anropas. Provet ser alltså läget mitt i transaktionen, med
+ * dess lås kvar. `slapp()` committar och väntar ut transaktionen; den tål att
+ * anropas igen, så att ett `finally` alltid kan släppa låsen.
+ */
+async function hallOppen(fn: (c: PoolClient) => Promise<unknown>): Promise<OppenTransaktion> {
+  let oppna!: () => void;
+  const grind = new Promise<void>((r) => { oppna = r; });
+  let redo!: () => void;
+  const ilage = new Promise<'redo'>((r) => { redo = () => r('redo'); });
+  const klar = withTenantTransaction(user.userId, companyId, async (c) => {
+    await fn(c);
+    redo();
+    await grind;
+  });
+  const forst = await Promise.race([ilage, klar.then(() => 'slut' as const, (e: unknown) => ({ fel: e }))]);
+  if (forst !== 'redo') throw forst === 'slut' ? new Error('transaktionen gick till commit för tidigt') : forst.fel;
+  return { slapp: async () => { oppna(); await klar; } };
+}
+
+/**
+ * Väntar, högst fem sekunder, tills minst `antal` anslutningar i testdatabasen
+ * står blockerade av ett lås (`pg_blocking_pids`). Returnerar antalet. Filerna
+ * körs en i taget, så bara provets egna anslutningar räknas.
+ */
+async function blockerade(antal: number): Promise<number> {
+  return withAdmin(async (c) => {
+    let n = 0;
+    for (let i = 0; i < 100 && n < antal; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 50));
+      n = (await c.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`,
+      )).rows[0]!.n;
+    }
+    return n;
+  });
+}
 
 // Huvudfallet (Riggarna): ett uppdrag med avtal A och B, alla leverabler
 // godkända, version 1 för A, en köpost utan version för B och en vanlig
@@ -512,6 +571,114 @@ describe('TR triggern och undantaget', () => {
     )).rows[0]!.def);
     for (const namn of ['ko_status', 'ko_fel', 'forsok', 'extern_id']) expect(funktion).toContain(namn);
   });
+
+  it('TR i en rad flyttas varken ut ur eller in i ett avslutat uppdrag, som app eller som ägarrollen', async () => {
+    // Två egna uppdrag: F avslutas genom åtgärden, O står öppet. Båda avtalen får
+    // en rad i varje tabell som riggen kan fylla, medan uppdragen är öppna.
+    const projektF = (await ok('create_project', { name: 'Uppdrag TR i avslutat' })).id as string;
+    const avtalF = await nyttAvtal(projektF, 'Avtal TR i F', { F1: 'godkand' });
+    const projektO = (await ok('create_project', { name: 'Uppdrag TR i öppet' })).id as string;
+    const avtalO = await nyttAvtal(projektO, 'Avtal TR i O', { O1: 'pagar' });
+    for (const [avtal, kod] of [[avtalF, 'F'], [avtalO, 'O']] as const) {
+      await withAdmin(async (c) => {
+        const leverabel = (await c.query<{ id: string }>(
+          'SELECT id FROM uppdrag_leverabel WHERE company_id = $1 AND contract_id = $2', [companyId, avtal],
+        )).rows[0]!.id;
+        const signal = (await c.query<{ id: string }>(
+          "INSERT INTO uppdrag_scopesignal (company_id, contract_id, fras) VALUES ($1, $2, 'kan ni även') RETURNING id",
+          [companyId, avtal],
+        )).rows[0]!.id;
+        const satser: Array<[string, unknown[]]> = [
+          [`INSERT INTO uppdrag_anteckning (company_id, contract_id, "text", skriven_av)
+            VALUES ($1, $2, 'Före flytten', $3)`, [companyId, avtal, user.userId]],
+          [`INSERT INTO uppdrag_bedomning (company_id, contract_id, period_start, period_slut, lage, satt_av_manniska)
+            VALUES ($1, $2, DATE '2026-01-01', DATE '2026-01-31', 'pa_spar', true)`, [companyId, avtal]],
+          [`INSERT INTO uppdrag_bedomningsbegaran (company_id, contract_id, begard_av)
+            VALUES ($1, $2, $3)`, [companyId, avtal, user.userId]],
+          [`INSERT INTO uppdrag_scopeavgorande (company_id, contract_id, signal_id, lopnummer, avgorande, avgjort_av, avgjort_nar)
+            VALUES ($1, $2, $3, 1, 'innanfor', $4, now())`, [companyId, avtal, signal, user.userId]],
+          [`INSERT INTO uppdrag_matt (company_id, contract_id, namn, larmregel_lage, utfall_lage)
+            VALUES ($1, $2, 'Mått före flytten', 'harleds_ej', 'harleds_ej')`, [companyId, avtal]],
+          [`INSERT INTO uppdrag_leverabel_handelse (company_id, contract_id, leverabel_id, till, bekraftat_av)
+            VALUES ($1, $2, $3, 'pagar', 'riggning')`, [companyId, avtal, leverabel]],
+          [`INSERT INTO uppdrag_scopelinje (company_id, contract_id, sort, text)
+            VALUES ($1, $2, 'innanfor', 'Ingår före flytten')`, [companyId, avtal]],
+          [`INSERT INTO uppdrag_svepvarde (company_id, contract_id, nyckel, varde)
+            VALUES ($1, $2, 'flytt', '1'::jsonb)`, [companyId, avtal]],
+          [`INSERT INTO uppdrag_referens (company_id, contract_id, sort, extern_id, extern_nyckel, extern_kalla)
+            VALUES ($1, $2, 'drive', $3, 'drive:fileId', 'drive:locollabs')`, [companyId, avtal, `1FlYtTrEfErEnS${kod}00000000000000001`]],
+        ];
+        for (const [sql, varden] of satser) await c.query(sql, varden);
+      });
+    }
+    const koad = await begar('avsluta_uppdrag', { project_id: projektF });
+    const ja = await api.post(`${co()}/approvals/${koad}/approve`).set(auth()).send({});
+    expect(ja.status, JSON.stringify(ja.body)).toBe(200);
+
+    // Varje uppdrag_-tabell med triggern. Avtalsdelarna (contract_parts) prövas
+    // inte här: 0079 fryser varje lagrad version på plats före avslutstriggern.
+    const tabeller = await withAdmin(async (c) => (await c.query<{ relname: string }>(
+      `SELECT c.relname FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND left(c.relname, 8) = 'uppdrag_'
+          AND EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+                       WHERE t.tgrelid = c.oid AND NOT t.tgisinternal AND p.proname = 'vagrar_skrivning_pa_avslutat')
+        ORDER BY c.relname`,
+    )).rows.map((r) => r.relname));
+    const rader = async (): Promise<Record<string, unknown[]>> => withAdmin(async (c) => {
+      const ut: Record<string, unknown[]> = {};
+      for (const t of tabeller) {
+        ut[t] = (await c.query<{ rad: unknown }>(
+          `SELECT row_to_json(r) AS rad FROM ${t} r WHERE company_id = $1 AND contract_id = ANY($2::uuid[]) ORDER BY id`,
+          [companyId, [avtalF, avtalO]],
+        )).rows.map((r) => r.rad);
+      }
+      ut.contracts = (await c.query<{ rad: unknown }>(
+        'SELECT row_to_json(r) AS rad FROM contracts r WHERE company_id = $1 AND id = ANY($2::uuid[]) ORDER BY id',
+        [companyId, [avtalF, avtalO]],
+      )).rows.map((r) => r.rad);
+      return ut;
+    });
+    const fore = await rader();
+
+    // Som app: granskarens fall (scopelinjen flyttas ut med ny text), vägen in,
+    // och avtalets egen koppling till uppdraget åt båda hållen.
+    const somApp: Array<[string, string, unknown[]]> = [
+      ['scopelinjen ut med ny text', `UPDATE uppdrag_scopelinje SET contract_id = $2, text = 'Flyttad'
+        WHERE company_id = $1 AND contract_id = $3`, [companyId, avtalO, avtalF]],
+      ['scopelinjen in', 'UPDATE uppdrag_scopelinje SET contract_id = $2 WHERE company_id = $1 AND contract_id = $3',
+        [companyId, avtalF, avtalO]],
+      ['leverabeln ut', 'UPDATE uppdrag_leverabel SET contract_id = $2 WHERE company_id = $1 AND contract_id = $3',
+        [companyId, avtalO, avtalF]],
+      ['avtalet ut ur det avslutade uppdraget', 'UPDATE contracts SET project_id = $2 WHERE company_id = $1 AND id = $3',
+        [companyId, projektO, avtalF]],
+      ['ett öppet avtal in i det avslutade uppdraget', 'UPDATE contracts SET project_id = $2 WHERE company_id = $1 AND id = $3',
+        [companyId, projektF, avtalO]],
+    ];
+    for (const [ord, sql, varden] of somApp) {
+      await expect(withTenantTransaction(user.userId, companyId, (c) => c.query(sql, varden)), ord).rejects.toThrow(AVSLUTAT);
+    }
+
+    // Som ägarrollen: varje tabell med en rad på avtalet, åt båda hållen.
+    const fyllda: string[] = [];
+    for (const t of tabeller) {
+      const antal = async (avtal: string): Promise<number> => withAdmin(async (c) => (await c.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM ${t} WHERE company_id = $1 AND contract_id = $2`, [companyId, avtal],
+      )).rows[0]!.n);
+      if (await antal(avtalF) === 0) continue;
+      fyllda.push(t);
+      await expect(withAdmin((c) => c.query(
+        `UPDATE ${t} SET contract_id = $2 WHERE company_id = $1 AND contract_id = $3`, [companyId, avtalO, avtalF],
+      )), `${t} ut`).rejects.toThrow(AVSLUTAT);
+      if (await antal(avtalO) === 0) continue;
+      await expect(withAdmin((c) => c.query(
+        `UPDATE ${t} SET contract_id = $2 WHERE company_id = $1 AND contract_id = $3`, [companyId, avtalF, avtalO],
+      )), `${t} in`).rejects.toThrow(AVSLUTAT);
+    }
+    expect(fyllda).toEqual(expect.arrayContaining(['uppdrag_anteckning', 'uppdrag_bedomning', 'uppdrag_bedomningsbegaran',
+      'uppdrag_leverabel', 'uppdrag_leverabel_handelse', 'uppdrag_matt', 'uppdrag_referens', 'uppdrag_registerkopia',
+      'uppdrag_scopeavgorande', 'uppdrag_scopelinje', 'uppdrag_scopesignal', 'uppdrag_svepvarde']));
+    expect(await rader()).toEqual(fore);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -683,6 +850,127 @@ describe('SV svepet efter avslutet', () => {
     expect(direkt.status, JSON.stringify(direkt.body)).toBe(409);
     expect(direkt.body.error).toBe('uppdrag_avslutat');
     expect(await kopostrad(kopost)).toEqual(fore);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SM: samtidigheten med avslutet (omtaget efter granskningen, kriterium 1 och 4)
+// ---------------------------------------------------------------------------
+
+describe('SM samtidigheten med avslutet', () => {
+  const verkstallLogg = vi.spyOn(console, 'error');
+  afterAll(() => verkstallLogg.mockRestore());
+
+  const AVSLUTAT = /uppdraget är avslutat/;
+
+  it('SM a en registerändring som pågår när avslutet verkställs väntas ut, och regeln prövas på det committade registret', async () => {
+    const andringar: Array<[string, (c: PoolClient, avtal: string, leverabel: string) => Promise<unknown>]> = [
+      ['en ny leverabel under avtalslåset, som baselineimporten', async (c, avtal) => {
+        await c.query('SELECT id FROM contracts WHERE id = $1 AND company_id = $2 FOR UPDATE', [avtal, companyId]);
+        await c.query(`INSERT INTO uppdrag_leverabel (company_id, contract_id, kod, klausul, status)
+          VALUES ($1, $2, 'N1', '§4.N1', 'ej_paborjad')`, [companyId, avtal]);
+      }],
+      ['en ny leverabel utan avtalslås', (c, avtal) => c.query(
+        `INSERT INTO uppdrag_leverabel (company_id, contract_id, kod, klausul, status)
+         VALUES ($1, $2, 'N2', '§4.N2', 'ej_paborjad')`, [companyId, avtal])],
+      ['en godkänd leverabel som blir öppen', (c, _avtal, leverabel) => c.query(
+        "UPDATE uppdrag_leverabel SET status = 'pagar' WHERE id = $1 AND company_id = $2", [leverabel, companyId])],
+    ];
+    for (const [ord, andra] of andringar) {
+      const projekt = (await ok('create_project', { name: `Uppdrag SM a: ${ord}` })).id as string;
+      const avtal = await nyttAvtal(projekt, `Avtal SM a: ${ord}`, { S1: 'godkand' });
+      const leverabel = await withAdmin(async (c) => (await c.query<{ id: string }>(
+        'SELECT id FROM uppdrag_leverabel WHERE company_id = $1 AND contract_id = $2', [companyId, avtal],
+      )).rows[0]!.id);
+      const koad = await begar('avsluta_uppdrag', { project_id: projekt });
+      const versionerFore = (await versioner(avtal)).length;
+
+      // Ändringen står ocommittad när David godkänner; verkställigheten ska vänta.
+      const skrivare = await hallOppen((c) => andra(c, avtal, leverabel));
+      let godkannande: Promise<Svar> | undefined;
+      try {
+        godkannande = api.post(`${co()}/approvals/${koad}/approve`).set(auth()).send({})
+          .then((r) => r as unknown as Svar);
+        expect(await blockerade(1), ord).toBe(1);
+      } finally {
+        await skrivare.slapp();
+      }
+      await provaMottagetFel((await godkannande)!, companyId, user, 'avslutsregel_obeslutad', verkstallLogg);
+      const lage = await withAdmin(async (c) => (await c.query<{ status: string; avslutat_med_oppna: string[] | null }>(
+        'SELECT p.status, c.avslutat_med_oppna FROM projects p JOIN contracts c ON c.project_id = p.id WHERE c.id = $1',
+        [avtal],
+      )).rows[0]!);
+      expect(lage, ord).toEqual({ status: 'active', avslutat_med_oppna: null });
+      expect((await versioner(avtal)).length, ord).toBe(versionerFore);
+    }
+  });
+
+  it('SM b en skrivning medan stängningen ännu inte är committad väntar och fälls sedan, för avslutet och för set_project_status', async () => {
+    const stangningar: Array<[string, (c: PoolClient, projekt: string) => Promise<unknown>]> = [
+      ['avslutet', (c, projekt) => avslutaUppdrag(c, companyId, user.userId, projekt)],
+      ['set_project_status', (c, projekt) => setProjectStatus(c, companyId, user.userId, projekt, 'closed')],
+    ];
+    for (const [ord, stang] of stangningar) {
+      const projekt = (await ok('create_project', { name: `Uppdrag SM b: ${ord}` })).id as string;
+      const avtal = await nyttAvtal(projekt, `Avtal SM b: ${ord}`, { B1: 'godkand', B2: 'godkand' });
+      const { svepvarde, kopost } = await withAdmin(async (c) => ({
+        svepvarde: (await c.query<{ id: string }>(
+          "INSERT INTO uppdrag_svepvarde (company_id, contract_id, nyckel, varde) VALUES ($1, $2, 'sm', '1'::jsonb) RETURNING id",
+          [companyId, avtal],
+        )).rows[0]!.id,
+        kopost: (await c.query<{ id: string }>(
+          `INSERT INTO uppdrag_referens (company_id, contract_id, sort, extern_id, extern_nyckel, extern_kalla, ko_status)
+           VALUES ($1, $2, 'drive', $3, 'registerkopia', 'drive:sparrmapp', 'koad') RETURNING id`,
+          [companyId, avtal, `registerkopia:${avtal}`],
+        )).rows[0]!.id,
+      }));
+      const historik = async (): Promise<Record<string, unknown>> => withAdmin(async (c) => (await c.query(
+        `SELECT (SELECT count(*)::int FROM uppdrag_anteckning WHERE company_id = $1 AND contract_id = $2) AS anteckningar,
+                (SELECT count(*)::int FROM uppdrag_scopesignal WHERE company_id = $1 AND contract_id = $2) AS signaler,
+                (SELECT array_agg(status ORDER BY kod) FROM uppdrag_leverabel WHERE company_id = $1 AND contract_id = $2) AS lagen,
+                (SELECT count(*)::int FROM uppdrag_svepvarde WHERE id = $3) AS svepvarden,
+                (SELECT row_to_json(k) FROM (SELECT ko_fel, forsok FROM uppdrag_referens WHERE id = $4) k) AS kopost`,
+        [companyId, avtal, svepvarde, kopost],
+      )).rows[0]!);
+      const fore = await historik();
+
+      const stangning = await hallOppen((c) => stang(c, projekt));
+      let utfall: Skrivutfall[] = [];
+      try {
+        const skrivningar = [
+          withTenantTransaction(user.userId, companyId, (c) => c.query(
+            `INSERT INTO uppdrag_anteckning (company_id, contract_id, "text", skriven_av)
+             VALUES ($1, $2, 'Under stängningen', $3)`, [companyId, avtal, user.userId])),
+          withTenantTransaction(user.userId, companyId, (c) => skrivUppdragsanteckning(c, companyId, user.userId,
+            { contract_id: avtal, text: 'Under stängningen, genom tjänsten' })),
+          withAdmin((c) => c.query(
+            "UPDATE uppdrag_leverabel SET status = 'pagar' WHERE company_id = $1 AND contract_id = $2", [companyId, avtal])),
+          withAdmin((c) => c.query(
+            "INSERT INTO uppdrag_scopesignal (company_id, contract_id, fras) VALUES ($1, $2, 'under stängningen')", [companyId, avtal])),
+          withAdmin((c) => c.query('DELETE FROM uppdrag_svepvarde WHERE id = $1', [svepvarde])),
+          withTenantTransaction(user.userId, companyId, (c) => rapporteraDriveKopia(c, companyId,
+            { referens_id: kopost, utfall: { lage: 'fel', fel: 'Drive: avbrott under stängningen' } })),
+        ].map(utfallet);
+        expect(await blockerade(skrivningar.length), ord).toBe(skrivningar.length);
+        await stangning.slapp();
+        utfall = await Promise.all(skrivningar);
+      } finally {
+        await stangning.slapp();
+      }
+
+      const [anteckning, tjanst, leverabel, signal, radering, kvittens] = utfall;
+      for (const [namn, u] of [['anteckningens rad', anteckning], ['leverabelns läge', leverabel],
+        ['signalen', signal], ['svepvärdet', radering]] as const) {
+        expect(u === 'skrev' ? 'skrev' : u?.message, `${ord}: ${namn}`).toMatch(AVSLUTAT);
+      }
+      expect(tjanst === 'skrev' ? 'skrev' : tjanst?.code, `${ord}: anteckningen genom tjänsten`).toBe('uppdrag_avslutat');
+      expect(kvittens === 'skrev' ? 'skrev' : kvittens?.code, `${ord}: kvittensen`).toBe('uppdrag_avslutat');
+      expect(await historik(), ord).toEqual(fore);
+      const status = await withAdmin(async (c) => (await c.query<{ status: string }>(
+        'SELECT status FROM projects WHERE id = $1', [projekt],
+      )).rows[0]!.status);
+      expect(status, ord).toBe('closed');
+    }
   });
 });
 

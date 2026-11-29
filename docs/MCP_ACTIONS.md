@@ -1856,7 +1856,9 @@ köposten kvar.
     läget; en felaktig versionskvittens ger därför versionsfelet först.
   - **Stängt uppdrag (Story 8.1).** Slutkopian färdigställs efter avslutet, så
     en köpost för registerkopian med version tar emot utfall också på ett stängt
-    uppdrag. Projektets status läses efter avtalslåset. Kvittensen skriver då
+    uppdrag. Projektets status läses efter avtalslåset och med `FOR SHARE` på
+    projektraden, samma lås som triggern tar: ett avslut eller en stängning som
+    ännu inte är committad väntas ut, och statusen står till commit. Kvittensen skriver då
     bara `ko_status`, `ko_fel`, `forsok` och `extern_id` — `skriven` sätter
     alltså inte referensens `status`, eftersom referenser aldrig verifieras på
     ett stängt uppdrag — och ersätter bara äldre köposter med version.
@@ -2377,9 +2379,12 @@ som varje annat förslag.
   leverablerna med läget i ord. Regeln prövas **när förslaget läggs** — i
   kärnan, före kön, genom åtgärdens deklarativa fält `provaForslag`, så att ett
   fällt förslag varken blir en köpost eller en auditrad, från REST, MCP och vyn,
-  för människa och agent — och **igen i verkställigheten**, efter projektlåset
-  och före varje skrivning, eftersom en leverabel kan ha blivit öppen sedan
-  förslaget lades. Avslut med öppna leverabler väntar på Story 8.2 (Davids svar
+  för människa och agent — och **igen i verkställigheten**, före varje skrivning,
+  eftersom en leverabel kan ha blivit öppen sedan förslaget lades. Före
+  omprövningen låser verkställigheten uppdragets avtal (`FOR NO KEY UPDATE`, i
+  id-ordning, samma lås som registrets skrivvägar tar) och därefter projektraden
+  (`FOR UPDATE`). En registerändring som pågår väntas alltså ut, och regeln
+  prövas på det committade registret; ingen ny ändring hinner in före commit. Avslut med öppna leverabler väntar på Story 8.2 (Davids svar
   2026-10-07); då ändras bara regeln och dess prov. Ett uppdrag utan leverabler
   kan avslutas. Okänt uppdrag ger **404 `not_found`** och ett redan avslutat
   **`409 uppdrag_redan_avslutat`**, båda redan när förslaget läggs och igen vid
@@ -2402,7 +2407,13 @@ som varje annat förslag.
   cachetabeller, och sedan 0103 också på anteckningsloggen. Dess enda undantag
   gäller registerkopians köpost med version på ett stängt uppdrag: bara
   `ko_status`, `ko_fel`, `forsok` och `extern_id` får ändras, så att Hermes kan
-  färdigställa slutkopian i ett senare svep utan handpåläggning.
+  färdigställa slutkopian i ett senare svep utan handpåläggning. Vid en UPDATE
+  prövas både radens gamla och nya koppling till uppdraget, och 0103 lägger
+  triggern också på avtalets projektkoppling: en rad eller ett avtal flyttas
+  varken ut ur eller in i ett avslutat uppdrag. Statusen läses ur projektraden
+  låst med `FOR SHARE` till commit. En skrivning medan en stängning (avslutet
+  eller `set_project_status`) ännu inte är committad väntar därför och fälls
+  sedan, och stängningen väntar ut varje skrivning som redan pågår.
 - **Stängningen delegeras till tjänstefunktionen** `setProjectStatus(…,
   'closed')` — aldrig till `executeAction('set_project_status')`. Samma regel som
   `andra_baseline` följer mot `skrivBaselineversion`: `set_project_status` behåller

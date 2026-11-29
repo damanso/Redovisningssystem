@@ -12,10 +12,11 @@
 //     verkställigheten, Leveranserna och undantagsvyns post läser samma utfall.
 //     Avslut med öppna leverabler väntar på Story 8.2 (Davids svar 2026-10-07),
 //     och till dess fälls förslaget med regelns felkod (`AVSLUTSREGEL_FELKOD`).
-//   * **Regeln prövas igen VID GODKÄNNANDET.** `avsluta_uppdrag` är `sensitive`
-//     och körs i verkställighetens transaktion efter mottagandet (execute.ts). En
-//     leverabel som hinner bli öppen mellan förslag och godkännande fäller
-//     verkställigheten, före varje skrivning.
+//   * **Regeln prövas igen VID GODKÄNNANDET, under låsen.** `avsluta_uppdrag` är
+//     `sensitive` och körs i verkställighetens transaktion efter mottagandet
+//     (execute.ts). Avtalen och projektraden låses före regeln, så en
+//     registerändring som pågår väntas ut och ingen ny hinner in före commit. En
+//     leverabel som hunnit bli öppen fäller verkställigheten, före varje skrivning.
 //   * **Listan och slutkopian fryses FÖRE stängningen, i samma transaktion.**
 //     Triggern får aldrig hinna se ett stängt uppdrag före kolumnifyllnaden och
 //     slutkopians version. Faller något rullas hela avslutet tillbaka.
@@ -141,10 +142,25 @@ export async function provaAvslutsforslag(
 export async function avslutaUppdrag(
   client: PoolClient, companyId: string, userId: string, projectId: string,
 ): Promise<Avslutsutfall> {
-  // (1) Projektraden, låst. Utan `FOR UPDATE` kan två samtidiga avslut båda läsa
-  // `active`, båda räkna sin lista och båda skriva — och den andra skrivningen
-  // hade skrivit över den första listan utan att någon sett det. Samma grepp som
-  // `bekraftaStatusbyte` och `lockPendingApproval`.
+  // (1) Avtalen och projektraden, låsta i den ordningen och FÖRE regeln. Låsen
+  // står till commit.
+  //
+  // Avtalslåset (`FOR NO KEY UPDATE`, i id-ordning) krockar med avtalslåset
+  // som registrets skrivvägar tar före sina skrivningar (importen, lägesbytet,
+  // köningen). Avslutet väntar alltså ut en registerändring som redan pågår,
+  // i samma ordning som den tar sina lås (avtalet före historiken), i stället
+  // för att möta den i ett dödläge längre ned.
+  //
+  // Projektraden (`FOR UPDATE`) är stängningens lås. Varje skrivning mot
+  // historiken läser statusen genom triggern med `FOR SHARE` på samma rad
+  // (0103), så en skrivning som pågår väntas ut här, och en skrivning som
+  // kommer efter väntar tills avslutet är committat och läser då `closed`.
+  // Utan låset kan två samtidiga avslut båda läsa `active` och båda skriva sin
+  // lista. Samma grepp som `bekraftaStatusbyte` och `lockPendingApproval`.
+  await client.query(
+    'SELECT id FROM contracts WHERE company_id = $1 AND project_id = $2 ORDER BY id FOR NO KEY UPDATE',
+    [companyId, projectId],
+  );
   const p = await client.query<{ status: string }>(
     'SELECT status FROM projects WHERE id = $1 AND company_id = $2 FOR UPDATE',
     [projectId, companyId],
@@ -153,8 +169,9 @@ export async function avslutaUppdrag(
   if (!projekt) throw new NotFoundError('project');
   if (projekt.status === 'closed') throw new ConflictError('uppdrag_redan_avslutat', REDAN_AVSLUTAT);
 
-  // (2) Regeln igen, efter låset och före varje skrivning. Förslaget prövades
-  // när det lades, men en leverabel kan ha blivit öppen sedan dess.
+  // (2) Regeln igen, efter låsen och före varje skrivning. Förslaget prövades
+  // när det lades, men en leverabel kan ha blivit öppen sedan dess. Satsen får
+  // en ny ögonblicksbild efter låsväntan, så den läser det committade registret.
   const underlag = await lasAvslutsunderlag(client, companyId, projectId);
   provaUnderlag(underlag);
 

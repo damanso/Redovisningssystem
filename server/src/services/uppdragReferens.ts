@@ -666,13 +666,16 @@ export async function rapporteraDriveKopia(
   const rad = await lasKoreferens(client, companyId, data.referens_id);
   if (!rad) throw new NotFoundError('uppdrag_referens');
   // Story 8.1 (B-17): slutkopian färdigställs efter avslutet. Statusen läses
-  // efter avtalslåset, så en samtidig stängning (samma lås i köningen) är klar.
-  // På ett stängt uppdrag tar bara registerkopians köpost med version emot
-  // utfall, och då bara i köpostens fyra kolumner (triggerns undantag i 0103).
+  // efter avtalslåset och med samma lås som triggern tar (`FOR SHARE` på
+  // projektraden): ett avslut eller en stängning som inte är committad väntas
+  // ut, och statusen står till commit. På ett stängt uppdrag tar bara
+  // registerkopians köpost med version emot utfall, och då bara i köpostens
+  // fyra kolumner (triggerns undantag i 0103).
   const projekt = await client.query<{ status: string }>(
     `SELECT p.status FROM contracts c
        JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
-      WHERE c.id = $1 AND c.company_id = $2`,
+      WHERE c.id = $1 AND c.company_id = $2
+        FOR SHARE OF p`,
     [rad.contract_id, companyId],
   );
   const stangt = projekt.rows[0]?.status === 'closed';

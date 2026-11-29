@@ -153,6 +153,31 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda (omtag efter granskningen).**
+  Fem fynd (High) i två felklasser, lagade med en mekanism vardera. (A)
+  Samtidighet: triggern läste projektets status utan lås, och avslutet prövade
+  regeln före avtalslåsen. En skrivning kunde därför committas efter avslutet,
+  och en registerändring som pågick kunde passera regeln. Nu läser
+  `vagrar_skrivning_pa_avslutat()` statusen ur projektraden låst `FOR SHARE`
+  till commit; avslutet låser avtalen (`FOR NO KEY UPDATE`, id-ordning) och
+  sedan projektraden (`FOR UPDATE`) före regeln; anteckningens och kvittensens
+  egna statusläsningar tar samma lås. (B) Bindning: vid UPDATE lästes bara
+  radens nya avtal. Nu prövas den gamla och den nya kopplingen för varje tabell,
+  och triggern ligger också på `contracts.project_id`. 0103 skrevs om (inte
+  mergad, inte driftsatt); ingen ny migration, åtgärd, rutt eller beroende.
+  Svepets statusläsning är olåst med flit (ett lås där hade gett dödläge mot
+  avslutets ordning); ett svep som möter en samtidig stängning fälls och tas om.
+  Prov i `uppdragsytan-slutkopian.test.ts`: TR i (flytt ut och in som `app` och
+  ägarrollen, över varje `uppdrag_`-tabell med triggern), SM a (tre sorters
+  registerändring under verkställigheten) och SM b (sex skrivningar under ett
+  ocommittat avslut och en ocommittad `set_project_status`). Rött före
+  ändringen: `3 failed | 21 passed (24)`; grönt efter: `24 passed (24)`. Hela
+  `npm test`: `Test Files 235 passed (235)`, `Tests 4888 passed (4888)`;
+  typkontrollen utan fel. `npm run build` inte kört (nekas i kedjan).
+  Rött utanför repot före bygget, orört: bmadglidning, scope_grind och
+  overlamningsregister_fr6 RÖDA, modulprov och continuityvakt KUNDE_INTE i
+  provvaktens körning 2026-11-29.
+
 - **2026-11-29 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda.**
   Avslutsregeln står på ett ställe, `server/src/lib/avslutsregel.ts`, och
   läses genom `lasAvslutsunderlag`: `avsluta_uppdrag` fälls med 409
