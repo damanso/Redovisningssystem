@@ -153,6 +153,34 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — Story 7.3 (crm): affärsvyn (FR-25):**
+  Sidan *Affärer* på `/app/c/:companyId/affarer` (UX K12) läser affärerna bara
+  genom `openDeals` och växlar på dess `status` i tre lägen: okänt
+  (`notice`, «har aldrig lästs» eller «har inte lästs sedan {tid}», aldrig en
+  rad ur en gammal ögonblicksbild), tomt (`empty` med instruktionen om
+  etiketten Affär, skedeetiketten och raderna Värde och Nästa steg, länken till
+  ärendeplattformen ur navigationskontraktet och *Läst*) och rader (tabellen
+  Affär, Relation, Skede, Värde, Nästa steg och Stilla i läsningens ordning,
+  *okänt* för varje saknat fält, ärendelänken genom källradens grammatik och
+  *Läst* direkt under). Relationssidan har raden *Öppen affär · {skede} ·
+  {värde}* sist i det första faktakortet vid en färsk affär, och styrvyn har
+  länken *Affärer →* i sidhuvudet. Ändrat: `server/src/http/view/routes.ts`.
+  Ingen migration, åtgärd, miljövariabel, CSS-klass eller stilregel, och inget
+  nytt beroende. Prov i `crm-deals`: H1 och L1–L6 (lägena, tenant-isoleringen
+  och den negativa kontrollen där en gammal ögonblicksbild visas som aktuell),
+  T1–T11 (tabellen), K1–K5 (relationssidan), W1–W2 (vägarna dit) och D6 (den
+  här raden), och B1–B4 (cellomslaget `affarscell` och mätningen i chromium på
+  390 px utan JavaScript, med en negativ kontroll där omslagens stil tas bort).
+  Körda: `crm-deals` `Tests 96 passed (96)`, typkontrollen ren, och hela
+  `npm test` `Test Files 233 passed (233)`, `Tests 4884 passed (4884)`,
+  1317.93 s. **Inte kört:** `npm run build` (inte i byggarens verktyg, kedjan
+  kör det). `impeccable` gick inte att ladda; `accessibility` och
+  `emil-design-eng` följdes. **Navigationen:** Hermes prov adresskontraktet
+  står RÖTT (K2: rutten finns i källan men inte i kontraktet) tills berättelse
+  7.6 har synkat menyposten *Affärer* genom generatorn i Davids valv;
+  kontraktskopian redigeras inte för hand. Tills dess nås sidan från styrvyn
+  (*Affärer →*) och från relationssidan (etiketten *Öppen affär* på en
+  relation med en öppen affär).
 - **2026-11-29 — Story 6.3 (crm): likviditeten de kommande tre månaderna i styrvyn (FR-44):**
   Den nya rena vymodulen `server/src/http/view/likviditet.ts` (UX K11) ritar
   avsnittet «Likviditet de kommande tre månaderna» med nyckeltalen Första
