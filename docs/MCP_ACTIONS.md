@@ -1675,7 +1675,8 @@ signal — inklusive grannbolagets — ger **404 `not_found`**, som förut.
 
 - **Varje avgörande är en ny rad (Story 1.9, B-8)** i `uppdrag_scopeavgorande`
   (migration 0081, append-only) med löpnummer per signal, vem (`avgjort_av`)
-  och när (`avgjort_nar`), och signalens underlag (`underlag_ref_id`). Ett
+  och när (`avgjort_nar`), och underlaget avgörandet vilar på
+  (`underlag_ref_id`; sedan Story 7.1 inte alltid signalens). Ett
   avgörande skriver aldrig över det förra. Ett annat val är en rättelse som
   läggs till. Samma val på samma underlag ger **409 `redan_avgjord`** utan ny
   rad eller köpost. Ett avslutat uppdrag ger **409 `rule_violation`**.
@@ -1731,6 +1732,13 @@ signal — inklusive grannbolagets — ger **404 `not_found`**, som förut.
   svaret säger `redan_koad: true` med den befintliga köpostens id och status.
   Signalsidan visar samma sak i sin notis, så att ifyllda tilläggsfält aldrig
   kastas tyst.
+- **Förslagets källreferens (Story 7.1, FR-26, FR-41)** är underlaget i
+  avgörandet som köade posten (`tillagg_approval_id`), inte signalens. Den står
+  i `las_undantag` (postens `kallor`) och fryses i beslutet vid ja eller nej.
+  Ett senare avgörande byter den inte. En köpost som inget avgörande köat, till
+  exempel en `andra_baseline` med `signal_id` direkt ur API:t, har signalens
+  underlag. Signalsidans tabell Avgjorda visar på samma sätt varje avgörandes
+  eget underlag, också de tidigares.
 
 **`eskalera_scopesignal`** (Story 7.1, FR-7, FR-42) — "Eskalera en tänd
 scopesignal till styrgruppen". `write` med `kravManniska`: en agent får **403

@@ -12,16 +12,21 @@
 //      kropp: kolumnlistorna är slutna och scheman strikta.
 //   4. **Ett blockerande anrop vid rendering.** Signaler och Läget läser bara
 //      egna tabeller; öppningsvägen är en sträng som byggs ur id:t.
+//   5. **Ett avgörandes underlag läst ur signalen.** Sedan avgörandet kan vila
+//      på ett annat underlag än signalen tändes på är signalens underlag inte
+//      längre avgörandets. Varje läsväg som visar eller fryser ett avgörandes
+//      underlag läser det ur avgörandet (granskningens uppföljning, AU).
 //
 // Lagren: tjänsten direkt (UL, i tenanttransaktion som användaren),
-// åtgärdslagret genom REST (TV), vyn genom en inloggad webbsession (FV, NV) och
-// källtexten (FB).
+// åtgärdslagret genom REST (TV, AU), vyn genom en inloggad webbsession (FV, NV,
+// AU) och källtexten (FB).
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import type { PoolClient } from 'pg';
 import supertest from 'supertest';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { api, app, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
+import { artikel } from './undantagsvynRigg.js';
 import { withTenantTransaction } from '../src/db/tx.js';
 import {
   kravUnderlagsreferens, listaUnderlagsreferenser, skapaReferens, type SkapaReferensInput,
@@ -501,5 +506,172 @@ describe('FB tjänstfilerna bär company_id', () => {
       for (const mall of utanBolag(await readFile(new URL(fil, katalog), 'utf8'))) utan.push(`${fil}: ${mall.slice(0, 80)}`);
     }
     expect(utan).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Granskningens uppföljning: avgörandets underlag följer avgörandet
+// ---------------------------------------------------------------------------
+
+/** Referensernas id i ett stycke HTML, i dokumentets ordning (`referensvisning` skriver `data-referens`). */
+const referenserI = (stycke: string): string[] => [...stycke.matchAll(/data-referens="([^"]+)"/g)].map((m) => m[1]!);
+
+/**
+ * Frasens rad i tabellen Avgjorda: hela raden, underlagscellen och raderna
+ * «Tidigare:» i sidans ordning (närmast föregående överst).
+ */
+function avgjordRad(html: string, fras: string): { rad: string; underlag: string; tidigare: string[] } {
+  const tabell = html.slice(html.indexOf('>Avgjorda</h2>'));
+  // Taggarna bär attribut som läggs till efter renderingen (`role`), så mönstren tål dem.
+  const rubriker = [...(/<thead\b[^>]*>([\s\S]*?)<\/thead>/.exec(tabell)?.[1] ?? '').matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)]
+    .map((m) => m[1]!.trim());
+  expect(rubriker).toContain('Underlag');
+  const rad = [...tabell.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)].map((m) => m[1]!).find((r) => r.includes(`”${fras}”`));
+  expect(rad, `raden för ”${fras}” saknas i Avgjorda`).toBeDefined();
+  const celler = [...rad!.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]!);
+  return {
+    rad: rad!,
+    underlag: celler[rubriker.indexOf('Underlag')]!,
+    tidigare: [...rad!.matchAll(/<div\b[^>]*>\s*Tidigare:([\s\S]*?)<\/div>/g)].map((m) => m[1]!),
+  };
+}
+
+/** Undantagsvyns post för köposten genom REST (`las_undantag`), som David och Hermes läser den. */
+async function undantagspost(approvalId: string): Promise<{ kallor: { lage: string; varde: { typ: string; referens_id?: string }[] | null } }> {
+  const res = await api.post(`/api/companies/${companyId}/actions/las_undantag`).set(auth()).send({});
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  const post = (res.body.result.poster as { id: string }[]).find((p) => p.id === approvalId);
+  expect(post, `posten ${approvalId} saknas i undantagsvyn`).toBeDefined();
+  return post as never;
+}
+const postensReferenser = async (approvalId: string): Promise<string[]> => {
+  const { kallor } = await undantagspost(approvalId);
+  expect(kallor.lage).toBe('last');
+  return (kallor.varde ?? []).filter((k) => k.typ === 'referens').map((k) => k.referens_id!);
+};
+
+describe('AU avgörandets underlag följer avgörandet', () => {
+  const tandAU = async (fras: string, underlagRefId?: string): Promise<string> => {
+    const res = await act('tand_scopesignal', { contract_id: avtalId, fras, ...(underlagRefId ? { underlag_ref_id: underlagRefId } : {}) });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return res.body.result.id as string;
+  };
+  const avgorAU = async (signalId: string, kropp: Record<string, unknown>): Promise<Record<string, any>> => {
+    const res = await act('avgor_scopesignal', { signal_id: signalId, ...kropp });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return res.body.result;
+  };
+  const tillagg = (code: string) => ({ contract_id: avtalId, code, name: `Tillägg ${code}`, valid_from: '2026-10-01' });
+  /** Köposterna ur AU b, som AU c godkänner: köpost, signal och det underlag förslaget bär. */
+  const koade: { kopost: string; signal: string; underlag: string }[] = [];
+
+  beforeAll(async () => {
+    // Ett tillägg kan bara godkännas på ett avtal med en första version (AU c).
+    const res = await act('upsert_contract_part', {
+      change_reason: 'avtal', contract_id: avtalId, code: '2A', name: 'Fas 2A', cap_hours: 32, cap_confirmed: true, valid_from: '2026-09-01',
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    const godkand = await api.post(`/api/companies/${companyId}/approvals/${res.body.approval.id as string}/approve`).set(auth()).send({});
+    expect(godkand.status, JSON.stringify(godkand.body)).toBe(200);
+  });
+
+  it('AU a Avgjorda visar varje avgörandes eget underlag, det senaste i underlagscellen och de tidigare på sina rader', async () => {
+    // Signalens underlag, avgörandena i ordning med valt underlag (utan = signalens), och varje avgörandes underlag.
+    const fall: { fras: string; signal?: string; val: [string, string | undefined][]; vantat: (string | null)[] }[] = [
+      // Tänd på mejlet, avgjord två gånger på andra referenser: mejlet står inte på raden.
+      { fras: 'AU a ett', signal: ref.mejl, val: [['innanfor', ref.kalender], ['utanfor', ref.dokument]], vantat: [ref.kalender, ref.dokument] },
+      // Tänd utan underlag, avgjord på en referens.
+      { fras: 'AU a två', val: [['innanfor', ref.svar]], vantat: [ref.svar] },
+      // Tänd på mejlet, avgjord utan val: signalens eget underlag.
+      { fras: 'AU a tre', signal: ref.mejl, val: [['innanfor', undefined]], vantat: [ref.mejl] },
+      // Utan underlag hela vägen.
+      { fras: 'AU a fyra', val: [['innanfor', undefined]], vantat: [null] },
+      // Det tidigare avgörandet på en annan referens, det senaste på signalens eget.
+      { fras: 'AU a fem', signal: ref.kalender, val: [['innanfor', ref.mejl], ['utanfor', undefined]], vantat: [ref.mejl, ref.kalender] },
+      // Tre avgöranden på tre olika referenser, ingen av dem signalens.
+      { fras: 'AU a sex', signal: ref.svar, val: [['utanfor', ref.dokument], ['innanfor', ref.kalender], ['utanfor', ref.mejl]],
+        vantat: [ref.dokument, ref.kalender, ref.mejl] },
+    ];
+    for (const f of fall) {
+      const s = await tandAU(f.fras, f.signal);
+      for (const [avgjord, underlagRefId] of f.val) {
+        await avgorAU(s, { avgjord, ...(underlagRefId ? { underlag_ref_id: underlagRefId } : {}) });
+      }
+      // Raderna själva bär avgörandets underlag; frågan är vad sidan visar.
+      expect((await avgorandrader(s)).map((r) => r.underlag_ref_id), f.fras).toEqual(f.vantat);
+    }
+
+    const html = await sida(signalsidan());
+    for (const f of fall) {
+      const { rad, underlag, tidigare } = avgjordRad(html, f.fras);
+      const senaste = f.vantat[f.vantat.length - 1]!;
+      const tidigareVantat = f.vantat.slice(0, -1).reverse();
+      expect(referenserI(underlag), `${f.fras}: underlagscellen`).toEqual(senaste ? [senaste] : []);
+      if (!senaste) expect(underlag, f.fras).toContain('—');
+      expect(tidigare, `${f.fras}: raderna Tidigare`).toHaveLength(tidigareVantat.length);
+      tidigare.forEach((t, i) => {
+        const v = tidigareVantat[i]!;
+        expect(referenserI(t), `${f.fras}: Tidigare ${i + 1}`).toEqual(v ? [v] : []);
+        if (!v) expect(t, f.fras).toContain('utan underlag');
+      });
+      // Raden visar exakt avgörandenas underlag och inget annat — inte signalens, när inget avgörande vilar på det.
+      expect(referenserI(rad), `${f.fras}: hela raden`).toEqual([...tidigareVantat, senaste].filter((v): v is string => v !== null));
+    }
+  });
+
+  it('AU b undantagsvyn visar förslagets källreferens ur avgörandet som köade det, och senare avgöranden byter den inte', async () => {
+    // Tänd på mejlet, Utanför på kalenderposten med tillägg: förslaget vilar på kalenderposten.
+    const s1 = await tandAU('AU b ett', ref.mejl);
+    const q1 = (await avgorAU(s1, { avgjord: 'utanfor', underlag_ref_id: ref.kalender, tillagg: tillagg('AU1') })).tillagg_godkannande;
+    expect(q1.redan_koad).toBe(false);
+    expect(await postensReferenser(q1.id), 'ett: direkt efter köningen').toEqual([ref.kalender]);
+    // Två senare avgöranden på andra referenser, det andra med ett tillägg som inte köas: förslaget står kvar på kalenderposten.
+    await avgorAU(s1, { avgjord: 'innanfor', underlag_ref_id: ref.dokument });
+    const igen = (await avgorAU(s1, { avgjord: 'utanfor', underlag_ref_id: ref.svar, tillagg: tillagg('AU1b') })).tillagg_godkannande;
+    expect(igen).toMatchObject({ id: q1.id, redan_koad: true });
+    expect(await postensReferenser(q1.id), 'ett: efter senare avgöranden').toEqual([ref.kalender]);
+    koade.push({ kopost: q1.id, signal: s1, underlag: ref.kalender });
+
+    // Tänd utan underlag, Utanför på dokumentet med tillägg.
+    const s2 = await tandAU('AU b två');
+    const q2 = (await avgorAU(s2, { avgjord: 'utanfor', underlag_ref_id: ref.dokument, tillagg: tillagg('AU2') })).tillagg_godkannande;
+    expect(await postensReferenser(q2.id), 'två').toEqual([ref.dokument]);
+    koade.push({ kopost: q2.id, signal: s2, underlag: ref.dokument });
+
+    // Tänd på mejlet, Utanför utan val: avgörandet vilar på signalens eget underlag.
+    const s3 = await tandAU('AU b tre', ref.mejl);
+    const q3 = (await avgorAU(s3, { avgjord: 'utanfor', tillagg: tillagg('AU3') })).tillagg_godkannande;
+    expect(await postensReferenser(q3.id), 'tre').toEqual([ref.mejl]);
+
+    // En köpost som inget avgörande köat (direkt med signal_id): signalens underlag, också sedan ett
+    // avgörande på en annan referens funnit den redan köad.
+    const s4 = await tandAU('AU b fyra', ref.kalender);
+    const direkt = await act('andra_baseline', { ...tillagg('AU4'), change_reason: 'Tilläggsavtal ur API', signal_id: s4 });
+    expect(direkt.status, JSON.stringify(direkt.body)).toBe(202);
+    const q4 = direkt.body.approval.id as string;
+    expect((await avgorAU(s4, { avgjord: 'utanfor', underlag_ref_id: ref.mejl, tillagg: tillagg('AU4') })).tillagg_godkannande)
+      .toMatchObject({ id: q4, redan_koad: true });
+    expect(await postensReferenser(q4), 'fyra').toEqual([ref.kalender]);
+    koade.push({ kopost: q4, signal: s4, underlag: ref.kalender });
+
+    // Vyn David svarar i visar samma källa som läsvägen.
+    const html = await sida(`/app/c/${companyId}/uppdrag`);
+    for (const [kopost, vantat] of [[q1.id, ref.kalender], [q2.id, ref.dokument], [q3.id, ref.mejl], [q4, ref.kalender]] as const) {
+      const post = artikel(html, kopost);
+      expect(post, `posten ${kopost} saknas i vyn`).not.toBeNull();
+      expect(referenserI(post!), kopost).toEqual([vantat]);
+    }
+  });
+
+  it('AU c ja fryser beslutet med förslagets källreferens, aldrig signalens eller ett senare avgörandes', async () => {
+    expect(koade).toHaveLength(3);
+    for (const k of koade) {
+      const res = await api.post(`/api/companies/${companyId}/approvals/${k.kopost}/approve`).set(auth()).send({});
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const kallor = await withAdmin(async (c) => (await c.query<{ kallor: unknown }>(
+        `SELECT underlag->'kallor' AS kallor FROM uppdrag_beslut WHERE approval_id = $1`, [k.kopost],
+      )).rows.map((r) => r.kallor));
+      expect(kallor, k.kopost).toEqual([[{ typ: 'scopesignal', id: k.signal }, { typ: 'referens', id: k.underlag }]]);
+    }
   });
 });

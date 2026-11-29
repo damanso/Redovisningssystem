@@ -153,6 +153,28 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — 7-1-underlaget-visas-dar-signalen-tands-och-avgors (omtag efter granskningen).**
+  Två fynd (Medium) med samma felklass: ett avgörandes underlag lästes ur
+  signalen. Sedan 7.1 kan ett avgörande vila på ett annat underlag än signalen
+  tändes på. Tabellen Avgjorda på Signaler visar nu varje avgörandes eget
+  underlag, det senastes i kolumnen Underlag och de tidigares på sina rader
+  «Tidigare: …». Undantagsvyns köpost för ett tillägg tar källreferensen ur
+  avgörandet som köade den (`tillagg_approval_id`, unik i 0081), så ett senare
+  avgörande byter den inte. Samma post fryses i beslutet vid ja eller nej
+  (FR-26, FR-41). En köpost som inget avgörande köat behåller signalens
+  underlag. Ändrat: `server/src/http/view/routes.ts`,
+  `server/src/services/uppdragUndantag.ts` (en fråga i `koburnaPoster`; filen
+  stod som orörd i berättelsen, men granskningen pekade ut den) och
+  `docs/MCP_ACTIONS.md`. Ingen migration, ingen ny åtgärd, inget nytt beroende,
+  inga nya klasser.
+  Prov: AU a–c i `uppdragsytan-signalunderlag.test.ts`, sex signaler i
+  tabellen, fyra köposter i `las_undantag` och vyn, och tre frysta beslut.
+  Rött `Tests 3 failed | 15 passed (18)`, grönt `18 passed (18)`. Riktad
+  regression `Test Files 14 passed (14)`, `Tests 565 passed (565)`.
+  Typkontrollen ren. Hela `npm test`: `Test Files 233 passed (233)`,
+  `Tests 4842 passed (4842)`, exit 0, 1313.76 s. `npm run build` inte kört
+  (nekas i kedjan). `impeccable` gick inte att ladda; `accessibility` följdes.
+
 - **2026-11-29 — 7-1-underlaget-visas-dar-signalen-tands-och-avgors.**
   Underlaget för att tända och avgöra en signal väljs med radioval bland
   uppdragets länkade referenser (mejl, kalenderpost och dokument med

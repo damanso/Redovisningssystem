@@ -3098,6 +3098,14 @@ const avgjortAvOchNar = (a: Scopeavgorandrad): string => (a.overford
   ? 'Överfört ur den äldre kolumnen — vem och när saknas i underlaget'
   : `${a.avgjort_av_namn ?? '—'} ${(a.avgjort_nar ?? '').slice(0, 16)}`);
 
+/**
+ * Underlaget ett avgörande vilar på, ur avgörandets egen rad. Sedan Story 7.1
+ * kan det vara ett annat än signalen tändes på, så signalens underlag säger
+ * ingenting om avgörandet.
+ */
+const avgorandetsUnderlag = (u: Signalunderlagsvy, a: Scopeavgorandrad | undefined): Referensvisning | undefined =>
+  (a?.underlag_ref_id ? u.underlag.get(a.underlag_ref_id) : undefined);
+
 interface Signalunderlagsvy {
   projekt: { id: string; number: number; name: string };
   avtal: { id: string; name: string }[];
@@ -3358,23 +3366,27 @@ function signalsida(req: Request, companyId: string, u: Signalunderlagsvy, idag:
             <tbody>${avgjorda.map((s) => {
               // Senaste avgörandet står först; de tidigare under det, närmast
               // föregående överst — samma riktning som tabellens ”nyast först”.
+              // Varje avgörande visar sitt eget underlag: det senastes i
+              // kolumnen Underlag, de tidigares på sin rad (Story 7.1).
               const senaste = s.avgoranden[s.avgoranden.length - 1];
               const tidigare = s.avgoranden.slice(0, -1).reverse();
+              const senastesUnderlag = avgorandetsUnderlag(u, senaste);
               return html`<tr>
               <td>”${s.fras}”${s.eskalerad_nar ? html` ${chip('Eskalerad', 'neg', '↑')}` : ''}${s.eskalering
                 ? html` <a href="${mailtoLank(s.eskalering)}" target="_blank" rel="noopener">Öppna eskaleringsutkastet i din e-post</a>`
                 : ''}</td>
               ${flera ? html`<td>${s.avtalsnamn}</td>` : ''}
               <td class="code">${s.klausul ?? '—'}</td>
-              <td>${signalChip(s)}${tidigare.map((a) => html`
-                <div class="muted" style="font-size:12.5px">Tidigare: ${AVGORANDE[a.avgorande]?.etikett ?? '—'} · ${avgjortAvOchNar(a)}</div>`)}</td>
+              <td>${signalChip(s)}${tidigare.map((a) => {
+                const ref = avgorandetsUnderlag(u, a);
+                return html`
+                <div class="muted" style="font-size:12.5px">Tidigare: ${AVGORANDE[a.avgorande]?.etikett ?? '—'} · ${avgjortAvOchNar(a)}
+                  · ${ref ? html`underlag ${referensvisning(ref, idag)}` : 'utan underlag'}</div>`;
+              })}</td>
               ${senaste?.overford
                 ? html`<td class="muted" style="font-size:12.5px">${avgjortAvOchNar(senaste)}</td>`
                 : html`<td class="code">${senaste ? avgjortAvOchNar(senaste) : '—'}</td>`}
-              <td>${(() => {
-                const ref = s.underlag_ref_id ? u.underlag.get(s.underlag_ref_id) : undefined;
-                return ref ? referensvisning(ref, idag) : '—';
-              })()}</td>
+              <td>${senastesUnderlag ? referensvisning(senastesUnderlag, idag) : '—'}</td>
               <td class="code">${s.tand_av ?? '—'} ${s.tand_nar.slice(0, 16)}</td></tr>`;
             })}
             </tbody></table></div>
