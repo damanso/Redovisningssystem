@@ -19,6 +19,14 @@
 //   * **Ett utkast som ser gällande ut.** Ett utkast är märkt utkast, har sin
 //     redigeringslänk och visar varken «Det som gäller nu», en leveranskarta
 //     eller en version (VY b–d).
+//   * **Ett spärrutfall som byter version eller öppnar en fil.** Läget får
+//     aldrig välja bort en version, så en spärrad eller trasig gällande version
+//     står kvar utan länk och ingen äldre tar dess plats. Varje Drive-länk går
+//     genom samma tillåtelselista, också utkastets dokument ur cachen, och
+//     importen skriver aldrig ett dokument som svepet sett utanför spärren
+//     (KD f–g, IM k–l, KY h–j).
+//   * **En panel som påstår att något saknas som svaret bär.** «Ingen pekare»,
+//     «inte länkat än» och «ingen version» står bara när det är sant (VY q).
 //
 // Lagren: den rena regeln (KD), importens skrivväg (IM), kontraktsytans läsväg
 // genom REST och tjänsten (KY), de renderade sidorna (VY, KL) och källtexten och
@@ -26,18 +34,19 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { readFile, readdir } from 'node:fs/promises';
 import {
-  KONTRAKTSDOKUMENT_NYCKEL, UTKASTFRAGOR_NYCKEL, klausulvagar, kontraktsversioner, tolkaUtkastfragor,
+  KONTRAKTSDOKUMENT_NYCKEL, OPPNINGSBARA_LAGEN, UTKASTFRAGOR_NYCKEL, klausulvagar, kontraktsversioner, tolkaUtkastfragor,
   type Kontraktsversion, type Versionsrad,
 } from '../src/lib/kontraktsdokument.js';
 import { driveLank, referensFormFel } from '../src/lib/referens.js';
-import { REGISTERKOPIA_NYCKEL } from '../src/services/uppdragReferens.js';
+import { REFERENSSTATUSAR, REGISTERKOPIA_NYCKEL } from '../src/services/uppdragReferens.js';
 import { UTKASTFRAGENYCKEL } from '../src/services/uppdragSvep.js';
 import { lasKontraktsdokument, type Kontraktsyta } from '../src/services/uppdragKontrakt.js';
 import { withTenantTransaction } from '../src/db/tx.js';
 import { chip, statusChip } from '../src/http/view/html.js';
 import { INGEN_PERIOD, bedomningsrytmlage } from '../src/lib/bedomningsrytm.js';
 import {
-  KLAUSUL_UTAN_DOKUMENT, UTKAST_EJ_LANKAT, UTKAST_REDIGERING, VERBEN, VERSION_DRIVER, VERSION_TRASIG, versionspanel,
+  KLAUSUL_UTAN_DOKUMENT, KLAUSUL_VERSION_STANGD, UTKAST_EJ_LANKAT, UTKAST_REDIGERING, UTKAST_STANGT, VERBEN,
+  VERSION_DRIVER, VERSION_TRASIG, VERSION_UTANFOR_SPARR, versionspanel,
 } from '../src/http/view/uppdragKontraktet.js';
 import { withAdmin } from './helpers.js';
 import { act, frisktUppdrag, nyttBolag, nyttUppdrag, ok, rest, sida, type Bolag, type Uppdrag } from './undantagsvynRigg.js';
@@ -181,9 +190,13 @@ function version(over: Partial<Kontraktsversion> = {}): Kontraktsversion {
   return {
     id: 'v1', extern_id: 'Konsultavtal', extern_kalla: 'drive:locollabs', titel_vid_lankning: null,
     revision: 7, status: 'levande', senast_verifierad: null, handelse_datum: null,
-    created_at: '2026-11-01 10:00:00+00', gallande: true, lank: driveLank('Konsultavtal'), ...over,
+    created_at: '2026-11-01 10:00:00+00', gallande: true, lank: driveLank('Konsultavtal'), hinder: null, ...over,
   };
 }
+
+/** Referensernas lägen ur tjänstens slutna lista, så att ett nytt läge prövas utan att provet skrivs om. */
+const LAGEN: readonly string[] = REFERENSSTATUSAR;
+const oppnas = (lage: string): boolean => OPPNINGSBARA_LAGEN.includes(lage);
 
 describe('KD kontraktsdokumentets regel (ren)', () => {
   it('KD a nycklarna: kontraktsdokument, samma cachenyckel som svepet och en annan än registerkopian', () => {
@@ -192,7 +205,7 @@ describe('KD kontraktsdokumentets regel (ren)', () => {
     expect(REGISTERKOPIA_NYCKEL).not.toBe(KONTRAKTSDOKUMENT_NYCKEL);
   });
 
-  it('KD b urvalet: bara Drive-referenser i nyckelrymden med revision och inom spärren, i tidsordning', () => {
+  it('KD b urvalet: bara Drive-referenser i nyckelrymden med revision, i tidsordning, och läget väljer aldrig bort en version', () => {
     const rader: Versionsrad[] = [
       rad({ id: 'c', revision: 5, created_at: '2026-11-03 10:00:00+00' }),
       rad({ id: 'd', revision: null, created_at: '2026-11-04 10:00:00+00' }),
@@ -204,9 +217,12 @@ describe('KD kontraktsdokumentets regel (ren)', () => {
     ];
     const kopia = structuredClone(rader);
     const ut = kontraktsversioner(rader);
-    expect(ut.map((v) => [v.id, v.revision, v.gallande])).toEqual([['a', 3, false], ['c', 5, true]]);
+    // Raden utanför spärren är en version (nyckelrymden och revisionen) och den
+    // senast länkade: den gäller, utan länk, i stället för att c tyst tar över.
+    expect(ut.map((v) => [v.id, v.revision, v.gallande])).toEqual([['a', 3, false], ['c', 5, false], ['g', 1, true]]);
     expect(ut.filter((v) => v.gallande)).toHaveLength(1);
     expect(ut[1]!.lank).toBe(driveLank('Filc'));
+    expect(ut[2]).toMatchObject({ lank: null, hinder: 'utanfor_sparr' });
     expect(rader).toEqual(kopia);
   });
 
@@ -227,6 +243,14 @@ describe('KD kontraktsdokumentets regel (ren)', () => {
       ['a', false, driveLank('Fila')], ['b', true, null],
     ]);
 
+    const sparrad = kontraktsversioner([
+      rad({ id: 'a', status: 'levande', created_at: '2026-11-01 10:00:00+00' }),
+      rad({ id: 'b', status: 'utanfor_sparr', created_at: '2026-11-02 10:00:00+00' }),
+    ]);
+    expect(sparrad.map((v) => [v.id, v.gallande, v.lank, v.hinder])).toEqual([
+      ['a', false, driveLank('Fila'), null], ['b', true, null, 'utanfor_sparr'],
+    ]);
+
     const sammaTid = kontraktsversioner([
       rad({ id: 'b', created_at: '2026-11-01 10:00:00.5+00' }),
       rad({ id: 'a', created_at: '2026-11-01 10:00:00.5+00' }),
@@ -244,13 +268,13 @@ describe('KD kontraktsdokumentets regel (ren)', () => {
     expect(t).not.toBeNull();
     expect(Object.keys(t!).sort()).toEqual(['dokument', 'fragor']);
     expect(t!.fragor).toEqual(['Första frågan?', 'Andra frågan?']);
-    expect(t!.dokument).toEqual({ extern_id: 'UtkastNvrFas3', titel: 'Avtalsutkast', lank: driveLank('UtkastNvrFas3') });
+    expect(t!.dokument).toEqual({ extern_id: 'UtkastNvrFas3', titel: 'Avtalsutkast', lank: driveLank('UtkastNvrFas3'), hinder: null });
     expect(JSON.stringify(t)).not.toContain('a'.repeat(64));
     expect(JSON.stringify(t)).not.toContain('4f1c0c8e');
 
     expect(tolkaUtkastfragor({ fragor: [{ rubrik: 'F?' }] })).toEqual({ fragor: ['F?'], dokument: null });
     expect(tolkaUtkastfragor({ fragor: [], dokument: { extern_id: 'https://drive.google.com/x' } })!.dokument)
-      .toEqual({ extern_id: 'https://drive.google.com/x', titel: null, lank: null });
+      .toEqual({ extern_id: 'https://drive.google.com/x', titel: null, lank: null, hinder: null });
     expect(tolkaUtkastfragor({ fragor: [], dokument: { titel: 'utan id' } })!.dokument).toBeNull();
 
     for (const fel of [null, [], { fragor: 'x' }, { fragor: [{ rubrik: 1 }] }, { fragor: [{ rubrik: '' }] }]) {
@@ -266,10 +290,64 @@ describe('KD kontraktsdokumentets regel (ren)', () => {
       { kod: 'L3', klausul: null, lank: null, revision: null },
     ]);
     expect(klausulvagar(rader, [])[0]).toEqual({ kod: 'L1', klausul: '2.1', lank: null, revision: null });
-    expect(klausulvagar(rader, [version({ status: 'trasig', lank: null })])[0])
-      .toEqual({ kod: 'L1', klausul: '2.1', lank: null, revision: null });
-    expect(klausulvagar(rader, [version({ gallande: false })])[0]!.lank).toBeNull();
+    // En gällande version som inte kan öppnas: ingen länk, men revisionen säger
+    // att en version gäller, så ingen yta påstår att dokumentet inte är länkat.
+    for (const hinder of ['trasig', 'utanfor_sparr']) {
+      expect(klausulvagar(rader, [version({ status: hinder, lank: null, hinder })])[0], hinder)
+        .toEqual({ kod: 'L1', klausul: '2.1', lank: null, revision: 7 });
+    }
+    expect(klausulvagar(rader, [version({ gallande: false })])[0]).toEqual({ kod: 'L1', klausul: '2.1', lank: null, revision: null });
     expect(klausulvagar([...rader].reverse(), [version()]).map((v) => v.kod)).toEqual(['L3', 'L2', 'L1']);
+  });
+
+  it('KD f varje par av lägen: den senast länkade gäller, länken följer tillåtelselistan och klausulen faller aldrig tillbaka', () => {
+    expect([...OPPNINGSBARA_LAGEN].sort()).toEqual(['drift', 'levande', 'overifierad']);
+    const leverabler = [{ kod: 'L1', klausul: '2.1' }];
+    for (const aldre of LAGEN) {
+      for (const nyare of LAGEN) {
+        const fall = `${aldre} → ${nyare}`;
+        const ut = kontraktsversioner([
+          rad({ id: 'b', status: nyare, revision: 2, created_at: '2026-11-02 10:00:00+00' }),
+          rad({ id: 'a', status: aldre, revision: 1, created_at: '2026-11-01 10:00:00+00' }),
+        ]);
+        expect(ut.map((v) => [v.id, v.gallande]), fall).toEqual([['a', false], ['b', true]]);
+        for (const v of ut) {
+          expect(v.lank, `${fall}: ${v.id}`).toBe(oppnas(v.status) ? driveLank(v.extern_id) : null);
+          expect(v.hinder, `${fall}: ${v.id}`).toBe(oppnas(v.status) ? null : v.status);
+        }
+        // Klausulen pekar på den gällande eller ingenstans, aldrig på den äldre.
+        expect(klausulvagar(leverabler, ut)[0], fall).toEqual({ kod: 'L1', klausul: '2.1', lank: ut[1]!.lank, revision: 2 });
+      }
+    }
+    // Spärren gäller filen: en annan referens till samma id utanför spärren stänger versionen.
+    const delad = kontraktsversioner([
+      rad({ id: 'a', status: 'levande', extern_id: 'Delad' }),
+      rad({ id: 'x', status: 'utanfor_sparr', extern_id: 'Delad', extern_nyckel: 'drive#file', revision: null }),
+    ]);
+    expect(delad.map((v) => [v.id, v.gallande, v.lank, v.hinder])).toEqual([['a', true, null, 'utanfor_sparr']]);
+    // Negativ kontroll: ett läge som inte står i listan, också ett nytt, ger ingen länk.
+    expect(kontraktsversioner([rad({ id: 'a', status: 'nytt_lage' })])[0]).toMatchObject({ gallande: true, lank: null, hinder: 'nytt_lage' });
+  });
+
+  it('KD g utkastets dokument följer samma tillåtelselista: ett känt utfall för filen stänger länken', () => {
+    const cache = { fragor: [{ rubrik: 'F?' }], dokument: { extern_id: 'UtkastX', titel: 'Utkast' } };
+    for (const lage of LAGEN) {
+      const d = tolkaUtkastfragor(cache, [rad({ id: 'r', extern_id: 'UtkastX', extern_nyckel: 'drive#file', revision: null, status: lage })])!.dokument;
+      expect(d, lage).toEqual({
+        extern_id: 'UtkastX', titel: 'Utkast',
+        lank: oppnas(lage) ? driveLank('UtkastX') : null, hinder: oppnas(lage) ? null : lage,
+      });
+    }
+    // Spärren går före ett annat hinder för samma fil, och läsordningen avgör inte.
+    for (const ordning of [['trasig', 'utanfor_sparr'], ['utanfor_sparr', 'trasig']]) {
+      const rader = ordning.map((status, i) => rad({ id: `r${i}`, extern_id: 'UtkastX', status }));
+      expect(tolkaUtkastfragor(cache, rader)!.dokument!.hinder, ordning.join(', ')).toBe('utanfor_sparr');
+    }
+    // Negativ kontroll: ett annat id, eller en mejlreferens med samma id, stänger inte.
+    for (const annan of [rad({ id: 'r', extern_id: 'AnnanFil', status: 'utanfor_sparr' }),
+      rad({ id: 'm', sort: 'mejl', extern_id: 'UtkastX', status: 'utanfor_sparr' })]) {
+      expect(tolkaUtkastfragor(cache, [annan])!.dokument).toMatchObject({ lank: driveLank('UtkastX'), hinder: null });
+    }
   });
 });
 
@@ -490,6 +568,43 @@ describe('IM importen länkar kontraktsdokumentet', () => {
     const efter = await withAdmin(async (c) => (await c.query('SELECT * FROM uppdrag_referens WHERE id = $1', [planterad])).rows);
     expect(efter).toEqual(fore);
   });
+
+  it('IM k utkastets dokument som svepet sett utanför spärren: 409 utanfor_sparr, och cachen skrivs inte eller står orörd', async () => {
+    // Före första importen, i varje nyckelrymd: spärren gäller filen, inte raden.
+    for (const nyckel of ['drive#file', REGISTERKOPIA_NYCKEL]) {
+      const u = await utkastavtal(B1, `IM k ${nyckel}`);
+      await planteraReferens(B1, u.contractId, 'SparratUtkast', { extern_nyckel: nyckel, status: 'utanfor_sparr' });
+      const res = await importera(B1, u.contractId, TABELLUTKAST, { ...UTKASTDOK, extern_id: 'SparratUtkast' });
+      expect(res.status, `${nyckel}: ${JSON.stringify(res.body)}`).toBe(409);
+      expect(res.body.error).toBe('utanfor_sparr');
+      expect(await utkastcache(B1, u.contractId), nyckel).toBeUndefined();
+    }
+    // Efter en import: spärrdomen kommer, och nästa import lämnar cachen som den var.
+    const v = await utkastavtal(B1, 'IM k efter');
+    const forsta = await importera(B1, v.contractId, TABELLUTKAST, UTKASTDOK);
+    expect(forsta.status, JSON.stringify(forsta.body)).toBe(200);
+    const fore = await utkastcache(B1, v.contractId);
+    await planteraReferens(B1, v.contractId, UTKASTDOK.extern_id, { extern_nyckel: 'drive#file', status: 'utanfor_sparr' });
+    const igen = await importera(B1, v.contractId, TABELLUTKAST, UTKASTDOK);
+    expect(igen.status, JSON.stringify(igen.body)).toBe(409);
+    expect(igen.body.error).toBe('utanfor_sparr');
+    expect(await utkastcache(B1, v.contractId)).toEqual(fore);
+    // Negativ kontroll: ett annat id i samma avtal stängs inte, och utan dokument är importen oförändrad.
+    const annat = await importera(B1, v.contractId, TABELLUTKAST, { ...UTKASTDOK, extern_id: 'UtkastInnanforSparren' });
+    expect(annat.status, JSON.stringify(annat.body)).toBe(200);
+    expect(((await utkastcache(B1, v.contractId))!.dokument as { extern_id: string }).extern_id).toBe('UtkastInnanforSparren');
+    expect((await importera(B1, v.contractId, TABELLUTKAST)).status).toBe(200);
+  });
+
+  it('IM l fryst text: spärren gäller filen också när den spärrade raden är registerkopians', async () => {
+    const u = await nyttUppdrag(B1, 'IM l');
+    await planteraReferens(B1, u.contractId, 'SparradKopia', { extern_nyckel: REGISTERKOPIA_NYCKEL, status: 'utanfor_sparr' });
+    const res = await importera(B1, u.contractId, LEVERANSKONTRAKT_NVR001, { ...DOK, extern_id: 'SparradKopia' });
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body.error).toBe('utanfor_sparr');
+    expect(await koposter(B1, u.contractId)).toEqual([]);
+    expect(await versionsrader(B1, u.contractId)).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -613,7 +728,7 @@ describe('kontraktsytan i bolaget B2', () => {
       const y = await yta(UD);
       expect(y.utkast).toEqual({
         fragor: RUBRIKER,
-        dokument: { extern_id: UD_DOK.extern_id, titel: UD_DOK.titel, lank: driveLank(UD_DOK.extern_id) },
+        dokument: { extern_id: UD_DOK.extern_id, titel: UD_DOK.titel, lank: driveLank(UD_DOK.extern_id), hinder: null },
       });
       const cacherad = await withAdmin(async (c) => (await c.query<{ last_nar: Date }>(
         'SELECT last_nar FROM uppdrag_svepvarde WHERE company_id = $1 AND contract_id = $2 AND nyckel = $3',
@@ -886,6 +1001,31 @@ describe('kontraktsytan i bolaget B2', () => {
       for (const v of ['andringar', 'hanvisa']) expect(antal(ud, `data-verb="${v}"`), v).toBe(0);
       expect(redigeringsrad(ud)).toContain(`<a href="${driveLank(UD_DOK.extern_id)}"`);
     });
+
+    it('VY q ingen panel påstår att något saknas som svaret bär, och tvärtom', async () => {
+      const ingenPekare = chip('Ingen pekare', 'warn', '!').value;
+      for (const [namn, u] of [['UD', UD], ['U0', U0], ['UT', UT], ['FV', FV], ['FU', FU], ['FD', FD], ['F2', F2]] as const) {
+        const y = await yta(u);
+        const html = await kontraktet(u);
+        const dok = panelen(html, `dok-${u.contractId}`);
+        const pekare = y.dokument.source_file_id !== null || y.dokument.referenser.length > 0 || (y.utkast?.dokument ?? null) !== null;
+        expect(dok.includes(ingenPekare), `${namn}: chippet Ingen pekare`).toBe(!pekare);
+        expect(blocket(html, 'kontraktet_ingen_pekare') !== null, `${namn}: tomläget utan pekare`).toBe(!pekare);
+        if (y.utkast?.dokument) {
+          // Utkastets dokument är en pekare i Vägen till dokumentet, med samma länk som redigeringsraden.
+          expect(dok, `${namn}: utkastets pekare`).toContain(`<a href="${y.utkast.dokument.lank!}" target="_blank" rel="noopener">`);
+          expect(dok, namn).toContain(y.utkast.dokument.extern_id);
+        }
+        const fryst = y.contract.kontrakt_tillstand === 'fryst';
+        expect(blocket(html, 'kontraktet_ingen_version') !== null, `${namn}: tomläget utan version`)
+          .toBe(fryst && y.versioner.length === 0);
+        // Texten om ett olänkat dokument står bara utan version, också i klausulens title.
+        expect(html.includes(KLAUSUL_UTAN_DOKUMENT), `${namn}: klausulen utan dokument`)
+          .toBe(fryst && y.versioner.length === 0 && y.leveranskarta.length > 0);
+        expect(html.includes(UTKAST_EJ_LANKAT), `${namn}: utkastet inte länkat`)
+          .toBe(!fryst && (y.utkast?.dokument ?? null) === null);
+      }
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -981,5 +1121,146 @@ describe('kontraktsytan i bolaget B2', () => {
       expect(pa[0]).toBe(driveLank(FV_DOK.extern_id));
       expect(pa).toEqual([pa[0], pa[0], pa[0]]);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bolaget B3: svepets domar genom läsvägen och ytorna. Varje fall har sitt eget
+// avtal, läser före och efter domen och skriver bara domen.
+// ---------------------------------------------------------------------------
+
+describe('KY svepets domar genom läsvägen och ytorna (bolaget B3)', () => {
+  let B3: Bolag;
+  beforeAll(async () => {
+    B3 = await nyttBolag('Livscykel B3');
+  }, 60_000);
+
+  const bas = (u: Uppdrag): string => `/app/c/${B3.id}/projects/${u.projektId}`;
+  const yta = async (u: Uppdrag): Promise<Kontraktsyta> =>
+    (await ok(B3, 'las_kontraktsyta', { contract_id: u.contractId })) as unknown as Kontraktsyta;
+  /** Svepets dom som den skrivs (`verifieraReferens`): på filen, alla avtalets referenser till samma id. */
+  const doma = (u: Uppdrag, externId: string, status: string) => withAdmin((c) => c.query(
+    `UPDATE uppdrag_referens SET status = $4, senast_verifierad = now()
+      WHERE company_id = $1 AND contract_id = $2 AND sort = 'drive' AND extern_id = $3`,
+    [B3.id, u.contractId, externId, status]));
+  /** Länkar med `data-klausul`, oavsett länkmål. */
+  const klausulankare = (s: string): number => (s.match(/<a [^>]*data-klausul="/g) ?? []).length;
+  /** Utkastpanelens redigeringsrad, från `<p data-verb="skriva"` till dess `</p>`. */
+  function redigeringsrad(html: string): string {
+    const start = html.indexOf('<p data-verb="skriva"');
+    return start === -1 ? '' : html.slice(start, html.indexOf('</p>', start) + '</p>'.length);
+  }
+
+  /** Ett fryst avtal med två versioner: `<namn>A` (revision 3) länkas först och `<namn>B` (revision 1) sedan. */
+  async function tvaVersioner(namn: string): Promise<Uppdrag> {
+    const u = await nyttUppdrag(B3, namn);
+    await importeraOchGodkann(B3.id, B3.auth, { contract_id: u.contractId, kontraktstext: LEVERANSKONTRAKT_NVR001,
+      dokument: { ...FV_DOK, extern_id: `${namn}A`, revision: 3 } });
+    await ok(B3, 'importera_leveranskontrakt', { contract_id: u.contractId, kontraktstext: LEVERANSKONTRAKT_NVR001,
+      dokument: { ...FV_DOK, extern_id: `${namn}B`, revision: 1 } });
+    return u;
+  }
+
+  it('KY h den gällande versionen går utanför spärren: den står kvar utan länk, och ingen yta faller tillbaka på den äldre', async () => {
+    const u = await tvaVersioner('SparradGallande');
+    const [a, b] = [driveLank('SparradGallandeA'), driveLank('SparradGallandeB')];
+    expect((await yta(u)).klausuler.map((k) => k.lank), 'före domen').toEqual(Array(6).fill(b));
+    await doma(u, 'SparradGallandeB', 'utanfor_sparr');
+
+    const y = await yta(u);
+    expect(y.versioner.map((v) => [v.extern_id, v.gallande, v.lank, v.hinder])).toEqual([
+      ['SparradGallandeA', false, a, null], ['SparradGallandeB', true, null, 'utanfor_sparr'],
+    ]);
+    expect(y.klausuler.map((k) => [k.lank, k.revision])).toEqual(Array(6).fill([null, 1]));
+    const lage = await ok(B3, 'las_uppdragslage', { project_id: u.projektId }) as Record<string, any>;
+    expect(lage.avtal[0].klausuler).toEqual(y.klausuler);
+
+    const kontraktet = await sida(B3, `${bas(u)}/kontraktet`);
+    const karta = panelen(kontraktet, `karta-${u.contractId}`);
+    expect(antal(karta, '<span data-klausul=')).toBe(6);
+    expect(antal(karta.replace(/<[^>]*>/g, ''), KLAUSUL_VERSION_STANGD)).toBe(1);
+    const rader = raderna(panelen(kontraktet, `versioner-${u.contractId}`));
+    expect(rader).toHaveLength(2);
+    expect(rader[0]).toContain('SparradGallandeB');
+    expect(rader[0]).toContain(chip('Gäller', 'ok', '✓').value);
+    expect(rader[0]).toContain(statusChip('utanfor_sparr').value);
+    expect(rader[0]).toContain('revision 1');
+    expect(normaliserad(rader[0]!)).toContain(VERSION_UTANFOR_SPARR);
+    expect(rader[0]!.includes('<a '), 'den spärrade versionen har en länk').toBe(false);
+    expect(rader[1]).toContain(chip('Tidigare version', 'muted', '○').value);
+    expect(rader[1]).toContain(`href="${a}"`);
+
+    const ytor: [string, string][] = [
+      ['Kontraktet', kontraktet],
+      ['brädan', await sida(B3, `${bas(u)}/leveranserna`)],
+      ['tabellen', await sida(B3, `${bas(u)}/leveranserna?lage=tabell`)],
+      ['Läget', await sida(B3, `${bas(u)}/laget`)],
+    ];
+    for (const [namn, html] of ytor) {
+      expect(klausulankare(html), `${namn}: klausullänkar`).toBe(0);
+      expect(html.includes(`href="${b}"`), `${namn}: den spärrade filens länk`).toBe(false);
+      expect(html.includes(KLAUSUL_UTAN_DOKUMENT), `${namn}: påstår att dokumentet inte är länkat`).toBe(false);
+    }
+    for (const [namn, html] of ytor.slice(1, 3)) {
+      expect(antal(html, `title="${KLAUSUL_VERSION_STANGD}"`), `${namn}: klausulens förklaring`).toBe(6);
+    }
+  });
+
+  it('KY i en tidigare version går utanför spärren: den står kvar i historiken utan länk, och den gällande behåller klausulerna', async () => {
+    const u = await tvaVersioner('SparradTidigare');
+    const [a, b] = [driveLank('SparradTidigareA'), driveLank('SparradTidigareB')];
+    await doma(u, 'SparradTidigareA', 'utanfor_sparr');
+
+    const y = await yta(u);
+    expect(y.versioner.map((v) => [v.extern_id, v.gallande, v.lank, v.hinder])).toEqual([
+      ['SparradTidigareA', false, null, 'utanfor_sparr'], ['SparradTidigareB', true, b, null],
+    ]);
+    expect(y.klausuler.map((k) => k.lank)).toEqual(Array(6).fill(b));
+    const html = await sida(B3, `${bas(u)}/kontraktet`);
+    const rader = raderna(panelen(html, `versioner-${u.contractId}`));
+    expect(rader).toHaveLength(2);
+    expect(rader[1]).toContain('SparradTidigareA');
+    expect(rader[1]).toContain(chip('Tidigare version', 'muted', '○').value);
+    expect(rader[1]).toContain(statusChip('utanfor_sparr').value);
+    expect(normaliserad(rader[1]!)).toContain(VERSION_UTANFOR_SPARR);
+    expect(rader[1]!.includes('<a '), 'den spärrade versionen har en länk').toBe(false);
+    expect(html.includes(`href="${a}"`), 'den spärrade filens länk på sidan').toBe(false);
+    expect(antal(panelen(html, `karta-${u.contractId}`), `<a href="${b}" target="_blank" rel="noopener" data-klausul=`)).toBe(6);
+
+    // Återflytten: svepets dom innanför ger länken tillbaka, och ingenting annat byter plats.
+    await doma(u, 'SparradTidigareA', 'overifierad');
+    expect((await yta(u)).versioner.map((v) => [v.extern_id, v.gallande, v.lank])).toEqual([
+      ['SparradTidigareA', false, a], ['SparradTidigareB', true, b],
+    ]);
+  });
+
+  it('KY j utkastets dokument efter ett utfall för filen: ingen länk i utkastet, och hindret står där länken stod', async () => {
+    for (const hinder of ['utanfor_sparr', 'trasig']) {
+      const u = await utkastavtal(B3, `KY j ${hinder}`);
+      const id = hinder === 'trasig' ? 'UtkastTrasigt' : 'UtkastSparrat';
+      const lank = driveLank(id);
+      await ok(B3, 'importera_leveranskontrakt', { contract_id: u.contractId, kontraktstext: TABELLUTKAST,
+        dokument: { ...UD_DOK, extern_id: id } });
+      expect(redigeringsrad(await sida(B3, `${bas(u)}/kontraktet`)), `${hinder}: före domen`).toContain(`href="${lank}"`);
+      await planteraReferens(B3, u.contractId, id, { extern_nyckel: 'drive#file', status: hinder });
+
+      const y = await yta(u);
+      expect(y.utkast, hinder).toEqual({ fragor: RUBRIKER, dokument: { extern_id: id, titel: UD_DOK.titel, lank: null, hinder } });
+      const html = await sida(B3, `${bas(u)}/kontraktet`);
+      const panel = panelen(html, `utkast-${u.contractId}`);
+      const rad = redigeringsrad(panel);
+      expect(rad, hinder).toContain(UTKAST_STANGT);
+      expect(rad, hinder).toContain(statusChip(hinder).value);
+      expect(rad, hinder).toContain(id);
+      expect(rad.includes(UTKAST_EJ_LANKAT), `${hinder}: påstår att dokumentet inte är länkat`).toBe(false);
+      expect(panel.includes(lank), `${hinder}: länken i utkastpanelen`).toBe(false);
+      expect(antal(panel, '<li>')).toBe(2);
+      const dok = panelen(html, `dok-${u.contractId}`);
+      expect(dok.includes(chip('Ingen pekare', 'warn', '!').value), `${hinder}: Ingen pekare`).toBe(false);
+      expect(dok, hinder).toContain(statusChip(hinder).value);
+      expect(dok, hinder).toContain(id);
+      // Spärren gäller filen: utanför spärren finns länken ingenstans på sidan.
+      if (hinder === 'utanfor_sparr') expect(html.includes(lank), 'den spärrade filens länk på sidan').toBe(false);
+    }
   });
 });

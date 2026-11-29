@@ -38,7 +38,7 @@ import { KALLA_REDOVISNING, cachevarde, last, olast, type Lasvarde } from '../li
 import { lasBedomningsrytm, type Avtalsrytm } from './uppdragBedomning.js';
 import type { Registertomhet } from '../lib/registertomhet.js';
 import {
-  KONTRAKTSDOKUMENT_NYCKEL, UTKASTFRAGOR_NYCKEL, klausulvagar, kontraktsversioner, tolkaUtkastfragor,
+  UTKASTFRAGOR_NYCKEL, klausulvagar, kontraktsversioner, tolkaUtkastfragor,
   type Klausulvag, type Kontraktsversion, type Utkastfragor, type Versionsrad,
 } from '../lib/kontraktsdokument.js';
 
@@ -205,18 +205,22 @@ export interface Kontraktsdokument {
  * heter leveranskontraktet, eftersom rubrikerna lästes ur det. Kartan har en
  * nyckel per id i `contractIds`: ett avtal utan rader, eller i ett annat bolag,
  * får inga versioner och ett oläst utkast, aldrig ett annat bolags rader.
+ *
+ * Avtalets alla Drive-referenser läses, inte bara nyckelrymden: spärren gäller
+ * filen, så en spärrdom på en annan referens till samma id stänger både
+ * versionens och utkastets länk. Urvalet av versioner gör den rena regeln.
  */
 export async function lasKontraktsdokument(
   client: PoolClient, companyId: string, contractIds: readonly string[],
 ): Promise<Map<string, Kontraktsdokument>> {
   const karta = new Map<string, Kontraktsdokument>();
   if (contractIds.length === 0) return karta;
-  const versioner = await client.query<Versionsrad & { contract_id: string }>(
+  const referenser = await client.query<Versionsrad & { contract_id: string }>(
     `SELECT id, contract_id, sort, extern_id, extern_nyckel, extern_kalla, titel_vid_lankning, revision, status,
             senast_verifierad::text, handelse_datum::text, created_at::text
        FROM uppdrag_referens
-      WHERE company_id = $1 AND contract_id = ANY($2::uuid[]) AND extern_nyckel = $3`,
-    [companyId, contractIds, KONTRAKTSDOKUMENT_NYCKEL],
+      WHERE company_id = $1 AND contract_id = ANY($2::uuid[]) AND sort = 'drive'`,
+    [companyId, contractIds],
   );
   const cache = await client.query<{ contract_id: string; varde: unknown; kalla: string | null; last_nar: Date }>(
     `SELECT contract_id, varde, kalla, last_nar FROM uppdrag_svepvarde
@@ -227,9 +231,11 @@ export async function lasKontraktsdokument(
     // Databasen ger uuid med gemener; indatat normaliseras inte (som `lasRegistertomhet`).
     const avtal = id.toLowerCase();
     const rad = cache.rows.find((r) => r.contract_id === avtal);
+    const egna = referenser.rows.filter((r) => r.contract_id === avtal);
     karta.set(id, {
-      versioner: kontraktsversioner(versioner.rows.filter((r) => r.contract_id === avtal)),
-      utkast: cachevarde(rad && { ...rad, kalla: 'leveranskontraktet' }, tolkaUtkastfragor, 'leveranskontraktet'),
+      versioner: kontraktsversioner(egna),
+      utkast: cachevarde(rad && { ...rad, kalla: 'leveranskontraktet' }, (v) => tolkaUtkastfragor(v, egna),
+        'leveranskontraktet'),
     });
   }
   return karta;

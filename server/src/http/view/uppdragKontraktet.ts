@@ -22,12 +22,12 @@
 // Filen är en ren funktion av sina argument: ingen databas, ingen klocka, ingen
 // egen stil utöver husets marginaler och inget skript. Länkar ut till Drive
 // öppnas i en ny flik.
-import { chip, html, raw, referensvisning, type Raw } from './html.js';
+import { chip, html, raw, referensvisning, statusChip, type Raw } from './html.js';
 import { lasvardesFarskhet } from './uppdragForbrukning.js';
 import { LASVAGSETIKETT, nastaTillfalle } from './uppdragUppfoljning.js';
 import { ofullstandigtUnderlag, registretsTomlage, saknasIUnderlaget, verifieratTomt, type Vag } from './uppdragTomhet.js';
 import { faltvarde, type Leverabelfalt } from '../../lib/leverabelfalt.js';
-import type { Klausulvag, Kontraktsversion } from '../../lib/kontraktsdokument.js';
+import type { Klausulvag, Kontraktsversion, Utkastdokument } from '../../lib/kontraktsdokument.js';
 import type { Mattlasvag } from '../../lib/leveranskontrakt.js';
 import type { Leverabelrad } from '../../services/uppdragRegister.js';
 import type { Kontraktsyta } from '../../services/uppdragKontrakt.js';
@@ -41,14 +41,24 @@ export function verbattribut(v: Verb): Raw {
   return html` data-verb="${v}"`;
 }
 
-/** Under leveranskartan när ingen gällande version med länk finns. */
+/** Under leveranskartan och i klausulens title när ingen kontraktsversion är länkad. */
 export const KLAUSUL_UTAN_DOKUMENT = 'Kontraktsdokumentet är inte länkat än, så klausulerna kan inte öppnas härifrån.';
+/** När en version gäller men inte kan öppnas: den finns, och ingen äldre tar dess plats (FR-36). */
+export const KLAUSUL_VERSION_STANGD = 'Den gällande kontraktsversionen kan inte öppnas härifrån, och ingen äldre version tar dess plats. Kontraktets versioner säger varför.';
 /** FR-35, FR-36: en version vars fil ändrats står kvar och säger det. */
 export const VERSION_DRIVER = 'Filen i Drive har ändrats sedan versionen frystes. Den frysta versionen står kvar med sin revision och byts aldrig tyst; den läses i filens versionshistorik i Drive.';
 export const VERSION_TRASIG = 'Filen finns inte längre i Drive, så versionen kan inte öppnas härifrån.';
+export const VERSION_UTANFOR_SPARR = 'Filen ligger enligt svepet utanför uppdragets spärrmapp, så versionen kan inte öppnas härifrån. Den står kvar med sin revision, och ingen äldre version tar dess plats.';
 export const UTKAST_REDIGERING = 'Öppna förhandlingsutkastet i Drive';
 export const UTKAST_EJ_LANKAT = 'Förhandlingsutkastets dokument i Drive är inte länkat än.';
+/** Utkastets dokument är länkat, men svepets utfall för filen stänger länken; chippet säger vilket. */
+export const UTKAST_STANGT = 'Förhandlingsutkastets dokument kan inte öppnas härifrån.';
 export const UTKAST_FORKLARING = 'Frågorna besvaras i dokumentet. Här står bara deras rubriker, och modulen redigerar aldrig texten själv.';
+
+/** En versions läge i ord, nyckeln är hindret eller läget. Sluten: ett läge utan text får ingen mening. */
+const VERSIONSTEXT: Readonly<Record<string, string>> = {
+  drift: VERSION_DRIVER, trasig: VERSION_TRASIG, utanfor_sparr: VERSION_UTANFOR_SPARR,
+};
 
 /** Ett fält som saknas står där värdet hade stått, i samma form som registrets celler. */
 const saknat = (text: string): Raw => html`<span class="muted">${text}</span>`;
@@ -61,15 +71,30 @@ const tillDokumenten = (companyId: string, y: Kontraktsyta): Vag =>
 
 /**
  * En leverabels klausul, ett klick från kontraktsdokumentet. Med en gällande
- * version är klausulen en länk till dokumentet i Drive; utan en är den text.
- * Ingen av formerna lägger till synlig text, så att cellen läses som fältets
- * eget värde i alla ytor. Förklaringen står en gång under kartan, och i
- * `title` för den som pekar. Anroparen ritar en saknad klausul själv.
+ * version som kan öppnas är klausulen en länk till dokumentet i Drive; annars
+ * är den text, och `title` säger om ingen version är länkad eller om den
+ * gällande är stängd. Ingen av formerna lägger till synlig text, så att cellen
+ * läses som fältets eget värde i alla ytor. Förklaringen står en gång under
+ * kartan. Anroparen ritar en saknad klausul själv.
  */
 export function klausullank(v: Klausulvag): Raw {
-  return v.lank === null
-    ? html`<span data-klausul="${v.kod}" title="${KLAUSUL_UTAN_DOKUMENT}">${v.klausul ?? ''}</span>`
-    : html`<a href="${v.lank}" target="_blank" rel="noopener" data-klausul="${v.kod}" title="Öppnar kontraktsdokumentet i Drive, revision ${String(v.revision)}">${v.klausul ?? ''}</a>`;
+  if (v.lank !== null) {
+    return html`<a href="${v.lank}" target="_blank" rel="noopener" data-klausul="${v.kod}" title="Öppnar kontraktsdokumentet i Drive, revision ${String(v.revision)}">${v.klausul ?? ''}</a>`;
+  }
+  return html`<span data-klausul="${v.kod}" title="${v.revision === null ? KLAUSUL_UTAN_DOKUMENT : KLAUSUL_VERSION_STANGD}">${v.klausul ?? ''}</span>`;
+}
+
+/**
+ * Veta var (FR-38): förhandlingsutkastets dokument som en pekare bland avtalets
+ * vägar till Drive. Med ett hinder står id:t och svepets utfall där länken hade
+ * stått, så att pekaren varken försvinner eller öppnar en stängd fil.
+ */
+export function utkastpekare(d: Utkastdokument): Raw {
+  const namn = d.titel ?? 'Förhandlingsutkastet i Drive';
+  return html`<p style="margin:10px 16px 4px">${d.lank === null
+    ? html`<span>${namn}</span>` : html`<a href="${d.lank}" target="_blank" rel="noopener">${namn}</a>`}
+    <span class="code" style="font-size:12px">${d.extern_id}</span>${d.hinder === null ? '' : html` ${statusChip(d.hinder)}`}
+    <span class="muted">— förhandlingsutkastet, som Hermes läste in ur projektets Drive-mapp.</span></p>`;
 }
 
 const VECKODAGAR = ['måndag', 'tisdag', 'onsdag', 'torsdag', 'fredag', 'lördag', 'söndag'] as const;
@@ -105,9 +130,13 @@ export function utkastpanel(companyId: string, y: Kontraktsyta, idag: string): R
   return html`<section class="panel" style="margin-top:14px" aria-labelledby="utkast-${id}">
     <div class="panel__head"><h2 id="utkast-${id}">Utkastets obesvarade frågor</h2>${chip('Utkast', 'warn', '◔')}</div>
     <div class="panel__body">
-      <p${verbattribut('skriva')} style="margin:10px 16px 4px">${lank === null || dokument === null
+      <p${verbattribut('skriva')} style="margin:10px 16px 4px">${dokument === null
         ? saknatVarde(UTKAST_EJ_LANKAT)
-        : html`<a href="${lank}" target="_blank" rel="noopener">${UTKAST_REDIGERING}</a>
+        : lank === null
+          // Länkat men stängt: id:t och svepets utfall, aldrig «inte länkat».
+          ? html`${UTKAST_STANGT} <span class="code" style="font-size:12px">${dokument.extern_id}</span>${
+            dokument.hinder === null ? '' : html` ${statusChip(dokument.hinder)}`}`
+          : html`<a href="${lank}" target="_blank" rel="noopener">${UTKAST_REDIGERING}</a>
           <span class="code" style="font-size:12px">${dokument.extern_id}</span><br>
           <span class="muted" style="font-size:12.5px">${UTKAST_FORKLARING}</span>`}</p>
       ${fragor}
@@ -116,7 +145,11 @@ export function utkastpanel(companyId: string, y: Kontraktsyta, idag: string): R
   </section>`;
 }
 
-/** En versions rad: läget, referensen till filens revision och vad läget betyder. */
+/**
+ * En versions rad: läget, referensen till filens revision och vad läget
+ * betyder. Hindret går före läget i texten, eftersom det är skälet till att
+ * länken saknas.
+ */
 function versionsrad(v: Kontraktsversion, idag: string): Raw {
   const referens = referensvisning({
     referens_id: v.id, sort: 'drive', extern_id: v.extern_id, extern_kalla: v.extern_kalla,
@@ -128,12 +161,13 @@ function versionsrad(v: Kontraktsversion, idag: string): Raw {
   const handling = v.lank === null
     ? raw(referens.value.replace(/<a\b[^>]*>/g, '<span>').replace(/<\/a>/g, '</span>'))
     : referens;
+  const lage = v.hinder ?? v.status;
+  const text = Object.hasOwn(VERSIONSTEXT, lage) ? VERSIONSTEXT[lage] : undefined;
   return html`<tr>
     <td>${v.gallande ? chip('Gäller', 'ok', '✓') : chip('Tidigare version', 'muted', '○')}</td>
-    <td>${handling}
+    <td>${handling}${v.hinder !== null && v.hinder !== v.status ? html` ${statusChip(v.hinder)}` : ''}
       <span class="code">revision ${String(v.revision)}</span>
-      ${v.status === 'drift' ? html`<p style="margin:6px 0 0;font-size:12.5px">${VERSION_DRIVER}</p>`
-        : v.status === 'trasig' ? html`<p style="margin:6px 0 0;font-size:12.5px">${VERSION_TRASIG}</p>` : ''}</td>
+      ${text === undefined ? '' : html`<p style="margin:6px 0 0;font-size:12.5px">${text}</p>`}</td>
   </tr>`;
 }
 
@@ -212,9 +246,9 @@ export function leveranskartapanel(companyId: string, y: Kontraktsyta, idag: str
                 <td>${falt(rad, 'uppfoljningsmatt')}</td>
                 <td>${lasvagschip(rad.matt_lasvag)}</td></tr>`;
             })}</tbody></table></div>
-          ${gallande === undefined || gallande.lank === null
-            ? html`<p class="muted" style="margin:8px 16px 12px;font-size:12.5px">${KLAUSUL_UTAN_DOKUMENT}</p>`
-            : ''}`}
+          ${gallande !== undefined && gallande.lank !== null ? ''
+            : html`<p class="muted" style="margin:8px 16px 12px;font-size:12.5px">${
+              gallande === undefined ? KLAUSUL_UTAN_DOKUMENT : KLAUSUL_VERSION_STANGD}</p>`}`}
       ${lasvardesFarskhet(y.varden.leveranskarta, 'leveranskartan', idag)}
     </div>
   </section>`;

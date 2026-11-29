@@ -407,9 +407,36 @@ interface Dokumentlankning {
 }
 
 /**
+ * Spärrgrinden före varje skrivning med ett dokument (Story 6.4, FR-38): ett
+ * file-id som svepet sett utanför uppdragets spärrmapp skrivs aldrig, varken
+ * som kontraktsversion eller som utkastets dokument i cachen. Det är importens
+ * enda spärrkontroll, och båda grenarna går igenom den innan något skrivs.
+ *
+ * Spärren gäller filen och inte raden, så alla avtalets Drive-referenser till
+ * samma id läses, registerkopians också (samma fråga som kvittensen). Avtalslåset
+ * tas först, i husets låsordning, så att en samtidig spärrdom och importen ser
+ * varandras skrivning.
+ */
+async function kravInnanforSparr(
+  client: PoolClient, companyId: string, contractId: string, externId: string,
+): Promise<void> {
+  await client.query('SELECT id FROM contracts WHERE id = $1 AND company_id = $2 FOR UPDATE', [contractId, companyId]);
+  const utanfor = await client.query(
+    `SELECT 1 FROM uppdrag_referens
+      WHERE company_id = $1 AND contract_id = $2 AND sort = 'drive' AND extern_id = $3
+        AND status = 'utanfor_sparr'`,
+    [companyId, contractId, externId],
+  );
+  if (utanfor.rows.length > 0) {
+    throw new ConflictError('utanfor_sparr', 'filen ligger enligt svepet utanför uppdragets spärrmapp och kan inte länkas');
+  }
+}
+
+/**
  * Länkar det frysta kontraktets handling som en kontraktsversion (Story 6.4,
- * FR-36), under avtalslåset som importen redan tagit. Uppslaget är
- * överlämningens (`overlamningsreferens`): kopieposter är aldrig handlingar.
+ * FR-36), under avtalslåset som importen redan tagit och efter spärrgrinden.
+ * Uppslaget är överlämningens (`overlamningsreferens`): kopieposter är aldrig
+ * handlingar.
  *
  * Referensens unikhet tillåter en rad per fil och avtal i alla nyckelrymder.
  * Finns filen redan skrivs därför ingenting: en fil som är länkad som till
@@ -420,15 +447,12 @@ async function lankaKontraktsdokument(
   client: PoolClient, companyId: string, contractId: string,
   dokument: NonNullable<ImporteraLeveranskontraktInput['dokument']>, revision: number,
 ): Promise<Dokumentlankning> {
-  const fanns = (await client.query<{ id: string; status: string; extern_nyckel: string | null; revision: number | null }>(
-    `SELECT id, status, extern_nyckel, revision FROM uppdrag_referens
+  const fanns = (await client.query<{ id: string; extern_nyckel: string | null; revision: number | null }>(
+    `SELECT id, extern_nyckel, revision FROM uppdrag_referens
       WHERE company_id = $1 AND contract_id = $2 AND sort = 'drive' AND extern_id = $3
         AND extern_nyckel IS DISTINCT FROM 'registerkopia'`,
     [companyId, contractId, dokument.extern_id],
   )).rows[0];
-  if (fanns?.status === 'utanfor_sparr') {
-    throw new ConflictError('utanfor_sparr', 'filen ligger enligt svepet utanför uppdragets spärrmapp och kan inte länkas');
-  }
   if (fanns) {
     return {
       referens_id: fanns.id, ny: false,
@@ -462,6 +486,9 @@ export async function importeraLeveranskontrakt(
   if (input.dokument && input.dokument.revision === undefined && kontrakt.kontrakt_tillstand === 'fryst') {
     throw new BadRequestError('dokument_revision_saknas', 'en fryst kontraktsversion bär sin revision i Drive (FR-36)');
   }
+  // Story 6.4: spärren prövas här, före båda grenarnas skrivning, så att
+  // utkastets cache aldrig får ett dokument som svepet sett utanför spärren.
+  if (input.dokument) await kravInnanforSparr(client, companyId, avtal.id, input.dokument.extern_id);
   const underlag = forslagsunderlag(kontrakt, input.manifest ?? null, avtal);
   const forslag = {
     parter: underlag.parter, ankare: underlag.ankare, luckor: underlag.luckor,

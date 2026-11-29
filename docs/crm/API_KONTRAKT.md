@@ -638,8 +638,10 @@ Drive-referens med nyckelrymden `kontraktsdokument` och fryst revision.
 Svaret får då `dokument: { referens_id, ny, version, revision }`, även när
 baselinen redan är köad. En befintlig referens återanvänds med sin lagrade
 revision; `version: false` säger att filen redan är länkad i en annan
-nyckelrymd eller utan fryst revision. En spärrad fil ger 409 `utanfor_sparr`,
-och ett ogiltigt id ger 400 `validation_error`. Utan dokumentfältet är
+nyckelrymd eller utan fryst revision. En fil som svepet sett utanför
+spärrmappen, i någon av avtalets referenser, ger 409 `utanfor_sparr` innan
+något skrivs, för utkast och fryst text, och ett ogiltigt id ger 400
+`validation_error`. Utan dokumentfältet är
 beteendet oförändrat. Dokumentpekaren följer aldrig med till köpostens indata.
 
 Endast text med exakt `kontrakt_tillstand: fryst` och ett avtal med

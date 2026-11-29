@@ -125,7 +125,7 @@ import { golvmarkering, troskelnsFarskhet, troskelregel, utanEgenRamLista } from
 import { prognosplatsHtml } from './uppdragPrognos.js';
 import { ofullstandigtUnderlag, registretsTomlage, saknasIUnderlaget, verifieratTomt } from './uppdragTomhet.js';
 import {
-  klausullank, kontraktsrytmpanel, leveranskartapanel, utkastpanel, verbattribut, versionspanel,
+  klausullank, kontraktsrytmpanel, leveranskartapanel, utkastpanel, utkastpekare, verbattribut, versionspanel,
 } from './uppdragKontraktet.js';
 import { kostnadstackning } from './kostnadstackning.js';
 
@@ -3735,10 +3735,15 @@ const tillstandChip = (t: Kontraktsyta['contract']['kontrakt_tillstand']): Raw =
 /** Vägen till handlingen: husets egen fil, och pekarna ut till Drive. */
 function dokumentpanel(companyId: string, y: Kontraktsyta, idag: string): Raw {
   const d = y.dokument;
-  const tomt = d.source_file_id === null && d.referenser.length === 0;
+  // Story 6.4: förhandlingsutkastets dokument ur cachen är också en väg till
+  // Drive och räknas, utom när samma fil redan står bland referenserna.
+  const utkastet = y.utkast?.dokument ?? null;
+  const utkastpekaren = utkastet !== null && !d.referenser.some((r) => r.extern_id === utkastet.extern_id) ? utkastet : null;
+  const pekare = d.referenser.length + (d.source_file_id ? 1 : 0) + (utkastpekaren === null ? 0 : 1);
+  const tomt = pekare === 0;
   return html`<section class="panel" style="margin-top:16px"${verbattribut('veta-var')} aria-labelledby="dok-${y.contract.id}">
     <div class="panel__head"><h2 id="dok-${y.contract.id}">Vägen till dokumentet</h2>
-      ${tomt ? chip('Ingen pekare', 'warn', '!') : chip(String(d.referenser.length + (d.source_file_id ? 1 : 0)), 'muted')}</div>
+      ${tomt ? chip('Ingen pekare', 'warn', '!') : chip(String(pekare), 'muted')}</div>
     <div class="panel__body">
       ${tomt
         // Story 6.3: avtalet finns redan, så vägen går till Dokumenten — aldrig till att läsa in det igen.
@@ -3753,6 +3758,7 @@ function dokumentpanel(companyId: string, y: Kontraktsyta, idag: string): Raw {
             ? html`<p style="margin:10px 16px 4px"><a href="/app/c/${companyId}/documents/${d.source_file_id}/download">Hämta
                 avtalshandlingen</a> <span class="muted">— filen som avtalet lästes in ur, i dokumentarkivet.</span></p>`
             : ''}
+          ${utkastpekaren === null ? '' : utkastpekare(utkastpekaren)}
           ${d.referenser.length === 0
             ? ''
             : html`<div class="table-wrap" style="margin:10px 0 4px"><table>
