@@ -432,16 +432,17 @@ function syntetisktAvtal(medBedomning = true): Avtalslage {
     matt: [],
     rytm: { lage: 'rytm_saknas', period: null, nasta: null } as unknown as Avtalslage['rytm'],
     registertomhet: null,
+    klausuler: [],
   };
 }
 
 describe('LV3 Lägets värden (ren)', () => {
   const VARDEN = ['forbrukning', 'troskel', 'leverabler', 'nasta_leverans', 'prognos', 'bedomning',
-    'oppen_begaran', 'signaler', 'scopelinje', 'matt', 'rytm', 'registertomhet'] as const;
+    'oppen_begaran', 'signaler', 'scopelinje', 'matt', 'rytm', 'registertomhet', 'klausuler'] as const;
   const DIREKTA = ['forbrukning', 'leverabler', 'bedomning', 'oppen_begaran', 'signaler', 'scopelinje', 'matt', 'rytm',
-    'registertomhet'] as const;
+    'registertomhet', 'klausuler'] as const;
 
-  it('LV3 a tretton nycklar i ordning, och varje värde är ett Lasvarde med redovisningens lästid', () => {
+  it('LV3 a fjorton nycklar i ordning, och varje värde är ett Lasvarde med redovisningens lästid', () => {
     const v = avtalsvarden(syntetisktAvtal(), undefined, LASTID);
     expect(Object.keys(v)).toEqual(['contract_id', ...VARDEN]);
     for (const nyckel of VARDEN) expect(Object.keys(v[nyckel]).sort(), nyckel).toEqual(['kalla', 'lage', 'last_nar', 'varde']);
@@ -798,10 +799,10 @@ describe('LV10 kontraktsytan bär varden', () => {
       [companyId, R.avtal]));
   });
 
-  it('LV10 a åtta nycklar, och en pekare per referens i samma ordning', async () => {
+  it('LV10 a tolv nycklar, och en pekare per referens i samma ordning', async () => {
     const y = await ok('las_kontraktsyta', { contract_id: R.avtal }) as unknown as Kontraktsyta;
     expect(Object.keys(y.varden)).toEqual(['kontrakt', 'parter', 'luckor', 'dokument', 'dokumentpekare', 'gallande',
-      'tillagg', 'scopelinje']);
+      'tillagg', 'scopelinje', 'leveranskarta', 'rytm', 'utkast', 'versioner']);
     for (const nyckel of ['kontrakt', 'parter', 'luckor', 'dokument', 'gallande', 'tillagg', 'scopelinje'] as const) {
       expect(y.varden[nyckel], nyckel).toMatchObject({ kalla: 'redovisning', lage: 'last' });
     }

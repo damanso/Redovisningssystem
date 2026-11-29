@@ -42,7 +42,8 @@ import { listContracts, getContractUsage, type Delforbrukning, type Kontrakttill
 import { arIgnorerad, listTimeEntries, type TimeEntryStatus } from './projects.js';
 import { lasLeverabelregister, lasRegistertomhet } from './uppdragRegister.js';
 import type { Registertomhet } from '../lib/registertomhet.js';
-import { lasKontraktsparter } from './uppdragKontrakt.js';
+import { lasKontraktsdokument, lasKontraktsparter } from './uppdragKontrakt.js';
+import { klausulvagar, type Klausulvag } from '../lib/kontraktsdokument.js';
 import { nastaLeverans, type Nastaleverans } from '../lib/nastaLeverans.js';
 import { byggPlan, type Plandel } from '../lib/uppdragsplan.js';
 import {
@@ -190,6 +191,11 @@ export interface Avtalslage {
    * är tomt, ur regeln i `lib/registertomhet` — samma värde som Leveranserna läser.
    */
   registertomhet: Registertomhet | null;
+  /**
+   * Story 6.4: en väg per leverabel, i registrets ordning, till klausulen i den
+   * gällande kontraktsversionens dokument — samma vägar som kontraktsytan.
+   */
+  klausuler: Klausulvag[];
 }
 
 /**
@@ -245,6 +251,7 @@ export interface Avtalsvarden {
   matt: Lasvarde<Mattrad[]>;
   rytm: Lasvarde<Avtalsrytm>;
   registertomhet: Lasvarde<Registertomhet>;
+  klausuler: Lasvarde<Klausulvag[]>;
 }
 
 /** Uppdragets värden som `Lasvarde`; `avtal` i samma ordning som `Uppdragslage.avtal`. */
@@ -527,6 +534,7 @@ export function avtalsvarden(
     // Story 6.3: ett register med rader är läst och har ingen orsak — `varde`
     // null med läget `last`, samma form som `bedomning`.
     registertomhet: last(a.registertomhet, KALLA_REDOVISNING, lastNar) as Lasvarde<Registertomhet>,
+    klausuler: last(a.klausuler, KALLA_REDOVISNING, lastNar),
   };
 }
 
@@ -575,6 +583,9 @@ export async function lasUppdragslage(
   // Story 6.3: varför ett register är tomt, en läsning för alla avtal och
   // samma funktion som Leveranserna läser.
   const tomheter = await lasRegistertomhet(client, companyId, avtalsrader.map((r) => r.id));
+  // Story 6.4: kontraktsdokumentet för klausulvägarna, en läsning för alla avtal
+  // och samma funktion som Kontraktet och Leveranserna läser.
+  const dokument = await lasKontraktsdokument(client, companyId, avtalsrader.map((r) => r.id));
 
   for (const rad of avtalsrader) {
     const contractId = rad.id as string;
@@ -660,6 +671,7 @@ export async function lasUppdragslage(
       matt,
       rytm,
       registertomhet: tomheter.get(contractId) ?? null,
+      klausuler: klausulvagar(register, dokument.get(contractId)?.versioner ?? []),
     };
     avtal.push(avtalslage);
     // Story 6.1: avtalets värden med sin egen cacherad och samma lästid som

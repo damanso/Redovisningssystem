@@ -619,13 +619,30 @@ påminnelser, ingenting. Den spärren är inte en inställning som kan slås på
 ## Leveranskontraktets import (uppdragsytan)
 
 `POST /api/companies/<company_id>/actions/importera_leveranskontrakt` tar
-strikt `{ contract_id, kontraktstext }` (UUID och högst 200 000 tecken).
+strikt `{ contract_id, kontraktstext, manifest?, dokument? }` (UUID och högst
+200 000 tecken i texten; manifestet och dokumentpekaren är valfria).
 Texten skickas av källsystemet; redovisningen läser aldrig filer eller Drive.
 Svaret är HTTP 200 med `status: 'ok'` och `result` som innehåller
 `contract_id`, textens `kontrakt_tillstand` (`fryst`, `utkast` eller `null`)
 och `forslag`: `uppdrag` med ram och ytterdatum, `strommar` med intervall,
 `leverabler` med `strom_kod` och `saknade_falt`. Saknade eller otolkbara
 fält är `null`; belopp är heltal i ören.
+
+Dokumentpekaren (Story 6.4, FR-38 och FR-36) har formen
+`dokument: { extern_id, extern_kalla, revision?, titel? }`. `extern_id` är ett
+Drive-file-id, aldrig en adress eller sökväg. För ett utkast förbjuds revision
+(400 `dokument_revision_i_utkast`); pekaren cachas med frågerubrikerna utan
+att skapa en versionsreferens. För fryst text krävs revision
+(400 `dokument_revision_saknas`), och importen länkar dokumentet som en
+Drive-referens med nyckelrymden `kontraktsdokument` och fryst revision.
+Svaret får då `dokument: { referens_id, ny, version, revision }`, även när
+baselinen redan är köad. En befintlig referens återanvänds med sin lagrade
+revision; `version: false` säger att filen redan är länkad i en annan
+nyckelrymd eller utan fryst revision. En fil som svepet sett utanför
+spärrmappen, i någon av avtalets referenser, ger 409 `utanfor_sparr` innan
+något skrivs, för utkast och fryst text, och ett ogiltigt id ger 400
+`validation_error`. Utan dokumentfältet är
+beteendet oförändrat. Dokumentpekaren följer aldrig med till köpostens indata.
 
 Endast text med exakt `kontrakt_tillstand: fryst` och ett avtal med
 `signed_date` köar ett förslag för `satt_baseline`; svaret innehåller då
@@ -634,7 +651,8 @@ signeringsdatum ger HTTP 400 `valid_from_required`. Utkast och okänt
 tillstånd ger bara förhandsvisningen, även utan signeringsdatum, och skriver
 inga domänrader, godkännandeposter eller köposter för registerkopian.
 
-`satt_baseline` är känslig och har samma strikta indata. Den exekveras genom
+`satt_baseline` är känslig och tar strikt `{ contract_id, kontraktstext, manifest? }`,
+utan dokumentpekaren. Den exekveras genom
 det befintliga mänskliga godkännandet
 `POST /api/companies/<company_id>/approvals/<approval_id>/approve`.
 Godkännandet skriver UPPDRAG med ytterdatum, strömmarna med sina intervall

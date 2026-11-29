@@ -33,8 +33,14 @@ import { NotFoundError } from '../lib/errors.js';
 import { listaReferenser, type Referensstatus } from './uppdragReferens.js';
 import { scopelinjelage, type Scopelinjelage, type Scopelinjesort } from '../lib/leveranskontrakt.js';
 import { kontraktsluckor, mottagarpartlage, type Kontraktsparter, type Lucka, type Mottagarpartlage } from '../lib/kontraktsluckor.js';
-import { lasLeverabelregister } from './uppdragRegister.js';
-import { KALLA_REDOVISNING, last, olast, type Lasvarde } from '../lib/lasvarde.js';
+import { lasLeverabelregister, lasRegistertomhet, type Leverabelrad } from './uppdragRegister.js';
+import { KALLA_REDOVISNING, cachevarde, last, olast, type Lasvarde } from '../lib/lasvarde.js';
+import { lasBedomningsrytm, type Avtalsrytm } from './uppdragBedomning.js';
+import type { Registertomhet } from '../lib/registertomhet.js';
+import {
+  UTKASTFRAGOR_NYCKEL, klausulvagar, kontraktsversioner, tolkaUtkastfragor,
+  type Klausulvag, type Kontraktsversion, type Utkastfragor, type Versionsrad,
+} from '../lib/kontraktsdokument.js';
 
 export interface LastaKontraktsparter extends Kontraktsparter {
   lage: Mottagarpartlage['lage'];
@@ -144,6 +150,18 @@ export interface Kontraktsyta {
   scopelinje: Scopelinjerad[];
   /** Utkast eller gällande, och det som saknas — ur `scopelinjelage`, aldrig ur vyn (Story 2.6). */
   scopelinje_lage: Scopelinjelage;
+  /** Story 6.3: varför registret är tomt, eller null när det har rader. Samma läsning som Läget. */
+  registertomhet: Registertomhet | null;
+  /** Story 6.4: leveranskartan, registrets rader utan läsvärdets fyra fält (FR-38, FR-6). */
+  leveranskarta: Leverabelrad[];
+  /** En väg per leverabel, i registrets ordning, till klausulen i den gällande versionens dokument. */
+  klausuler: Klausulvag[];
+  /** Rytmen och mottagarkretsen ur kontraktets del 4, med läget för läsdagen (FR-14). */
+  rytm: Avtalsrytm;
+  /** Utkastets frågerubriker och dokument ur cachen; null när cachen saknas eller inte bär. */
+  utkast: Utkastfragor | null;
+  /** Kontraktsversionerna, äldst först. Den senast länkade gäller, aldrig efter läget (FR-36). */
+  versioner: Kontraktsversion[];
   /**
    * Story 6.1: samma värden som `Lasvarde`, additivt. De befintliga nycklarna
    * står kvar för Hermes läsare; ett svar tappar aldrig ett fält.
@@ -162,6 +180,65 @@ export interface Kontraktsvarden {
   gallande: Lasvarde<Gallandedel[]>;
   tillagg: Lasvarde<Tillaggsversion[]>;
   scopelinje: Lasvarde<{ rader: Scopelinjerad[]; lage: Scopelinjelage }>;
+  /** Story 6.4: leveranskartan med klausulvägarna och registrets tomhet. */
+  leveranskarta: Lasvarde<{ rader: Leverabelrad[]; klausuler: Klausulvag[]; tomhet: Registertomhet | null }>;
+  rytm: Lasvarde<Avtalsrytm>;
+  /** Cachens eget värde med cacheradens lästid, aldrig sidans. */
+  utkast: Lasvarde<Utkastfragor>;
+  /** Varje versions egen verifiering står i raden, som för dokumentpekarna. */
+  versioner: Lasvarde<Kontraktsversion[]>;
+}
+
+/** Story 6.4: kontraktsdokumentets versioner och utkastets frågor för ett avtal. */
+export interface Kontraktsdokument {
+  versioner: Kontraktsversion[];
+  utkast: Lasvarde<Utkastfragor>;
+}
+
+/**
+ * Kontraktsdokumentet för flera avtal i två frågor (FR-38, FR-36). Kontraktet,
+ * Leveranserna och Läget läser klausulvägen härifrån, så att de tre ytorna
+ * aldrig ger olika länkar (FR-23).
+ *
+ * Versionerna väljs av den rena `kontraktsversioner`, och utkastets frågor
+ * tolkas av den rena `tolkaUtkastfragor` med cacheradens egen lästid. Källan
+ * heter leveranskontraktet, eftersom rubrikerna lästes ur det. Kartan har en
+ * nyckel per id i `contractIds`: ett avtal utan rader, eller i ett annat bolag,
+ * får inga versioner och ett oläst utkast, aldrig ett annat bolags rader.
+ *
+ * Avtalets alla Drive-referenser läses, inte bara nyckelrymden: spärren gäller
+ * filen, så en spärrdom på en annan referens till samma id stänger både
+ * versionens och utkastets länk. Urvalet av versioner gör den rena regeln.
+ */
+export async function lasKontraktsdokument(
+  client: PoolClient, companyId: string, contractIds: readonly string[],
+): Promise<Map<string, Kontraktsdokument>> {
+  const karta = new Map<string, Kontraktsdokument>();
+  if (contractIds.length === 0) return karta;
+  const referenser = await client.query<Versionsrad & { contract_id: string }>(
+    `SELECT id, contract_id, sort, extern_id, extern_nyckel, extern_kalla, titel_vid_lankning, revision, status,
+            senast_verifierad::text, handelse_datum::text, created_at::text
+       FROM uppdrag_referens
+      WHERE company_id = $1 AND contract_id = ANY($2::uuid[]) AND sort = 'drive'`,
+    [companyId, contractIds],
+  );
+  const cache = await client.query<{ contract_id: string; varde: unknown; kalla: string | null; last_nar: Date }>(
+    `SELECT contract_id, varde, kalla, last_nar FROM uppdrag_svepvarde
+      WHERE company_id = $1 AND contract_id = ANY($2::uuid[]) AND nyckel = $3`,
+    [companyId, contractIds, UTKASTFRAGOR_NYCKEL],
+  );
+  for (const id of contractIds) {
+    // Databasen ger uuid med gemener; indatat normaliseras inte (som `lasRegistertomhet`).
+    const avtal = id.toLowerCase();
+    const rad = cache.rows.find((r) => r.contract_id === avtal);
+    const egna = referenser.rows.filter((r) => r.contract_id === avtal);
+    karta.set(id, {
+      versioner: kontraktsversioner(egna),
+      utkast: cachevarde(rad && { ...rad, kalla: 'leveranskontraktet' }, (v) => tolkaUtkastfragor(v, egna),
+        'leveranskontraktet'),
+    });
+  }
+  return karta;
 }
 
 /**
@@ -265,9 +342,21 @@ export async function lasKontraktsyta(
     [companyId, input.contract_id],
   );
 
+  // Story 6.1: en lästid per anrop för det som lästes ur redovisningen; Drive-
+  // pekarna bär svepets verifiering, aldrig sidans tid. Rytmens läsdag är
+  // samma tids UTC-dag (Story 6.4).
+  const lastNar = new Date().toISOString();
   const parter = await lasKontraktsparter(client, companyId, input.contract_id);
   const register = await lasLeverabelregister(client, companyId, input);
   const luckor = register.length === 0 ? [] : kontraktsluckor({ leverabler: register, mottagarpart: parter.godkannare });
+  // Story 6.4: leveranskartan, rytmen, utkastet och versionerna, genom samma
+  // läsvägar som Läget, Bedömning och Leveranserna. Ingen egen regel här.
+  const registertomhet = (await lasRegistertomhet(client, companyId, [avtal.id])).get(avtal.id) ?? null;
+  const leveranskarta: Leverabelrad[] = register.map(({ varde: _v, kalla: _k, last_nar: _l, lage: _g, ...rad }) => rad);
+  const rytm = await lasBedomningsrytm(client, companyId, avtal.id, lastNar.slice(0, 10));
+  const kontraktsdokument = (await lasKontraktsdokument(client, companyId, [avtal.id])).get(avtal.id)!;
+  const versioner = kontraktsdokument.versioner;
+  const klausuler = klausulvagar(register, versioner);
   const contract: Kontraktsyta['contract'] = {
     id: avtal.id,
     name: avtal.name,
@@ -280,9 +369,6 @@ export async function lasKontraktsyta(
   };
   const utanforSparr = drive.filter((r) => r.status === 'utanfor_sparr').map((r) => r.id);
   const scopelinjeLage = scopelinjelage(avtal.kontrakt_tillstand, linjer.rows);
-  // Story 6.1: en lästid per anrop för det som lästes ur redovisningen; Drive-
-  // pekarna bär svepets verifiering, aldrig sidans tid.
-  const lastNar = new Date().toISOString();
   return {
     parter,
     luckor,
@@ -292,6 +378,12 @@ export async function lasKontraktsyta(
     tillagg,
     scopelinje: linjer.rows,
     scopelinje_lage: scopelinjeLage,
+    registertomhet,
+    leveranskarta,
+    klausuler,
+    rytm,
+    utkast: kontraktsdokument.utkast.varde,
+    versioner,
     varden: {
       kontrakt: last(contract, KALLA_REDOVISNING, lastNar),
       parter: last(parter, KALLA_REDOVISNING, lastNar),
@@ -301,6 +393,10 @@ export async function lasKontraktsyta(
       gallande: last(gallande, KALLA_REDOVISNING, lastNar),
       tillagg: last(tillagg, KALLA_REDOVISNING, lastNar),
       scopelinje: last({ rader: linjer.rows, lage: scopelinjeLage }, KALLA_REDOVISNING, lastNar),
+      leveranskarta: last({ rader: leveranskarta, klausuler, tomhet: registertomhet }, KALLA_REDOVISNING, lastNar),
+      rytm: last(rytm, KALLA_REDOVISNING, lastNar),
+      utkast: kontraktsdokument.utkast,
+      versioner: last(versioner, KALLA_REDOVISNING, lastNar),
     },
   };
 }

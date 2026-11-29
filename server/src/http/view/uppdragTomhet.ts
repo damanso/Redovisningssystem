@@ -39,19 +39,20 @@ export const VERIFIERAT_TOMT_ID = [
   'rapporterna_ingen_bedomning', 'dokumenten_tom_mapp', 'kontraktet_inga_tillagg', 'kontraktet_inga_luckor',
   'bedomning_inga_rorelser', 'bedomning_inga_handelser', 'bedomning_inga_oplanerade', 'bedomning_ingen_historik',
   'signaler_inget_obesvarat', 'signaler_ingen_avgjord', 'uppdragslistan_inga_uppdrag',
+  'kontraktet_utkast_inga_fragor',
 ] as const;
 
 /** Källan är oläst eller inte inläst: källan namnges, med senaste lästid eller "aldrig". */
 export const OFULLSTANDIGT_ID = [
   'register_inlasning_misslyckad', 'scopelinje_ej_inlast', 'troskel_ej_svept', 'dokumenten_aldrig_last',
-  'kontraktet_parter_ej_inlast', 'bedomning_kostnader_olast',
+  'kontraktet_parter_ej_inlast', 'bedomning_kostnader_olast', 'kontraktet_utkastfragor_ej_lasta',
 ] as const;
 
 /** Något saknas i underlaget: ett avtal, ett tak, ett datum. */
 export const SAKNAS_ID = [
   'inget_avtal', 'ram_saknas', 'register_ej_fryst', 'scopelinje_utkast', 'matt_inga', 'planen_inga_datum',
   'planen_inga_perioder', 'planen_inga_delar', 'kontraktet_ingen_pekare', 'kontraktet_inga_delar',
-  'bedomning_inga_delar', 'bedomning_inga_scopelinjer', 'signaler_inga_fraser',
+  'bedomning_inga_delar', 'bedomning_inga_scopelinjer', 'signaler_inga_fraser', 'kontraktet_ingen_version',
 ] as const;
 
 export type VerifieratTomtId = typeof VERIFIERAT_TOMT_ID[number];

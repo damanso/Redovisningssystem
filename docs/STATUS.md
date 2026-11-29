@@ -153,6 +153,30 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — 6-4-kontraktsytan-bar-avtalets-livscykel.**
+  Kontraktet visar utkastets frågerubriker och redigeringsreferens i Drive,
+  leveranskartan, rytmen och mottagarkretsen samt frysta dokumentversioner.
+  Klausulen öppnas genom samma läsväg och ritare på Kontraktet, i Leveransernas
+  bräda och tabell och i Lägets nästa leverans. Senast länkade version gäller
+  även vid drift; en trasig version behåller identitet och revision utan länk.
+  Husets paneler, tabeller, typografi, tokens och tangentbordsfokus används.
+  Ingen migration, rutt eller åtgärd tillkom; `importera_leveranskontrakt`
+  fick ett valfritt dokumentfält. Inget nytt beroende. Prov: KD, IM, KY, VY,
+  KL och KT i kontraktslivscykelns nya provfil, inklusive trasig version
+  (VY o), samt omskrivna LV10 a, LV3 a, syntetisktAvtal, TG1 a och TG8 e.
+  Tidigare bygglogg redovisar Körning 1–4 gröna. I denna fortsättning är
+  typkontrollen utan fel (exit 0). De första testförsöken stoppades före
+  testfallen av `connect EPERM 127.0.0.1:5433`; med beviljad lokal databasåtkomst
+  passerade Körning 5 (415 tester i 11 filer) och riktade Körning 6 (318 tester
+  i 9 filer), båda exit 0. Hela `npm test`: `Test Files 229 passed (229)`,
+  `Tests 4735 passed (4735)`, exit 0, 1201.77 s. Alla 48 nya fall är gröna.
+  Definition-of-done prövad punkt för punkt; berättelsen går till review.
+  Även importavsnittet i docs/crm/API_KONTRAKT.md är uppdaterat enligt husregeln.
+  `npm run build` inte kört (nekas i kedjan). Inga RESTER i ingångens logg.
+  Rött utanför repot före bygget, orört av berättelsen: bmadglidning,
+  scope_grind och overlamningsregister_fr6 (RÖDA) samt modulprov och
+  continuityvakt (KUNDE_INTE), provvaktens körning 2026-11-28 06.30.
+
 - **2026-11-29 — 14-4-ett-fallt-rutinbyte-nar-david-som-beslutsforslag-och-hans-ja-eller-nej-registreras-med-kallan-kvar, omtag.**
   Granskningens tre uppföljningar (en spärrad Drive-handling köades och visades
   med Ja fast verkställigheten alltid gav 409 `utanfor_sparr`) var en felklass:
