@@ -4,8 +4,12 @@
 // 6.6: läsåtgärden ger samma svar som funktionen, bara för det egna bolaget, och dokumentet och rubrikstycket följer registret.
 // 6.1: täckningsgapet räknas i tjänsten med tecken och null utan kostnader, och styrvyn visar det som schablon i två kolumner.
 // 6.3: styrvyn visar likviditeten per kalendermånad ur samma funktion som läsåtgärden, med okänt och det obelagda i ord.
+// 6.3 (granskningen): på 390 px ryms hela avsnittet i spalten, mätt i en riktig webbläsare med tjänstens texter.
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { chromium, type Browser, type Page } from 'playwright';
 import supertest from 'supertest';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   rollLiquidity, notCountedRows, NOT_COUNTED_LIQUIDITY_SOURCES, NOT_COUNTED_ACCOUNT_PARTITION, VAT_UNSETTLED_NOTE, AGI_REST_NOTE,
 } from '../src/domain/liquidity.js';
@@ -1744,7 +1748,7 @@ describe('likviditet — okänt, lugnt och telefonbredd (6.3 L)', () => {
     }
     const staplad = staplabaraTabeller(rita(UNDERSKOTT));
     // Negativ kontroll: nyckeltalen flyttade till efter månadstabellen.
-    const grid = /<div class="kpi-grid">(?:\s*<div class="kpi">[\s\S]*?<\/div><\/div>)*\s*<\/div>/.exec(staplad)?.[0];
+    const grid = /<div class="kpi-grid"[^>]*>(?:\s*<div class="kpi">[\s\S]*?<\/div><\/div>)*\s*<\/div>/.exec(staplad)?.[0];
     expect(grid).toBeDefined();
     const utanGrid = staplad.replace(grid!, '');
     const slut = utanGrid.indexOf('</table></div>', utanGrid.indexOf('<caption')) + '</table></div>'.length;
@@ -1826,4 +1830,253 @@ describe('styrvyn — likviditeten på sidan (6.3 S)', () => {
     expect(sida.indexOf(LIKVIDITETSRUBRIK)).toBeGreaterThan(tackning);
     expect(sida.split(`<h2 style="margin-top:18px">${LIKVIDITETSRUBRIK}</h2>`).length - 1).toBe(1);
   });
+});
+
+// --- Granskningen: avsnittet ryms i spalten på 390 px ------------------------
+//
+// L9 läser markupen: att den obelagda tabellen bär min-width:0 säger inget om
+// hur bred den blir. Felklassen är ett innehåll som är bredare än spalten — ett
+// långt ord i ett skäl, ett id utan brytpunkt, ett stort belopp som inte bryts —
+// och den syns bara när sidan ritas med husets CSS och typsnitt. Proven mäter
+// därför i Chromium, utan skript och på telefonens bredd, som husets mobilprov,
+// varje element i avsnittet mot spalten: inget får sluta utanför `<main>`s
+// innehållsruta, och inget block får vara bredare än sin egen ruta (en tabell
+// som rullar i sin behållare, ett belopp som sticker ut ur sitt nyckeltal).
+//
+// Funktionerna som körs i sidan har inga inre namngivna funktioner: de skickas
+// som text till webbläsaren och får bara använda sitt argument och DOM:en.
+
+const MOBIL_63 = { viewport: { width: 390, height: 844 }, javaScriptEnabled: false, hasTouch: true, isMobile: true };
+
+/** Tjänstens egna skäl och båda reservationerna, ur domänens funktion och inte skrivna för provet. */
+const VERKLIGA_OBELAGDA_63 = notCountedRows(underlag({
+  recurring_month_ore: 300000, unbilled_time_ore: 125000, vat_net_ore: 250000, agi_account_rest_ore: 30000,
+  corporate_tax_ore: 410000, ledger: HUVUDBOK, next_vat_due: '2026-12-14', next_agi_due: '2026-12-12',
+}));
+const medVerkligaSkal = (svar: LiquidityByMonth): LiquidityByMonth => ({ ...structuredClone(svar), not_counted: structuredClone(VERKLIGA_OBELAGDA_63) });
+/** 999 999,99 kr: det största beloppet med sex siffror före kommat, i varje cell och nyckeltal där ett belopp står. */
+const STORT_63 = 99999999;
+const stora63 = (saldo: number | null): LiquidityByMonth['months'] => {
+  const m: Manadstal63 = [saldo, STORT_63, STORT_63, saldo, STORT_63, STORT_63];
+  return manader63([m, m, m]);
+};
+/** Ett renderingsfall, inte en räkning: talen behöver inte gå ihop, renderaren räknar inget. */
+const STORT_UNDERSKOTT_63: LiquidityByMonth = {
+  ...medVerkligaSkal(UNDERSKOTT),
+  first_deficit: { ym: '2026-11', amount_ore: STORT_63 }, need_ore: STORT_63, months: stora63(-STORT_63),
+  not_counted: VERKLIGA_OBELAGDA_63.map((r) => ({ ...r, amount_ore: 1234567890 })),
+};
+const STORT_OFULLSTANDIGT_63: LiquidityByMonth = { ...medVerkligaSkal(OKANDA_LEVERANTORER), months: stora63(-STORT_63) };
+const LANGT_ID_63 = 'leverantorsreskontran_i_utlandsk_valuta_och_kreditkort_63';
+const LANGA_ID_63: LiquidityByMonth = {
+  ...medVerkligaSkal(OKAND_KASSA),
+  unknown: [...OKAND_KASSA.unknown, { source: LANGT_ID_63, reason: 'Skäl för en källa vars id saknar brytpunkt.' }],
+  not_counted: [...structuredClone(VERKLIGA_OBELAGDA_63), {
+    id: LANGT_ID_63, side: 'out', amount_ore: 100, next_due_date: null, reason: 'Skäl för en rad vars id saknar brytpunkt.', reservation: null,
+  }],
+};
+const BREDDFALL_63: ReadonlyArray<readonly [string, LiquidityByMonth]> = [
+  ['underskott med tjänstens skäl', medVerkligaSkal(UNDERSKOTT)],
+  ['okänd kassa med tjänstens skäl', medVerkligaSkal(OKAND_KASSA)],
+  ['okända leverantörsfakturor med tjänstens skäl', medVerkligaSkal(OKANDA_LEVERANTORER)],
+  ['inget underskott med tjänstens skäl', medVerkligaSkal(INGET_UNDERSKOTT)],
+  ['stora belopp vid underskott', STORT_UNDERSKOTT_63],
+  ['stora belopp i ett ofullständigt svar', STORT_OFULLSTANDIGT_63],
+  ['långa id utan brytpunkt', LANGA_ID_63],
+];
+
+/** I sidan: byt likviditetsavsnittet, från rubriken till och med stycket med länken till kassaflödet, mot `html`. Ger antalet bytta element. */
+function ersattAvsnitt63(html: string): number {
+  const rubrik = Array.from(document.querySelectorAll('main h2')).find((h) => (h.textContent ?? '').trim() === 'Likviditet de kommande tre månaderna');
+  if (rubrik === undefined) return 0;
+  const gamla: Element[] = [];
+  for (let e: Element | null = rubrik; e !== null; e = e.nextElementSibling) {
+    gamla.push(e);
+    if (e.querySelector('a[href$="/cashflow"]') !== null) break;
+  }
+  rubrik.insertAdjacentHTML('beforebegin', html);
+  for (const e of gamla) e.remove();
+  return gamla.length;
+}
+
+/**
+ * I sidan: en brist per element i likviditetsavsnittet som slutar utanför
+ * `<main>`s innehållsruta eller vars innehåll är bredare än dess egen ruta, och
+ * en om sidan rullar i sidled. Husets dolda tabellhuvud i en staplad tabell är
+ * avklippt med flit och läses inte.
+ */
+function breddBrister63(namn: string): string[] {
+  const rot = document.documentElement;
+  const brister: string[] = [];
+  if (rot.scrollWidth > rot.clientWidth + 1) brister.push(`${namn}: sidan rullar i sidled (${rot.scrollWidth} px på ${rot.clientWidth} px)`);
+  const main = document.querySelector('main');
+  const rubrik = Array.from(document.querySelectorAll('main h2')).find((h) => (h.textContent ?? '').trim() === 'Likviditet de kommande tre månaderna');
+  if (main === null || rubrik === undefined) return [`${namn}: likviditetsavsnittet saknas`];
+  const ram = main.getBoundingClientRect();
+  const vanster = ram.left + parseFloat(getComputedStyle(main).paddingLeft);
+  const hoger = ram.right - parseFloat(getComputedStyle(main).paddingRight);
+  for (let del: Element | null = rubrik; del !== null; del = del.nextElementSibling) {
+    for (const e of [del, ...Array.from(del.querySelectorAll('*'))]) {
+      if (e.tagName === 'BR' || e.closest('table[data-staplas] > thead') !== null) continue;
+      const r = e.getBoundingClientRect();
+      const vad = `${namn}: ${e.tagName.toLowerCase()} «${(e.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 50)}»`;
+      if (r.right > hoger + 1 || r.left < vanster - 1) {
+        brister.push(`${vad} står utanför spalten (${Math.round(r.left)}–${Math.round(r.right)} px, spalten ${Math.round(vanster)}–${Math.round(hoger)} px)`);
+      }
+      if (getComputedStyle(e).display !== 'inline' && e.scrollWidth > e.clientWidth + 1) {
+        brister.push(`${vad} är bredare än sin ruta (${e.scrollWidth} px i ${e.clientWidth} px)`);
+      }
+    }
+    if (del.querySelector('a[href$="/cashflow"]') !== null) break;
+  }
+  return brister;
+}
+
+/**
+ * I sidan: en brist per ord i ett känt källnamn i den obelagda tabellen som
+ * delas mellan två rader. Att tabellen ryms får inte köpas med namn som bryts
+ * mitt i ordet. Ett okänt id, i sin egen span med overflow-wrap:anywhere inne i
+ * cellen, får brytas var som helst och läses inte. Bindestreck, tankstreck och
+ * snedstreck är tillåtna brytpunkter.
+ */
+function ordbrottBrister63(namn: string): string[] {
+  const rubrik = Array.from(document.querySelectorAll('main h3')).find((h) => (h.textContent ?? '').trim() === 'Räknas inte in — saknar belagd tidpunkt');
+  const tabell = rubrik?.nextElementSibling?.querySelector('table') ?? null;
+  if (tabell === null) return [`${namn}: den obelagda tabellen saknas`];
+  const brister: string[] = [];
+  const rader = Array.from(tabell.querySelectorAll('tbody tr'));
+  if (rader.length === 0) brister.push(`${namn}: den obelagda tabellen har inga rader`);
+  for (const rad of rader) {
+    const cell = rad.querySelector('td');
+    if (cell === null) continue;
+    const gang = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let nod = gang.nextNode(); nod !== null; nod = gang.nextNode()) {
+      const fri = nod.parentElement?.closest('[style*="overflow-wrap:anywhere"]') ?? null;
+      if (fri !== null && fri !== cell && cell.contains(fri)) continue;
+      for (const m of (nod.textContent ?? '').matchAll(/[^\s\-–/]+/g)) {
+        const omrade = document.createRange();
+        omrade.setStart(nod, m.index ?? 0);
+        omrade.setEnd(nod, (m.index ?? 0) + m[0].length);
+        if (Array.from(omrade.getClientRects()).filter((r) => r.width > 0).length > 1) {
+          brister.push(`${namn}: «${m[0]}» i «${(cell.textContent ?? '').replace(/\s+/g, ' ').trim()}» bryts mitt i ordet`);
+        }
+      }
+    }
+  }
+  return brister;
+}
+
+describe('likviditet — avsnittet ryms i spalten på 390 px (6.3 granskningen)', () => {
+  let server: Server;
+  let bas: string;
+  let webblasare: Browser;
+  let user: TestUser;
+  let bredd: string;
+  let tomt: string;
+  const idag = new Date().toISOString().slice(0, 10);
+  const ar = idag.slice(0, 4);
+  beforeAll(async () => {
+    server = app.listen(0);
+    await new Promise<void>((klar) => server.once('listening', () => klar()));
+    bas = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    user = await registerUser('bredd63');
+    bredd = await createCompany(user.token, 'Bredd AB');
+    const fy = await createFiscalYear(bredd, auth(user), { label: ar, start_date: `${ar}-01-01`, end_date: `${ar}-12-31` });
+    await kapitalSeed(user, bredd, fy.id, idag, 100000);
+    await supplierInvoice(user, bredd, fy.id, idag, idag, 400000);
+    tomt = await createCompany(user.token, 'Tomt bredd AB');
+    webblasare = await chromium.launch();
+  }, 180_000);
+  afterAll(async () => {
+    await webblasare?.close();
+    server?.close();
+  });
+
+  /** En inloggad sida på telefonens bredd; kontexten stängs efteråt. */
+  async function paTelefon<T>(gora: (page: Page) => Promise<T>): Promise<T> {
+    const kontext = await webblasare.newContext(MOBIL_63);
+    try {
+      const page = await kontext.newPage();
+      await page.goto(`${bas}/app/login`);
+      await page.fill('input[name=email]', user.email);
+      await page.fill('input[name=password]', 'mycket-hemligt-losen-123');
+      await Promise.all([page.waitForNavigation(), page.click('button[type=submit]')]);
+      return await gora(page);
+    } finally {
+      await kontext.close();
+    }
+  }
+  /** Styrvyn för bolaget, med husets typsnitt laddade. */
+  async function styrvyn(page: Page, bolag: string): Promise<void> {
+    const svar = await page.goto(`${bas}/app/c/${bolag}/steering`);
+    expect(svar?.status(), `styrvyn för ${bolag}`).toBe(200);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  }
+  /** Bredden och orden i avsnittet som det står i sidan just nu. */
+  async function avsnittetsBrister(page: Page, namn: string): Promise<string[]> {
+    return [...await page.evaluate(breddBrister63, namn), ...await page.evaluate(ordbrottBrister63, namn)];
+  }
+  /** Bristerna för renderarens fragment, ritat på styrvyns plats som sidan gör det: efter `staplabaraTabeller`. */
+  async function bristerFor(page: Page, namn: string, fragment: string): Promise<string[]> {
+    await styrvyn(page, bredd);
+    expect(await page.evaluate(ersattAvsnitt63, fragment), `${namn}: avsnittet byttes inte`).toBeGreaterThan(0);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    return avsnittetsBrister(page, namn);
+  }
+  const fragment63 = (svar: LiquidityByMonth): string => staplabaraTabeller(likviditet('bolag-63', svar).value);
+
+  it('B1: varje läge med tjänstens skäl, stora belopp och långa id ryms i spalten', async () => {
+    const brister = await paTelefon(async (page) => {
+      const alla: string[] = [];
+      for (const [namn, svar] of BREDDFALL_63) alla.push(...await bristerFor(page, namn, fragment63(svar)));
+      return alla;
+    });
+    expect(brister).toEqual([]);
+  }, 120_000);
+
+  it('B2: negativa kontroller — varje mekanism borttagen fälls: brytningen, paddingen, min-width:0, källnamnens ord, nyckeltalens kolumn och det förfallnas rad', async () => {
+    await paTelefon(async (page) => {
+      const verkliga = fragment63(medVerkligaSkal(UNDERSKOTT));
+      const langa = fragment63(LANGA_ID_63);
+      // Positiv kontroll före de planterade felen: samma fragment ryms.
+      expect(await bristerFor(page, 'verkliga skäl', verkliga)).toEqual([]);
+      expect(await bristerFor(page, 'långa id', langa)).toEqual([]);
+      const planterad = async (namn: string, fran: string, till: string): Promise<void> => {
+        expect(till, namn).not.toBe(fran);
+        expect((await bristerFor(page, namn, till)).length, namn).toBeGreaterThan(0);
+      };
+      // (a) Granskarens fall: tjänstens skäl med husets cellpadding och utan brytning.
+      await planterad('verkliga skäl med husets padding och utan brytning', verkliga,
+        verkliga.replaceAll('padding-inline:clamp(8px,1.5cqi,15px);', '').replaceAll('overflow-wrap:anywhere', ''));
+      // (a2) Ett id utan brytpunkt, utan brytning någonstans och bara utan källcellens span.
+      await planterad('långa id utan brytning', langa, langa.replaceAll('overflow-wrap:anywhere', ''));
+      await planterad('långt id utan källcellens brytning', langa, langa.replace('<span style="overflow-wrap:anywhere">', '<span>'));
+      // (a3) Bredden köpt med namn som bryts mitt i ordet: brytning i hela tabellen, som omtagets första försök.
+      await planterad('källnamn som bryts mitt i ordet', verkliga,
+        verkliga.replace('<div class="table-wrap"><table style="min-width:0">', '<div class="table-wrap" style="overflow-wrap:anywhere"><table style="min-width:0">'));
+      // (b) Den obelagda tabellen med husets min-width: 480px.
+      await planterad('utan min-width:0', verkliga, verkliga.replace('<table style="min-width:0">', '<table>'));
+      // (c) Utanför tabellerna: ett nyckeltal med ett belopp bredare än sin ruta, också i en kolumn.
+      const kpi = '<div class="v"><span class="amount">999 999 999 999 999 999 999 999,99 kr</span></div>';
+      await planterad('brett nyckeltal', verkliga, verkliga.replace(/<div class="v">[\s\S]*?<\/div><\/div>/, `${kpi}</div>`));
+      // (d) Stora belopp i husets två nyckeltalskolumner på 158 px.
+      const stora = fragment63(STORT_UNDERSKOTT_63);
+      expect(await bristerFor(page, 'stora belopp', stora)).toEqual([]);
+      await planterad('stora belopp i två kolumner', stora, stora.replace(/<div class="kpi-grid"[^>]*>/, '<div class="kpi-grid">'));
+      // (e) Det förfallna utan egen rad i den staplade cellen, redan vid 20,00.
+      await planterad('förfallet utan egen rad', verkliga, verkliga.replaceAll(' style="flex-wrap:wrap"', ''));
+    });
+  }, 120_000);
+
+  it('B3: styrvyn för ett bolag med underskott och för ett tomt bolag ryms i spalten som den levereras', async () => {
+    const brister = await paTelefon(async (page) => {
+      const alla: string[] = [];
+      for (const [namn, bolag] of [['Bredd AB', bredd], ['Tomt bredd AB', tomt]] as const) {
+        await styrvyn(page, bolag);
+        alla.push(...await avsnittetsBrister(page, namn));
+      }
+      return alla;
+    });
+    expect(brister).toEqual([]);
+  }, 120_000);
 });

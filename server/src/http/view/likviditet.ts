@@ -30,7 +30,23 @@ const OBELAGDA_KALLNAMN: Readonly<Record<string, string>> = {
   ovriga_kortfristiga_2890: 'Övriga kortfristiga skulder (2890–2899)',
   ovriga_skulder_24_29: 'Övriga kortfristiga skulder (2400–2999)',
 };
-const kallnamn = (id: string): string => (Object.hasOwn(OBELAGDA_KALLNAMN, id) ? OBELAGDA_KALLNAMN[id]! : id);
+/**
+ * Ett känt namn bryts bara mellan ord, så att kolumnen blir minst lika bred som
+ * namnens längsta ord och inget namn delas mitt i. Ett okänt id kan sakna
+ * brytpunkt helt och får därför brytas var som helst i stället för att spränga spalten.
+ */
+const kallnamn = (id: string): Raw | string => (Object.hasOwn(OBELAGDA_KALLNAMN, id)
+  ? OBELAGDA_KALLNAMN[id]!
+  : html`<span style="overflow-wrap:anywhere">${id}</span>`);
+
+/**
+ * Den obelagda tabellens celler. Sidopaddingen är husets 15 px på bred skärm och
+ * 8 px i en smal spalt: `cqi` läser `<main>`, husets behållare, så att paddingen
+ * följer spalten och inte fönstret, och på 390 px får skälen 30 px till. Ett skäl
+ * är ofta tio rader högt där; på första radens baslinje börjar namnet, beloppet
+ * och skälet på samma linje i stället för att namnet svävar mitt i raden.
+ */
+const OBELAGD_CELL = 'padding-inline:clamp(8px,1.5cqi,15px);vertical-align:baseline';
 
 /** Den korta texten per okänd källa, en sluten tabell. Ett id som saknas här får en egen text, så att en ny källa aldrig försvinner. */
 const OKANDA_KALLOR: Readonly<Record<string, string>> = {
@@ -55,10 +71,16 @@ const saldo = (ore: number | null, komplett: boolean): Raw => {
   return komplett ? belopp : html`${belopp} <span class="muted">ofullständigt</span>`;
 };
 
-/** Ett flöde; det förfallna står i samma cell, så att det följer med beloppet när tabellen staplas. */
+/**
+ * Ett flöde; det förfallna står i samma cell, så att det följer med beloppet
+ * när tabellen staplas. Staplad är cellen en flexrad (etiketten, beloppet, det
+ * förfallna), och där kläms det förfallna redan vid 20,00 på 390 px. Cellens
+ * `flex-wrap` och radens `flex-basis:100%` ger det en egen rad under beloppet;
+ * på bred skärm är cellen en tabellcell och raden inline, och båda är verkningslösa.
+ */
 const flode = (ore: number, forfallet: number): Raw => forfallet === 0
   ? amount(ore, { unit: false })
-  : html`${amount(ore, { unit: false })} <br><span class="muted">varav förfallet ${amount(forfallet, { unit: false })}</span>`;
+  : html`${amount(ore, { unit: false })} <br><span class="muted" style="flex-basis:100%;text-align:right">varav förfallet ${amount(forfallet, { unit: false })}</span>`;
 
 /**
  * Likviditeten per kalendermånad ur `liquidityByMonth`. Nyckeltalen grenar
@@ -70,23 +92,27 @@ export function likviditet(companyId: string, l: LiquidityByMonth): Raw {
   const [forsta, behov] = l.outcome === 'deficit' && l.first_deficit !== null && l.need_ore !== null
     ? [html`${manad(l.first_deficit.ym)}: ${amount(l.first_deficit.amount_ore)}`, amount(l.need_ore)]
     : l.outcome === 'no_deficit' ? ['Inget underskott', 'Inget'] : [OKANT, OKANT];
+  // Fritext ur svaret (skäl, reservationer, okända id) får brytas var som helst
+  // (overflow-wrap:anywhere), och nyckeltalen står i en kolumn när två inte ryms
+  // med ett sexsiffrigt belopp: husets 158 px rymmer inte 999 999,99 kr i 21 px.
+  // Annars är ett skäl, ett id eller ett belopp bredare än spalten på 390 px.
   return html`<h2 style="margin-top:18px">Likviditet de kommande tre månaderna</h2>
-    <div class="kpi-grid">
+    <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))">
       ${kpi('Första underskott', forsta)}
       ${kpi('Behov under horisonten', behov)}
     </div>
-    ${l.unknown.map((k) => html`<p data-okand-kalla="${k.source}" style="margin:10px 0 0"><strong>Okänt — ${okandKalla(k.source)}</strong> <span class="muted">${k.reason}</span></p>`)}
+    ${l.unknown.map((k) => html`<p data-okand-kalla="${k.source}" style="margin:10px 0 0;overflow-wrap:anywhere"><strong>Okänt — ${okandKalla(k.source)}</strong> <span class="muted">${k.reason}</span></p>`)}
     ${l.outcome === 'no_deficit' ? html`<p style="margin:10px 0 0">${chip('Inget underskott de kommande tre månaderna', 'ok', '✓')}</p>` : ''}
     <div class="table-wrap" style="margin-top:14px"><table>
       <caption style="caption-side:top;text-align:left;padding:11px 15px;font-size:12.5px;color:var(--ink-3)">De kommande tre kalendermånaderna från ${l.as_of}${l.complete ? '' : ' — ofullständigt underlag'}</caption>
       <thead><tr><th scope="col">Månad</th><th scope="col" class="num">Ingående medel</th><th scope="col" class="num">Belagda inbetalningar</th><th scope="col" class="num">Belagda utbetalningar</th><th scope="col" class="num">Utgående saldo</th></tr></thead>
       <tbody>
-        ${l.months.map((m) => html`<tr><td>${manad(m.ym)}</td><td class="num">${saldo(m.opening_ore, l.complete)}</td><td class="num">${flode(m.inflow_ore, m.overdue_inflow_ore)}</td><td class="num">${flode(m.outflow_ore, m.overdue_outflow_ore)}</td><td class="num">${saldo(m.closing_ore, l.complete)}</td></tr>`)}
+        ${l.months.map((m) => html`<tr><td>${manad(m.ym)}</td><td class="num">${saldo(m.opening_ore, l.complete)}</td><td class="num" style="flex-wrap:wrap">${flode(m.inflow_ore, m.overdue_inflow_ore)}</td><td class="num" style="flex-wrap:wrap">${flode(m.outflow_ore, m.overdue_outflow_ore)}</td><td class="num">${saldo(m.closing_ore, l.complete)}</td></tr>`)}
       </tbody></table></div>
     ${farskhetsrad([`Kassa på 19xx per ${l.as_of} · kundfakturor och leverantörsfakturor per förfallodag · skatter per förfallodag`])}
     <h3 style="margin-top:14px">Räknas inte in — saknar belagd tidpunkt</h3>
-    <div class="table-wrap"><table style="min-width:0"><thead><tr><th scope="col">Källa</th><th scope="col" class="num">Belopp</th><th scope="col">Varför</th></tr></thead><tbody>
-      ${l.not_counted.map((r) => html`<tr><td>${kallnamn(r.id)} <br><span class="muted">${r.side === 'in' ? 'inbetalning' : 'utbetalning'}</span></td><td class="num">${amount(r.amount_ore, { unit: false })}</td><td>${r.reason}${r.next_due_date === null ? '' : ` Nästa förfallodag ${r.next_due_date}.`}${r.reservation === null ? '' : html` <br><span class="muted">Underlagets reservation: ${r.reservation}</span>`}</td></tr>`)}
+    <div class="table-wrap"><table style="min-width:0"><thead><tr><th scope="col" style="${OBELAGD_CELL}">Källa</th><th scope="col" class="num" style="${OBELAGD_CELL}">Belopp</th><th scope="col" style="${OBELAGD_CELL}">Varför</th></tr></thead><tbody>
+      ${l.not_counted.map((r) => html`<tr><td style="${OBELAGD_CELL}">${kallnamn(r.id)} <br><span class="muted">${r.side === 'in' ? 'inbetalning' : 'utbetalning'}</span></td><td class="num" style="${OBELAGD_CELL}">${amount(r.amount_ore, { unit: false })}</td><td style="${OBELAGD_CELL};overflow-wrap:anywhere">${r.reason}${r.next_due_date === null ? '' : ` Nästa förfallodag ${r.next_due_date}.`}${r.reservation === null ? '' : html` <br><span class="muted">Underlagets reservation: ${r.reservation}</span>`}</td></tr>`)}
     </tbody></table></div>
     <p style="margin-top:10px"><a class="btn btn--ghost btn--sm" href="/app/c/${companyId}/cashflow">Kassaflöde & likviditet →</a></p>`;
 }
