@@ -153,6 +153,46 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — Story 7.5 (crm): pipen på egen rad i styrvyn, aldrig inräknad (FR-41, FR-25):**
+  `steeringOverview` bär fältet `pipeline` (A-8). Den rena, exporterade
+  `pipelineSummary` sammanfattar `openDeals` till
+  `{ status, open_value_ore, open_count, unknown_value_count, observed_at }`:
+  okänt bär `null` i stället för tal (den diskriminerade unionen
+  `SteeringPipeline`), och summan är de kända värdena. Pipen läses bara när
+  `as_of` är grindens dag (tillvalet `now` ger samma klocka) och efter
+  schablonen och gapet, som räknas som förut. Den nya rena vymodulen
+  `server/src/http/view/pipen.ts` ritar tabellen *Pipen* | *Värde* med raden
+  *Öppna affärer* och förklaringen *{N} affärer, varav {M} utan värde ·
+  Inte intäkt — räknas inte in*, och under tabellen länken *Affärer →*.
+  Okänt står som *Okänt* med tidpunkten i `<time datetime>` eller «har aldrig
+  lästs», aldrig 0 kr. Styrvyn ritar pipen direkt efter kostnadstäckningen och
+  före likviditeten. Kostnadstäckningens gamla mening *Öppna affärer räknas
+  inte in i täckningen.* är borttagen, så att pipen nämns en gång på sidan.
+  Ändrat: `server/src/services/steering.ts`, `server/src/http/view/pipen.ts`
+  (ny), `server/src/http/view/kostnadstackning.ts` och
+  `server/src/http/view/routes.ts`. Ingen migration, åtgärd, rutt,
+  miljövariabel eller CSS-klass, och inget nytt beroende. Prov i
+  `steering-liquidity`: P1–P7 (`pipelineSummary`, rent), Q1–Q8 (tjänsten mot
+  Postgres: lägena, samma täckning och kostnad med och utan affärer, `as_of`
+  en annan dag, tenant-isoleringen och den negativa kontrollen där pipen
+  planteras i schablonen eller gapet), W1–W8 (renderaren, rent, med negativa
+  kontroller), Y1–Y4 (styrvyns sida: ordningen, före och efter en affär, en
+  gammal ögonblicksbild och 404 för grannen) och Z1 (den här raden). Ändrade
+  befintliga assertioner, där kostnadstäckningens mening ersatts av pipens rad
+  och inget prov försvagats: 6.1 K2 (nyckeln `pipeline`, okänd vid ett
+  historiskt `as_of`), `tackningsBrister` och V1:s titel (inga öppna affärer i
+  kostnadstäckningen), `GAMLA_FORMULERINGAR` och `gamlaFormuleringar` (den
+  gamla meningen förbjuden, märkningen krävd), 6.3 S1 (exakt pipen mellan
+  kostnadstäckningen och likviditeten), `crm-views` och `crm-deals` W1.
+  Körda: `steering-liquidity` före och efter varje uppgift, senast före Z1
+  `Tests 94 passed (94)` (sista körningen står i berättelsens Debug Log); tio
+  grannprov `Test Files 10 passed (10)`, `Tests 376 passed (376)`; typkontrollen
+  ren. **Inte kört:** hela sviten (kedjan kör den); `npm run build` (inte i
+  byggarens verktyg, kedjan kör det); grannproven i Förkrav utanför de tio.
+  `impeccable` gick inte att ladda; `accessibility` och `emil-design-eng`
+  följdes. **I drift:** pipen visar tal först när Hermes skickar färska
+  ögonblicksbilder (Story 7.2). Tills dess säger raden *Okänt — affärerna har
+  aldrig lästs* eller *har inte lästs sedan …*, aldrig 0 kr.
 - **2026-11-29 — Story 7.3 (crm): affärsvyn (FR-25):**
   Sidan *Affärer* på `/app/c/:companyId/affarer` (UX K12) läser affärerna bara
   genom `openDeals` och växlar på dess `status` i tre lägen: okänt

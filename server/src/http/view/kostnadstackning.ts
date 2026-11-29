@@ -6,7 +6,8 @@
 // och läses här, så att vyn aldrig kan räkna ett gap mot noll. Två kolumner med
 // förklaringen under radnamnet, så att tabellen ryms på telefonbredd utan att
 // staplas eller rulla i sidled. Ren: ingen databas, ingen klocka, ingen egen
-// CSS-klass och inget skript.
+// CSS-klass och inget skript. De öppna affärerna står inte här utan i en egen
+// tabell direkt efter den här, märkta att de inte är intäkt (Story 7.5, pipen.ts).
 import type { SteeringOverview } from '../../services/steering.js';
 import { amount, html, type Raw } from './html.js';
 
@@ -47,6 +48,5 @@ export function kostnadstackning(s: Pick<SteeringOverview, 'as_of' | 'cost' | 'c
       ${rad('Kostnad tre månader', 'Bokförd kostnad 12 mån ÷ 12 × 3', gap === null ? OKANT : amount(-(s.cost.avg_month_ore * 3), { unit: false }))}
       ${slutrad}
     </tbody></table></div>
-    <p class="harledning">Räknat ur bokförda verifikat, obetalda fakturor, aktiva abonnemang och ofakturerad tid per ${s.as_of}. ${manader}</p>
-    <p class="muted" style="font-size:12.5px;margin-top:10px">Öppna affärer räknas inte in i täckningen.</p>`;
+    <p class="harledning">Räknat ur bokförda verifikat, obetalda fakturor, aktiva abonnemang och ofakturerad tid per ${s.as_of}. ${manader}</p>`;
 }

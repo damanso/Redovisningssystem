@@ -2141,7 +2141,7 @@ describe('vägarna dit och sessionsraden (7.3 W)', () => {
     expect(sida).toContain(`<a class="btn btn--ghost btn--sm" href="/app/c/${vag.id}/affarer">Affärer →</a>`);
     const text = utanTaggar(huvudet(sida));
     expect(text.toLowerCase().split('öppna affärer')).toHaveLength(2);
-    expect(text).toContain('Öppna affärer räknas inte in i täckningen.');
+    expect(text).toContain('Inte intäkt — räknas inte in');
     expect(sida).not.toMatch(/\bLinear\b/);
   });
 

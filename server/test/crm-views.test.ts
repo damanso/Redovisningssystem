@@ -212,7 +212,10 @@ describe('styrvyn svarar på "hur ligger vi till"', () => {
 
   it('öppna affärer räknas inte in i täckningen', async () => {
     const res = await ua.get(`/app/c/${companyId}/steering`);
-    expect(res.text).toContain('Öppna affärer räknas inte in');
+    // Pipen står på egen rad med märkningen, och kostnadstäckningens gamla mening är borta (7.5).
+    expect(res.text).toContain('Öppna affärer');
+    expect(res.text).toContain('Inte intäkt — räknas inte in');
+    expect(res.text).not.toContain('Öppna affärer räknas inte in i täckningen.');
   });
 });
 

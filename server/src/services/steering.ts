@@ -12,6 +12,8 @@
 // högst upp, inte gömmas i en rapportbilaga.
 import type { PoolClient } from 'pg';
 import { assertSafeOre, type Ore } from '../domain/money.js';
+import type { DealSnapshotStatus } from '../lib/crmRules.js';
+import { openDeals } from './crmDeals.js';
 import { monthlyRevenue, recurringMonthOre } from './reports.js';
 import { unbilledTimeReport } from './timeReports.js';
 
@@ -36,6 +38,7 @@ export interface SteeringOverview {
     months_covered: number | null;
     gap_ore: number | null;
   };
+  pipeline: SteeringPipeline;
 }
 
 const round = (n: number): number => Math.round(n);
@@ -52,10 +55,49 @@ export function coverageGapOre(known3: Ore, avgCostOre: Ore): Ore | null {
   return assertSafeOre(known3 - 3 * avgCostOre);
 }
 
+/**
+ * Pipen i styrvyns svar (FR-41, A-8): de öppna affärernas läge ur
+ * affärsläsningen. I det okända läget är talen null till typen, så att ett
+ * okänt läge aldrig kan ritas som 0 kr; i lägena ok och tomt är de heltal.
+ */
+export type SteeringPipeline =
+  | { status: 'unknown'; observed_at: string | null; open_value_ore: null; open_count: null; unknown_value_count: null }
+  | { status: 'ok' | 'empty'; observed_at: string; open_value_ore: Ore; open_count: number; unknown_value_count: number };
+
+/**
+ * Sammanfattar affärsläsningen till pipen, rent. Läget kommer ur grinden i
+ * läsningen och sätts aldrig om här; utan tidpunkt finns ingen ögonblicksbild att
+ * stå för, så då är pipen okänd. Tomt läser inte listan. Summan är bara de kända
+ * värdena (epikens lydelse), och affärerna utan värde räknas för sig i stället
+ * för att läsas som noll.
+ */
+export function pipelineSummary(l: {
+  status: DealSnapshotStatus;
+  observed_at: string | null;
+  deals: readonly { value_ore: number | null }[];
+}): SteeringPipeline {
+  if (l.status === 'unknown' || l.observed_at === null) {
+    return { status: 'unknown', observed_at: l.observed_at, open_value_ore: null, open_count: null, unknown_value_count: null };
+  }
+  if (l.status === 'empty') {
+    return { status: 'empty', observed_at: l.observed_at, open_value_ore: 0, open_count: 0, unknown_value_count: 0 };
+  }
+  const known = l.deals.flatMap((d) => (d.value_ore === null ? [] : [d.value_ore]));
+  return {
+    status: 'ok',
+    observed_at: l.observed_at,
+    open_value_ore: assertSafeOre(known.reduce((s, v) => s + v, 0)),
+    open_count: l.deals.length,
+    unknown_value_count: l.deals.length - known.length,
+  };
+}
+
 export async function steeringOverview(
-  client: PoolClient, companyId: string, opts: { as_of?: string } = {},
+  client: PoolClient, companyId: string, opts: { as_of?: string; now?: Date } = {},
 ): Promise<SteeringOverview> {
-  const asOf = opts.as_of ?? new Date().toISOString().slice(0, 10);
+  const now = opts.now ?? new Date();
+  const today = now.toISOString().slice(0, 10);
+  const asOf = opts.as_of ?? today;
   const months = (await monthlyRevenue(client, companyId, asOf)).map((m) => ({
     ym: m.ym, revenue_ore: Number(m.revenue_ore), expense_ore: Number(m.expense_ore),
   }));
@@ -105,6 +147,13 @@ export async function steeringOverview(
   const unbilledOre = unbilledReport.totals.amount_ore;
   const known3 = receivablesOre + unbilledOre + recurringMonth * 3;
   const avgCost = cost12 > 0 ? round(cost12 / 12) : 0;
+  // Pipen läses efter schablonen och gapet och ingår aldrig i dem (FR-41).
+  // Ögonblicksbilden beskriver nuläget, så den läses bara när as_of är dagens
+  // datum enligt samma klocka som grinden i `openDeals`, det enda stället som
+  // avgör färskheten. En annan dag ger okänd pipe utan tidpunkt.
+  const pipeline = asOf === today
+    ? pipelineSummary(await openDeals(client, companyId, now))
+    : pipelineSummary({ status: 'unknown', observed_at: null, deals: [] });
 
   return {
     as_of: asOf,
@@ -127,5 +176,6 @@ export async function steeringOverview(
       months_covered: avgCost > 0 ? Math.round((known3 / avgCost) * 10) / 10 : null,
       gap_ore: coverageGapOre(known3, avgCost),
     },
+    pipeline,
   };
 }
