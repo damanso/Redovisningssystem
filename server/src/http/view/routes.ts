@@ -38,10 +38,11 @@ import { listaBedomningar, listaObesvaradeBegaranden, byggRapportunderlag, lasSc
   type Avtalsrytm, type Begaransrad, type Begaransvar, type Bedomningslage, type Bedomningsrad, type FrystaSiffror,
   type Kalenderreferens, type Rapportunderlag, type Scopelinje } from '../../services/uppdragBedomning.js';
 import { bedomningsperiod, INGEN_BEDOMNING_SATT, periodensBedomning, type Bedomningsperiod } from '../../lib/bedomningsrytm.js';
-import { listaScopefraser, listaSignaler, type AvgorSignalSvar, type Scopeavgorandrad, type Scopefras,
-  type Signalrad } from '../../services/uppdragSignal.js';
+import { listaScopefraser, listaSignaler, type AvgorSignalSvar, type Eskaleringsutkastrad, type Scopeavgorandrad,
+  type Scopefras, type Signalrad } from '../../services/uppdragSignal.js';
+import { signalveckor } from '../../lib/signalvecka.js';
 import { signalorsak, TILLAGGSORSAK_MAX } from '../../lib/scopeavgorande.js';
-import { listaReferenser, tillReferensvisning } from '../../services/uppdragReferens.js';
+import { listaReferenser, listaUnderlagsreferenser, tillReferensvisning } from '../../services/uppdragReferens.js';
 import { lasLeverabelregister, lasRegistertomhet, type Leverabelrad, type Registerrad } from '../../services/uppdragRegister.js';
 import type { Registertomhet } from '../../lib/registertomhet.js';
 import { LEVERABELFALT, faltvarde, type Leverabelfalt } from '../../lib/leverabelfalt.js';
@@ -3063,17 +3064,6 @@ const AVGORANDE: Record<string, { etikett: string; kind: 'ok' | 'info'; ikon: st
   utanfor: { etikett: 'Utanför', kind: 'info', ikon: '→' },
 };
 
-/**
- * Nyckelrymden följer av VAD underlaget är: ett Message-ID är ett Message-ID.
- * Vyn frågar därför bara efter sorten och id:t, och fyller nyckeln själv —
- * ett tredje textfält hade bara varit ett sätt att stava fel på en konstant.
- * Källan (vilket konto det lästes ur) är däremot ett omdöme och står som fält.
- */
-const NYCKELRYMD: Record<string, string> = {
-  mejl: 'rfc822#message-id',
-  kalender: 'icalendar#uid',
-};
-
 /** Köpostens status med samma ord som kvittolistan i Att göra. */
 const KOPOSTSTATUS: Record<string, string> = {
   pending: 'väntar i Att göra', approved: 'mottaget', rejected: 'avvisat', executed: 'utfört', failed: 'misslyckat',
@@ -3115,12 +3105,15 @@ interface Signalunderlagsvy {
   signaler: (Signalrad & { avtalsnamn: string })[];
   /** Referensen med sitt lagrade läge — underlaget ska synas. */
   underlag: Map<string, Referensvisning>;
-  /** Förifylls i "Läst ur": kontot signalen lästes ur är oftast användarens eget. */
-  epost: string;
+  /**
+   * Story 7.1: per avtal de referenser som får vara underlag, ur
+   * `listaUnderlagsreferenser` — samma regel som åtgärdens kontroll.
+   */
+  underlagsval: Map<string, Referensvisning[]>;
 }
 
 async function signalunderlag(
-  client: PoolClient, companyId: string, projectId: string, userId: string,
+  client: PoolClient, companyId: string, projectId: string,
 ): Promise<Signalunderlagsvy> {
   const p = await getProject(client, companyId, projectId) as { id: string; number: number; name: string };
   const avtal = (await listContracts(client, companyId, { project_id: projectId }))
@@ -3129,6 +3122,7 @@ async function signalunderlag(
   const fraser: (Scopefras & { avtalId: string; avtalsnamn: string })[] = [];
   const signaler: (Signalrad & { avtalsnamn: string })[] = [];
   const underlag = new Map<string, Referensvisning>();
+  const underlagsval = new Map<string, Referensvisning[]>();
   for (const a of avtal) {
     for (const f of await listaScopefraser(client, companyId, a.id)) {
       fraser.push({ ...f, avtalId: a.id, avtalsnamn: a.name });
@@ -3141,14 +3135,41 @@ async function signalunderlag(
     for (const r of await listaReferenser(client, companyId, a.id)) {
       underlag.set(r.id, tillReferensvisning(r));
     }
+    underlagsval.set(a.id, (await listaUnderlagsreferenser(client, companyId, a.id)).map(tillReferensvisning));
   }
   // Öppna först över ALLA avtal, nyast överst — samma ordning som tjänsten ger
   // per avtal, men listan här är sammanslagen och måste ordnas om.
   signaler.sort((x, y) => Number(x.avgjord !== null) - Number(y.avgjord !== null)
     || y.tand_nar.localeCompare(x.tand_nar));
 
-  const profil = await getProfile(client, userId);
-  return { projekt: p, avtal, fraser, signaler, underlag, epost: profil.email };
+  return { projekt: p, avtal, fraser, signaler, underlag, underlagsval };
+}
+
+/**
+ * Story 7.1 (FR-26, B-8): underlaget väljs bland uppdragets länkade referenser
+ * och skrivs aldrig in som ett rått id. Värdena skriver servern själv ur
+ * listan; det tomma alternativet betyder "utan underlag" vid tändningen och
+ * "signalens eget underlag" vid avgörandet, och POST-rutten utelämnar det.
+ * Varje alternativ visar referensen som överallt annars (`referensvisning`):
+ * öppningsvägen ur id:t, källan och händelsedatumet eller att det saknas.
+ * Med `formId` hör valet till ett formulär som står på annat ställe på raden,
+ * samma koppling som tilläggsfälten.
+ */
+function underlagsval(refs: Referensvisning[], vald: string | null, idag: string, formId?: string): Raw {
+  const knapp = (value: string, checked: boolean): Raw => html`<input type="radio"${formId ? html` form="${formId}"` : ''}
+      name="underlag_ref_id" value="${value}"${checked ? html` checked` : ''} style="width:auto;margin-top:3px;flex:none">`;
+  const rad = (value: string, checked: boolean, innehall: Raw | string): Raw => html`<label
+      style="display:flex;gap:9px;align-items:flex-start;padding:5px 0;font-size:13.5px">
+      ${knapp(value, checked)}<span style="min-width:0;overflow-wrap:anywhere">${innehall}</span></label>`;
+  const valdFinns = vald !== null && refs.some((r) => r.referens_id === vald);
+  return html`<fieldset style="border:0;margin:8px 0 0;padding:0;min-width:0">
+    <legend class="muted" style="padding:0;margin-bottom:2px;font-size:12.5px">Underlag</legend>
+    ${refs.length === 0
+      ? html`<p class="muted" style="margin:0 0 2px;font-size:12.5px">Uppdraget har inga länkade mejl, kalenderposter eller dokument ännu.</p>`
+      : ''}
+    ${valdFinns ? '' : rad('', true, vald === null ? 'Utan underlag' : 'Signalens underlag, som det står ovan')}
+    ${refs.map((r) => rad(r.referens_id, r.referens_id === vald, referensvisning(r, idag)))}
+  </fieldset>`;
 }
 
 /**
@@ -3207,29 +3228,43 @@ function oppenSignal(companyId: string, u: Signalunderlagsvy, s: Signalrad & { a
             spårbar för den som läser sidan — och spårbarheten är hela FR-26. */ ''}
       <p style="margin:4px 0 0;font-size:12.5px"><span class="muted">Tänd av ${s.tand_av ?? '—'} ${s.tand_nar.slice(0, 16)}</span>
         ${ref ? html` · Underlag: ${referensvisning(ref, idag)}` : ' · utan underlag'}</p>
+      ${/* Story 7.1 (FR-7, FR-42): eskaleringen står under signalens text,
+            utanför avgörformuläret — utkastet med mailto-reserven, skälet till
+            att det saknas, eller knappen utan textfält. */ ''}
+      ${s.eskalering
+        ? eskaleringsblock(s.eskalering)
+        : s.eskalerad_nar
+          ? html`<p class="muted" style="margin:6px 0 0;font-size:12.5px">eskalerad före eskaleringsutkasten, inget utkast finns</p>`
+          : html`<form method="post" action="/app/c/${companyId}/projects/${u.projekt.id}/signaler" style="margin:8px 0 0">
+              <input type="hidden" name="handling" value="eskalera">
+              <input type="hidden" name="signal_id" value="${s.id}">
+              <button class="btn btn--ghost btn--sm" type="submit" aria-label="Eskalera ”${s.fras}” till styrgruppen">Eskalera till styrgruppen</button>
+            </form>`}
+      ${/* Story 7.1: avgörandet vilar på ett underlag som David väljer bland
+            avtalets referenser, med signalens eget förvalt. Valet står före
+            knapparna i dokumentet, som tilläggsfälten: man väljer, och svarar sedan. */ ''}
+      ${underlagsval(u.underlagsval.get(s.contract_id) ?? [], s.underlag_ref_id, idag, tillaggForm)}
       ${tillaggsfalt(companyId, tillaggForm, signalorsak(s.fras))}
     </div>
     ${/* Två likvärdiga knappar, ingen förvald: svaret ska komma ur omdömet.
-          Utanför bär tilläggsfältens formulär — men förblir ETT svar, inte två
-          knappar med och utan tillägg: frågan är vad frasen betydde, inte vad
-          man vill skriva. */ ''}
-    <div class="actions">
+          Sedan Story 7.1 är de två knappar med värde i ETT formulär (undantags-
+          vyns mönster), eftersom ett radioval bara kan höra till ett formulär.
+          Tilläggsfälten följer med, men rutten läser dem bara för Utanför:
+          frågan är vad frasen betydde, inte vad man vill skriva. */ ''}
+    <form method="post" action="/app/c/${companyId}/projects/${u.projekt.id}/signaler" class="actions" style="margin:0"
+      id="${tillaggForm}">
+      <input type="hidden" name="handling" value="avgor">
+      <input type="hidden" name="signal_id" value="${s.id}">
+      <input type="hidden" name="tillagg_contract_id" value="${s.contract_id}">
       ${(['innanfor', 'utanfor'] as const).map((varde) => html`
-        <form method="post" action="/app/c/${companyId}/projects/${u.projekt.id}/signaler" style="margin:0"
-          ${varde === 'utanfor' ? html`id="${tillaggForm}"` : ''}>
-          <input type="hidden" name="handling" value="avgor">
-          <input type="hidden" name="signal_id" value="${s.id}">
-          <input type="hidden" name="avgjord" value="${varde}">
-          ${varde === 'utanfor' ? html`<input type="hidden" name="tillagg_contract_id" value="${s.contract_id}">` : ''}
-          <button class="btn btn--ghost btn--sm" type="submit"
-            aria-label="Avgör ”${s.fras}” som ${AVGORANDE[varde]!.etikett.toLowerCase()} uppdraget">${AVGORANDE[varde]!.etikett}</button>
-        </form>`)}
-    </div>
+        <button class="btn btn--ghost btn--sm" type="submit" name="avgjord" value="${varde}"
+          aria-label="Avgör ”${s.fras}” som ${AVGORANDE[varde]!.etikett.toLowerCase()} uppdraget">${AVGORANDE[varde]!.etikett}</button>`)}
+    </form>
   </div>`;
 }
 
 /** En fras ur kontraktet med sin tänd-knapp, och underlaget ett klick bort. */
-function frasrad(companyId: string, u: Signalunderlagsvy, f: Scopefras & { avtalId: string; avtalsnamn: string }): Raw {
+function frasrad(companyId: string, u: Signalunderlagsvy, f: Scopefras & { avtalId: string; avtalsnamn: string }, idag: string): Raw {
   const flera = u.avtal.length > 1;
   return html`<form method="post" action="/app/c/${companyId}/projects/${u.projekt.id}/signaler"
       style="padding:11px 16px;border-top:1px solid var(--line-2);margin:0">
@@ -3246,27 +3281,16 @@ function frasrad(companyId: string, u: Signalunderlagsvy, f: Scopefras & { avtal
       </span>
     </div>
     ${/* Ett klick är normalfallet. Den som har mejlet framme öppnar den här
-          raden och fäster det — på just den här frasen, inte på sidan. */ ''}
+          raden och väljer det — på just den här frasen, inte på sidan. Story
+          7.1: valet står bland uppdragets länkade referenser, aldrig som ett
+          inskrivet id; ett felskrivet id hade blivit ett underlag ingen kan öppna. */ ''}
     <details style="margin-top:6px">
       <summary class="muted" style="cursor:pointer;font-size:12.5px;padding:2px 0">Underlag och eskalering</summary>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px">
-        <label class="field" style="margin:0;flex:0 1 160px"><span>Underlaget är</span>
-          <select name="underlag_sort">
-            <option value="mejl">Ett mejl</option>
-            <option value="kalender">En kalenderpost</option>
-          </select></label>
-        <label class="field" style="margin:0;flex:2 1 280px"><span>Message-ID eller event-uid</span>
-          <input type="text" name="underlag_id" maxlength="200" placeholder="CAF7v2h9k@mail.gmail.com"></label>
-        <label class="field" style="margin:0;flex:1 1 200px"><span>Läst ur</span>
-          <input type="text" name="underlag_kalla" maxlength="200" value="${u.epost}"></label>
-      </div>
-      <p class="muted" style="margin:6px 0 0;font-size:12.5px">Id:t, aldrig länken. Ett id överlever att mejlet flyttas
-        och att kalenderposten döps om — en länk gör det inte, och slutar fungera utan att någon märker det.
-        Lämnas fältet tomt tänds signalen utan underlag.</p>
+      ${underlagsval(u.underlagsval.get(f.avtalId) ?? [], null, idag)}
       <label style="display:flex;gap:9px;align-items:flex-start;margin-top:9px;font-size:13.5px">
         <input type="checkbox" name="eskalera" value="ja" style="width:auto;margin-top:2px">
-        <span>Eskalera direkt — signalen stämplas som eskalerad när den tänds.
-          <span class="muted">Ingen motivering krävs; ett obligatoriskt motiv gör tröskeln till det som inte eskaleras.</span></span>
+        <span>Eskalera direkt — signalen stämplas som eskalerad och ett utkast till styrgruppen förbereds, som du läser och skickar själv.
+          <span class="muted">Ingen motivering krävs.</span></span>
       </label>
     </details>
   </form>`;
@@ -3319,7 +3343,7 @@ function signalsida(req: Request, companyId: string, u: Signalunderlagsvy, idag:
                     + 'står i koden gäller för fel kund nästa gång.',
                   vag: { mal: 'sida', bas, sida: 'kontraktet', text: 'Läs kontraktet' },
                 }, 'kort')}</div>`
-              : html`<div>${u.fraser.map((f) => frasrad(companyId, u, f))}</div>`}
+              : html`<div>${u.fraser.map((f) => frasrad(companyId, u, f, idag))}</div>`}
           </div>`
     }
     <h2 style="margin-top:18px">Avgjorda</h2>
@@ -3337,7 +3361,9 @@ function signalsida(req: Request, companyId: string, u: Signalunderlagsvy, idag:
               const senaste = s.avgoranden[s.avgoranden.length - 1];
               const tidigare = s.avgoranden.slice(0, -1).reverse();
               return html`<tr>
-              <td>”${s.fras}”${s.eskalerad_nar ? html` ${chip('Eskalerad', 'neg', '↑')}` : ''}</td>
+              <td>”${s.fras}”${s.eskalerad_nar ? html` ${chip('Eskalerad', 'neg', '↑')}` : ''}${s.eskalering
+                ? html` <a href="${mailtoLank(s.eskalering)}" target="_blank" rel="noopener">Öppna eskaleringsutkastet i din e-post</a>`
+                : ''}</td>
               ${flera ? html`<td>${s.avtalsnamn}</td>` : ''}
               <td class="code">${s.klausul ?? '—'}</td>
               <td>${signalChip(s)}${tidigare.map((a) => html`
@@ -3364,7 +3390,7 @@ viewRouter.get('/c/:companyId/projects/:projectId/signaler', page(async (req, re
   const projectId = parseApprovalId(req.params.projectId);
   const { name, medUndermeny, body } = await withTenantTransaction(userId, companyId, async (client) => {
     const company = await loadCompany(client, companyId);
-    const u = await signalunderlag(client, companyId, projectId, userId);
+    const u = await signalunderlag(client, companyId, projectId);
     // Samma villkor som undermenyn i signalsida.
     return { name: company.name, medUndermeny: u.avtal.length > 0, body: signalsida(req, companyId, u, idag) };
   });
@@ -3385,17 +3411,29 @@ viewRouter.post('/c/:companyId/projects/:projectId/signaler', page(async (req, r
   // Samma väg som AI:t skulle ha tagit om den fick — den får inte: båda
   // åtgärderna bär `kravManniska`, och här är actor 'human' (lärdom 5).
   // Tillbaka till sidan utan kvittotext: den nya raden ÄR kvittot.
+  // Story 7.1: varje handling läser en sluten lista av fält och för aldrig
+  // vidare ett id ur något annat fält. Underlaget är bara det valda
+  // `underlag_ref_id`; ett tomt val utelämnas.
+  if (falt(kropp.handling) === 'eskalera') {
+    // Story 7.1: bara signalens id, inget motiv (FR-7).
+    await runViewAction(req, res, companyId, 'eskalera_scopesignal', { signal_id: falt(kropp.signal_id) }, tillbaka);
+    return;
+  }
+  const underlagRefId = falt(kropp.underlag_ref_id);
+  const valtUnderlag: Record<string, unknown> = underlagRefId ? { underlag_ref_id: underlagRefId } : {};
   if (falt(kropp.handling) === 'avgor') {
-    // S5.2: tilläggsfälten hör till Utanför-knappens formulär. Är ALLA tomma
-    // avgörs signalen bara — det är normalfallet, och ett halvfyllt tillägg är
-    // ett fel som ska synas (zod svarar 400 och notisen står kvar på sidan)
-    // hellre än en tyst bortkastad ifyllnad.
+    const avgjord = falt(kropp.avgjord);
+    // S5.2: tilläggsfälten hör till Utanför. Är ALLA tomma avgörs signalen
+    // bara — det är normalfallet, och ett halvfyllt tillägg är ett fel som ska
+    // synas (zod svarar 400 och notisen står kvar på sidan) hellre än en tyst
+    // bortkastad ifyllnad. Sedan Story 7.1 delar knapparna formulär, och
+    // fälten läses därför bara när svaret är Utanför.
     const tak = falt(kropp.tillagg_cap_hours);
     const namn = falt(kropp.tillagg_name);
     const orsak = falt(kropp.tillagg_change_reason);
     const tillaggsfalten = [falt(kropp.tillagg_code), namn, falt(kropp.tillagg_valid_from), orsak, tak];
     const timmar = timmarUrText(tak);
-    const tillagg: Record<string, unknown> = tillaggsfalten.some((v) => v !== '')
+    const tillagg: Record<string, unknown> = avgjord === 'utanfor' && tillaggsfalten.some((v) => v !== '')
       ? {
           tillagg: {
             // Avtalet står i ett dolt fält med signalens eget avtal (`s.contract_id`),
@@ -3416,35 +3454,25 @@ viewRouter.post('/c/:companyId/projects/:projectId/signaler', page(async (req, r
       : {};
     // Den nya raden är kvittot, utom när tillägget inte köades: då säger
     // notisen det (Story 1.9, AC 6).
+    // Ett tomt val betyder signalens eget underlag, och tjänsten tar det.
     await runViewAction(req, res, companyId, 'avgor_scopesignal', {
       signal_id: falt(kropp.signal_id),
-      avgjord: falt(kropp.avgjord),
+      avgjord,
+      ...valtUnderlag,
       ...tillagg,
     }, tillbaka, tillaggetsAvvikelse);
     return;
   }
 
-  // Underlaget skickas bara med när ett id faktiskt står i fältet. En tom ruta
-  // betyder "jag har inget underlag just nu" — inte en referens utan pekare.
-  const sort = falt(kropp.underlag_sort);
-  const externId = falt(kropp.underlag_id);
-  const underlag: Record<string, unknown> = externId && Object.hasOwn(NYCKELRYMD, sort)
-    ? {
-        underlag: {
-          sort,
-          extern_id: externId,
-          extern_nyckel: NYCKELRYMD[sort]!,
-          extern_kalla: falt(kropp.underlag_kalla),
-        },
-      }
-    : {};
+  // Ett tomt val betyder "jag har inget underlag just nu" — inte en referens
+  // utan pekare.
   const klausul = falt(kropp.klausul);
   await runViewAction(req, res, companyId, 'tand_scopesignal', {
     contract_id: falt(kropp.contract_id),
     fras: falt(kropp.fras),
     ...(klausul ? { klausul } : {}),
     ...(kropp.eskalera ? { eskalera: true } : {}),
-    ...underlag,
+    ...valtUnderlag,
   }, tillbaka);
 }));
 
@@ -4323,10 +4351,49 @@ function kortBedomning(companyId: string, l: Uppdragslage, idag: string): Raw {
     kropp, farskhetsrad([direktFarskhet(l.farskhet.bedomning, idag)]));
 }
 
+/**
+ * Story 7.1: eskaleringens väg för en öppen signal på Läget. Med utkast står
+ * länken till Davids e-post, eskalerad utan utkast säger varför inget finns, och
+ * annars, på ett aktivt uppdrag, en knapp utan textfält: eskaleringen kräver
+ * ingen motivering (FR-7). Formuläret postar till Läget, som begäran om ny
+ * bedömning, så ingen ny rutt behövs.
+ */
+function lagetsEskalering(companyId: string, l: Uppdragslage, s: Signalrad): Raw | '' {
+  if (s.eskalering) {
+    return html` ${chip('Eskalerad', 'neg', '↑')}
+      <a href="${mailtoLank(s.eskalering)}" target="_blank" rel="noopener">Öppna eskaleringsutkastet i din e-post</a>`;
+  }
+  if (s.eskalerad_nar) {
+    return html` ${chip('Eskalerad', 'neg', '↑')}
+      <span class="muted" style="font-size:12.5px">eskalerad före eskaleringsutkasten, inget utkast finns</span>`;
+  }
+  if (l.uppdrag.status !== 'active') return '';
+  return html`<form method="post" action="/app/c/${companyId}/projects/${l.uppdrag.project_id}/laget" style="margin:4px 0 0">
+      <input type="hidden" name="handling" value="eskalera">
+      <input type="hidden" name="signal_id" value="${s.id}">
+      <button class="btn btn--ghost btn--sm" type="submit" aria-label="Eskalera ”${s.fras}” till styrgruppen">Eskalera till styrgruppen</button>
+    </form>`;
+}
+
 function kortSignaler(companyId: string, l: Uppdragslage, idag: string): Raw {
   const flera = l.avtal.length > 1;
   const bas = `/app/c/${companyId}/projects/${l.uppdrag.project_id}`;
   const oppna = l.avtal.reduce((n, a) => n + a.oppna_signaler.length, 0);
+  // Story 7.1 (FR-7, Davids svar 2026-09-03): veckans signaler samlas till
+  // torsdagsmötet. Ordet ”avgjorda” står först efter listan.
+  const veckorna = (a: Uppdragslage['avtal'][number]): Raw => {
+    const v = signalveckor(a.oppna_signaler, idag);
+    return html`<p class="muted" style="margin:10px 16px 2px;font-size:12.5px">Tas upp på torsdagsmötet
+        <time datetime="${v.nasta_tillfalle}">${dagrubrik(v.nasta_tillfalle)}</time>.
+        Du kan också eskalera en signal direkt till styrgruppen, utan motivering. Eskaleringen förbereder ett utkast
+        som du läser och skickar själv.</p>
+      ${v.veckor.map((vecka) => html`<p style="margin:12px 16px 0;font-size:12.5px;font-weight:550">Vecka ${
+        String(vecka.vecka)} · tända ${vecka.mandag}–${vecka.sondag}</p>
+        <ul style="margin:4px 16px 2px;padding-left:20px;font-size:13px">
+          ${vecka.signaler.map((s) => html`<li style="margin-bottom:6px">”${s.fras}”
+            ${s.klausul ? html`<span class="code">${s.klausul}</span>` : ''}${lagetsEskalering(companyId, l, s)}</li>`)}
+        </ul>`)}`;
+  };
   const kropp = html`${l.avtal.map((a) => html`${avtalsrubrik(a.contract_name, flera)}
     ${a.oppna_signaler.length === 0 && a.avgjorda_signaler === 0
       ? verifieratTomt('laget_signaler_inga', {
@@ -4341,12 +4408,9 @@ function kortSignaler(companyId: string, l: Uppdragslage, idag: string): Raw {
             forklaring: `${String(a.avgjorda_signaler)} avgjorda står i historiken.`,
             vag: { mal: 'sida', bas, sida: 'signaler', text: 'Öppna signalerna' },
           }, 'kort')
-          : html`<ul style="margin:10px 16px 2px;padding-left:20px;font-size:13px">
-              ${/* Öppna först — en obesvarad signal är ett ärende, en avgjord är
+          : html`${/* Öppna först — en obesvarad signal är ett ärende, en avgjord är
                     historik, och en lista som blandar dem lär läsaren att inte titta. */ ''}
-              ${a.oppna_signaler.map((s) => html`<li style="margin-bottom:3px">”${s.fras}”
-                ${s.klausul ? html`<span class="code">${s.klausul}</span>` : ''}</li>`)}
-            </ul>
+            ${veckorna(a)}
             ${a.avgjorda_signaler === 0
               ? ''
               : html`<p class="muted" style="margin:2px 16px 2px;font-size:12.5px">Därtill ${
@@ -4498,6 +4562,24 @@ function utkastblock(u: Nejutkast, markor: string): Raw {
   </div>`;
 }
 
+/**
+ * Story 7.1 (FR-42, B-5): eskaleringens utkast till styrgruppen, i samma form
+ * som nej-utkastet. Skickhandlingen är en mailto-länk till Davids egen
+ * e-postklient; inget skickas härifrån, och blocket säger aldrig att något är
+ * skickat. Den här reserven står kvar när Hermes lagt utkastet i utkastmappen.
+ */
+function eskaleringsblock(e: Eskaleringsutkastrad): Raw {
+  return html`<div data-eskaleringsutkast data-traffyta style="margin:10px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-sm)">
+    <p style="margin:0;font-size:13px;font-weight:550">Eskaleringsutkast till styrgruppen</p>
+    <p style="margin:6px 0 0;font-size:14px;overflow-wrap:anywhere">Till: ${e.mottagare ?? 'saknas — kontraktets eskalering har ingen giltig e-postadress, så du fyller i mottagaren i din e-post'}</p>
+    <p style="margin:4px 0 0;font-size:14px;overflow-wrap:anywhere">Ämne: ${e.amne}</p>
+    <p style="margin:6px 0 0;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere">${e.text}</p>
+    <p class="muted" style="margin:6px 0 0;font-size:12.5px">Referensen ${e.markor} i ämnet är det som gör att utskicket känns igen. Låt den stå kvar.</p>
+    <p style="margin:8px 0 0"><a class="btn btn--ghost btn--sm" href="${mailtoLank(e)}" target="_blank" rel="noopener">Öppna utkastet i din e-post</a></p>
+    <p class="muted" style="margin:6px 0 0;font-size:12.5px">Du läser och skickar själv från din e-post. Inget skickas härifrån.</p>
+  </div>`;
+}
+
 /** Samma logg som Övrigt: beslutets spår är läsning, med panelens egen färskhet. */
 function beslutspanelen(companyId: string, l: Uppdragslage, idag: string): Raw {
   const etiketter: Record<string, string> = {
@@ -4639,6 +4721,14 @@ viewRouter.post('/c/:companyId/projects/:projectId/laget', page(async (req, res)
       // Ett tomt valfritt fält utelämnas i stället för att skickas som "".
       ...(kommentar ? { kommentar } : {}),
     }, tillbaka, begaransAvvikelse);
+    return;
+  }
+  // Story 7.1: eskaleringen av en tänd signal, utan motivering (FR-7), genom
+  // samma rutt. `eskalera_scopesignal` bär `kravManniska`, och här är actor 'human'.
+  if (kropp.handling === 'eskalera') {
+    await runViewAction(req, res, companyId, 'eskalera_scopesignal', {
+      signal_id: typeof kropp.signal_id === 'string' ? kropp.signal_id.trim() : '',
+    }, tillbaka);
     return;
   }
   // Texten skickas OTRIMMAD med flit: en blank ruta ska mötas av tjänstens egna

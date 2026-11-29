@@ -30,15 +30,22 @@
 // andra greppet, och först där föds avtalsdelen och signalens
 // `ledde_till_part_id`. Sedan Story 1.9 köas tillägget en gång per signal, i
 // någon status, och orsaken byggs av `tillaggsorsak` (B-8).
+//
+// Story 7.1 lade en sjätte: **en eskalering fryser ett utkast till styrgruppen
+// i samma transaktion som stämpeln**, och David läser och skickar det själv.
+// `frysEskaleringsutkast` är den enda koden som skriver utkasten; redovisningen
+// skickar dem aldrig (FR-42).
 import type { PoolClient } from 'pg';
 import { kanonisktReferensId } from '../lib/referens.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
 import { arUpprepatAvgorande, signalorsak, tillaggsorsak } from '../lib/scopeavgorande.js';
+import { byggEskaleringsutkast } from '../lib/eskaleringsutkast.js';
 import type { Actor } from '../http/middleware/authenticate.js';
 import { writeAudit } from './auditService.js';
 import { createApproval } from './approvals.js';
+import { nextDocumentNumber } from './accounting/numbering.js';
 import type { UpsertContractPartInput } from './contracts.js';
-import { skapaReferens, type Referenssort } from './uppdragReferens.js';
+import { kravUnderlagsreferens, skapaReferens, type Referenssort } from './uppdragReferens.js';
 
 /**
  * Exakt CHECK-villkorets två värden (0068 och 0081). Tystnaden är det tredje
@@ -69,6 +76,8 @@ export interface TandSignalInput {
   klausul?: string;
   eskalera?: boolean;
   underlag?: Signalunderlag;
+  /** Story 7.1: en av avtalets länkade referenser, prövad med `kravUnderlagsreferens`. */
+  underlag_ref_id?: string;
 }
 
 /**
@@ -90,6 +99,11 @@ export interface AvgorSignalInput {
    * tvingat fram ett sådant vid varje avgörande.
    */
   tillagg?: Tillaggsindata;
+  /**
+   * Story 7.1: underlaget avgörandet vilar på, valt bland avtalets länkade
+   * referenser. Utelämnat betyder signalens eget underlag.
+   */
+  underlag_ref_id?: string;
 }
 
 /**
@@ -130,7 +144,30 @@ export interface Signalrad {
   created_at: string;
   /** Alla avgöranden i löpnummerordning. De tidigare ska gå att läsa (FR-7, FR-8). */
   avgoranden: Scopeavgorandrad[];
+  /**
+   * Story 7.1: eskaleringens frysta utkast, eller null. En signal som
+   * eskalerades före eskaleringsutkasten har stämpeln men inget utkast.
+   */
+  eskalering: Eskaleringsutkastrad | null;
 }
+
+/**
+ * Eskaleringens utkast som det står i `uppdrag_eskaleringsutkast` (Story 7.1),
+ * läst ordagrant: inget byggs om vid läsning.
+ */
+export interface Eskaleringsutkastrad {
+  utkast_id: string;
+  /** null när kontraktets eskalering inte var en giltig e-postadress. */
+  mottagare: string | null;
+  amne: string;
+  text: string;
+  markor: string;
+  /** När utkastet frystes, i UTC med mikrosekunder (samma form som arbetslistan). */
+  byggd_nar: string;
+}
+
+/** Bolagets nummerserie för eskaleringsutkastens markörer, skild från nej-utkastens. */
+export const ESKALERINGSSERIE = 'uppdrag_eskaleringsutkast';
 
 /** Tilläggets köpost i avgörandets svar. */
 export interface Tillaggsgodkannande {
@@ -167,6 +204,16 @@ const KOLUMNER = `s.id, s.contract_id, s.fras, s.klausul, s.tand_av, s.tand_nar:
 const AVGORANDEKOLUMNER = `a.id, a.signal_id, a.lopnummer, a.avgorande, a.avgjort_av,
                            a.avgjort_nar::text, a.underlag_ref_id, a.tillagg_approval_id,
                            a.overford, a.created_at::text`;
+
+// Eskaleringsutkastets kolumner med aliaset `e`, i `Eskaleringsutkastrad`s form.
+const UTKASTKOLUMNER = `e.signal_id, e.id::text AS utkast_id, e.utkast->>'mottagare' AS mottagare,
+                        e.utkast->>'amne' AS amne, e.utkast->>'text' AS text, e.markor,
+                        to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS byggd_nar`;
+
+/** Fält för fält, så att svaret bär exakt radtypens nycklar. */
+const tillUtkastrad = (r: Eskaleringsutkastrad): Eskaleringsutkastrad => ({
+  utkast_id: r.utkast_id, mottagare: r.mottagare, amne: r.amne, text: r.text, markor: r.markor, byggd_nar: r.byggd_nar,
+});
 
 /**
  * Avtalet måste finnas i BOLAGET. Den sammansatta främmande nyckeln
@@ -241,11 +288,15 @@ export async function tandSignal(
   await kravAvtal(client, companyId, input.contract_id);
   // Underlaget löses FÖRE signalraden: faller referensen (en url i stället för
   // ett id) ska ingen signal ha hunnit tändas på ett underlag som inte finns.
-  const underlagRefId = input.underlag
-    ? await underlagsreferens(client, companyId, input.contract_id, input.underlag)
-    : null;
+  // En vald referens (Story 7.1) skriver ingen referensrad och ändrar inte den
+  // valda; signalen får det id kontrollen returnerar.
+  const underlagRefId = input.underlag_ref_id !== undefined
+    ? await kravUnderlagsreferens(client, companyId, input.contract_id, input.underlag_ref_id)
+    : input.underlag
+      ? await underlagsreferens(client, companyId, input.contract_id, input.underlag)
+      : null;
   const tandAv = await inloggadSom(client, userId);
-  const res = await client.query<Omit<Signalrad, 'avgjord' | 'avgoranden'>>(
+  const res = await client.query<Omit<Signalrad, 'avgjord' | 'avgoranden' | 'eskalering'>>(
     `INSERT INTO uppdrag_scopesignal AS s
        (company_id, contract_id, fras, klausul, tand_av, underlag_ref_id, eskalerad_nar)
      VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7::boolean THEN now() ELSE NULL END)
@@ -253,7 +304,109 @@ export async function tandSignal(
     [companyId, input.contract_id, input.fras, input.klausul ?? null,
       tandAv, underlagRefId, input.eskalera === true],
   );
-  return { ...res.rows[0]!, avgjord: null, avgoranden: [] };
+  const signal = res.rows[0]!;
+  // Story 7.1: stämpeln och utkastet i samma transaktion. Faller frysningen
+  // rullas signalen tillbaka med den.
+  const eskalering = input.eskalera === true
+    ? await frysEskaleringsutkast(client, companyId, userId, signal.id)
+    : null;
+  return { ...signal, avgjord: null, avgoranden: [], eskalering };
+}
+
+/**
+ * Fryser eskaleringens utkast (Story 7.1, FR-42, B-5) — den enda koden som
+ * skriver i `uppdrag_eskaleringsutkast`. Anropas i samma transaktion som
+ * stämpeln `eskalerad_nar`, av `tandSignal` och `eskaleraSignal`.
+ *
+ * Mottagaren är kontraktets eskalering när den är en e-postadress, och texten är
+ * en fast mall med signalens egna värden (`lib/eskaleringsutkast`). Löpnumret tas
+ * sist, så att ett fel före aldrig förbrukar ett nummer, och den unika markören
+ * per bolag är sista försvarslinjen. Auditraden bär id och koder, aldrig frasen
+ * eller texten (STATUS.md lärdom 10).
+ */
+async function frysEskaleringsutkast(
+  client: PoolClient, companyId: string, userId: string, signalId: string,
+): Promise<Eskaleringsutkastrad> {
+  // Varje avtal hör till ett uppdrag (0064: `project_id` NOT NULL med sammansatt
+  // nyckel), så markören har alltid uppdragets nummer.
+  const res = await client.query<{
+    contract_id: string; fras: string; klausul: string | null; underlag_ref_id: string | null; datum: string;
+    eskalering: string | null; projektnummer: number;
+  }>(
+    `SELECT s.contract_id, s.fras, s.klausul, s.underlag_ref_id, s.tand_nar::date::text AS datum,
+            c.godkannare_eskalering AS eskalering, p.number AS projektnummer
+       FROM uppdrag_scopesignal s
+       JOIN contracts c ON c.id = s.contract_id AND c.company_id = s.company_id
+       JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
+      WHERE s.id = $1 AND s.company_id = $2`,
+    [signalId, companyId],
+  );
+  const signal = res.rows[0];
+  if (!signal) throw new NotFoundError('uppdrag_scopesignal');
+
+  let underlag: { sort: Referenssort; titel: string | null; handelse_datum: string | null } | null = null;
+  if (signal.underlag_ref_id !== null) {
+    const ref = await client.query<{ sort: Referenssort; titel: string | null; handelse_datum: string | null }>(
+      `SELECT r.sort, r.titel_vid_lankning AS titel, r.handelse_datum::text AS handelse_datum
+         FROM uppdrag_referens r WHERE r.id = $1 AND r.company_id = $2`,
+      [signal.underlag_ref_id, companyId],
+    );
+    underlag = ref.rows[0] ?? null;
+  }
+
+  const lopnummer = await nextDocumentNumber(client, companyId, ESKALERINGSSERIE);
+  const { utkast, markor } = byggEskaleringsutkast({
+    projektnummer: Number(signal.projektnummer), lopnummer, datum: signal.datum,
+    fras: signal.fras, klausul: signal.klausul, underlag, eskalering: signal.eskalering,
+  });
+  const rad = await client.query<Eskaleringsutkastrad & { signal_id: string }>(
+    `INSERT INTO uppdrag_eskaleringsutkast AS e (company_id, contract_id, signal_id, utkast, markor)
+     VALUES ($1, $2, $3, $4::jsonb, $5)
+     RETURNING ${UTKASTKOLUMNER}`,
+    [companyId, signal.contract_id, signalId, JSON.stringify(utkast), markor],
+  );
+  const eskalering = tillUtkastrad(rad.rows[0]!);
+
+  await writeAudit(client, {
+    companyId,
+    userId,
+    action: 'uppdrag.scope_eskalerad',
+    entityType: 'uppdrag_eskaleringsutkast',
+    entityId: eskalering.utkast_id,
+    details: { signal_id: signalId, markor },
+  });
+  return eskalering;
+}
+
+/**
+ * Eskalerar en redan tänd signal till styrgruppen (Story 7.1, FR-7, FR-42):
+ * stämpeln och ett fryst utkast, utan motiv. Radlåset serialiserar två samtidiga
+ * eskaleringar av samma signal, och en signal som redan är eskalerad ger 409
+ * `redan_eskalerad` utan att något skrivs — också en som eskalerades före
+ * eskaleringsutkasten, eftersom ett utkast bara fryses i eskaleringens egen
+ * transaktion. Ett grannbolags signal svarar "finns inte".
+ */
+export async function eskaleraSignal(
+  client: PoolClient, companyId: string, userId: string, input: { signal_id: string },
+): Promise<Signalrad> {
+  const res = await client.query<{ id: string; contract_id: string; eskalerad_nar: string | null }>(
+    `SELECT id, contract_id, eskalerad_nar::text FROM uppdrag_scopesignal
+      WHERE id = $1 AND company_id = $2 FOR UPDATE`,
+    [input.signal_id, companyId],
+  );
+  const signal = res.rows[0];
+  if (!signal) throw new NotFoundError('uppdrag_scopesignal');
+  if (signal.eskalerad_nar !== null) {
+    throw new ConflictError('redan_eskalerad', 'Signalen är redan eskalerad. En eskalering till ger inget nytt utkast.');
+  }
+  await client.query(
+    'UPDATE uppdrag_scopesignal SET eskalerad_nar = now() WHERE id = $1 AND company_id = $2',
+    [signal.id, companyId],
+  );
+  await frysEskaleringsutkast(client, companyId, userId, signal.id);
+  const signalrad = (await lasSignalrader(client, companyId, signal.contract_id)).find((s) => s.id === signal.id);
+  if (!signalrad) throw new NotFoundError('uppdrag_scopesignal');
+  return signalrad;
 }
 
 /**
@@ -343,8 +496,8 @@ async function koaTillagget(
 export async function avgorSignal(
   client: PoolClient, companyId: string, userId: string, actor: Actor, input: AvgorSignalInput,
 ): Promise<AvgorSignalSvar> {
-  // Radlåset serialiserar två samtidiga avgöranden av samma signal. Avtalet och
-  // underlaget kommer ur den låsta raden, aldrig ur indata.
+  // Radlåset serialiserar två samtidiga avgöranden av samma signal. Avtalet
+  // kommer ur den låsta raden, aldrig ur indata; ett valt underlag prövas mot det.
   const signalres = await client.query<{ id: string; contract_id: string; fras: string; underlag_ref_id: string | null }>(
     `SELECT id, contract_id, fras, underlag_ref_id FROM uppdrag_scopesignal
       WHERE id = $1 AND company_id = $2 FOR UPDATE`,
@@ -353,6 +506,13 @@ export async function avgorSignal(
   const signal = signalres.rows[0];
   if (!signal) throw new NotFoundError('uppdrag_scopesignal');
 
+  // Story 7.1: ett valt underlag prövas mot den låsta signalens avtal. Det valda
+  // är id:t kontrollen returnerar (aldrig indatats stavning), annars signalens
+  // eget underlag; samma värde jämförs och skrivs.
+  const underlagRefId = input.underlag_ref_id !== undefined
+    ? await kravUnderlagsreferens(client, companyId, signal.contract_id, input.underlag_ref_id)
+    : signal.underlag_ref_id;
+
   const senasteres = await client.query<{ avgorande: string; underlag_ref_id: string | null; lopnummer: number }>(
     `SELECT avgorande, underlag_ref_id, lopnummer FROM uppdrag_scopeavgorande
       WHERE company_id = $1 AND signal_id = $2 ORDER BY lopnummer DESC LIMIT 1`,
@@ -360,7 +520,7 @@ export async function avgorSignal(
   );
   const senaste = senasteres.rows[0] ?? null;
   // Före varje skrivning, också före tilläggets köpost.
-  if (arUpprepatAvgorande(senaste, { avgorande: input.avgjord, underlag_ref_id: signal.underlag_ref_id })) {
+  if (arUpprepatAvgorande(senaste, { avgorande: input.avgjord, underlag_ref_id: underlagRefId })) {
     throw new ConflictError(
       'redan_avgjord',
       'Signalen är redan avgjord så, på samma underlag. Samma val en gång till skapar ingen ny rad.',
@@ -398,7 +558,7 @@ export async function avgorSignal(
      VALUES ($1, $2, $3, $4, $5, $6, now(), $7, $8)
      RETURNING ${AVGORANDEKOLUMNER}`,
     [companyId, signal.contract_id, signal.id, (senaste?.lopnummer ?? 0) + 1, input.avgjord, userId,
-      signal.underlag_ref_id, tillagg && !tillagg.redan_koad ? tillagg.id : null],
+      underlagRefId, tillagg && !tillagg.redan_koad ? tillagg.id : null],
   );
   const rad: Scopeavgorandrad = { ...radres.rows[0]!, avgjort_av_namn: await inloggadSom(client, userId) };
 
@@ -510,7 +670,7 @@ export async function listaSignaler(
 async function lasSignalrader(
   client: PoolClient, companyId: string, contractId: string,
 ): Promise<Signalrad[]> {
-  const signaler = await client.query<Omit<Signalrad, 'avgoranden'>>(
+  const signaler = await client.query<Omit<Signalrad, 'avgoranden' | 'eskalering'>>(
     `SELECT ${KOLUMNER}, sa.avgorande AS avgjord
        FROM uppdrag_scopesignal s
        LEFT JOIN LATERAL (
@@ -536,7 +696,16 @@ async function lasSignalrader(
     lista.push(a);
     perSignal.set(a.signal_id, lista);
   }
-  return signaler.rows.map((s) => ({ ...s, avgoranden: perSignal.get(s.id) ?? [] }));
+  // Story 7.1: högst ett utkast per signal (`UNIQUE (company_id, signal_id)`).
+  const utkast = await client.query<Eskaleringsutkastrad & { signal_id: string }>(
+    `SELECT ${UTKASTKOLUMNER} FROM uppdrag_eskaleringsutkast e
+      WHERE e.company_id = $1 AND e.contract_id = $2`,
+    [companyId, contractId],
+  );
+  const utkastPerSignal = new Map(utkast.rows.map((e) => [e.signal_id, tillUtkastrad(e)]));
+  return signaler.rows.map((s) => ({
+    ...s, avgoranden: perSignal.get(s.id) ?? [], eskalering: utkastPerSignal.get(s.id) ?? null,
+  }));
 }
 
 /**

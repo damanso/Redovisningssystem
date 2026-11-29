@@ -198,6 +198,56 @@ export async function listaReferenser(
 }
 
 // ---------------------------------------------------------------------------
+// Signalens underlag (Story 7.1, FR-7/FR-26)
+// ---------------------------------------------------------------------------
+
+/**
+ * Vilka av uppdragets referenser som får vara en signals underlag, med aliaset
+ * `r`. Regelns enda plats: listan som formuläret visar och kontrollen som
+ * åtgärden gör läser båda det här fragmentet, så det som visas och det som
+ * godtas kan inte glida isär. Alla tre sorterna ingår (ett dokument kan bära
+ * det som sades), utom registerkopians köposter, som är repots egen utskrift,
+ * och referenser som svepet funnit utanför spärrmappen.
+ */
+export const UNDERLAGSVILLKOR = `r.extern_nyckel IS DISTINCT FROM 'registerkopia' AND r.status <> 'utanfor_sparr'`;
+
+/**
+ * Avtalets valbara underlag, nyast händelse först och saknat datum sist.
+ * Skriver ingenting och läser bara referensernas egna kolumner (NFR-6).
+ */
+export async function listaUnderlagsreferenser(
+  client: PoolClient, companyId: string, contractId: string,
+): Promise<Referensrad[]> {
+  const res = await client.query<Referensrad>(
+    `SELECT ${KOLUMNER} FROM uppdrag_referens r
+      WHERE r.company_id = $1 AND r.contract_id = $2 AND ${UNDERLAGSVILLKOR}
+      ORDER BY r.handelse_datum DESC NULLS LAST, r.created_at, r.id`,
+    [companyId, contractId],
+  );
+  return res.rows;
+}
+
+/**
+ * Den valda referensen måste stå i avtalets lista. Svaret är radens eget id,
+ * och anroparen använder det i stället för indatats sträng: `UuidSchema`
+ * godtar versaler, och upprepningsspärren jämför id:n ur databasen. Ett
+ * grannbolags referens döljs av RLS och av villkoret på bolaget och får samma
+ * svar som en referens som inte finns.
+ */
+export async function kravUnderlagsreferens(
+  client: PoolClient, companyId: string, contractId: string, referensId: string,
+): Promise<string> {
+  const res = await client.query<{ id: string }>(
+    `SELECT r.id::text AS id FROM uppdrag_referens r
+      WHERE r.company_id = $1 AND r.contract_id = $2 AND r.id = $3 AND ${UNDERLAGSVILLKOR}`,
+    [companyId, contractId, referensId],
+  );
+  const rad = res.rows[0];
+  if (!rad) throw new BadRequestError('underlag_okant', 'Underlaget är inte en av uppdragets länkade referenser.');
+  return rad.id;
+}
+
+// ---------------------------------------------------------------------------
 // Verifiera referens (KRAV-4)
 // ---------------------------------------------------------------------------
 

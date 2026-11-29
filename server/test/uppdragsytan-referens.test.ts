@@ -482,7 +482,7 @@ describe('Story 3.1 · skrivvägen', () => {
     expect(a.status, JSON.stringify(a.body)).toBe(400);
     expect(a.body.error).toBe('validation_error');
     const b = await bF.ua.post(`/app/c/${bF.id}/projects/${ilt.projektId}/signaler`).type('form').send({
-      handling: 'tand', contract_id: ilt.contractId, fras: 'kan ni även', underlag_sort: 'mejl', underlag_id: 'utan-snabel-a', underlag_kalla: 'gmail:prov',
+      handling: 'tand', contract_id: ilt.contractId, fras: 'kan ni även', underlag_ref_id: 'utan-snabel-a',
     });
     expect(b.status, JSON.stringify(b.body)).toBe(302);
     expect(notis(b.headers.location)).toContain('formuläret');

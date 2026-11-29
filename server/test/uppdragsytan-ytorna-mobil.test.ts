@@ -702,8 +702,9 @@ describe('MB telefonen, scope och bedömning', () => {
     await medSida(MOBIL, async (page) => {
       await oppna(page, V11);
       await ingenSidledsrullning(page, `${V11.namn} före`);
+      // Story 7.1: Innanför är en knapp med värde i avgörandets gemensamma formulär.
       const knapp = page.locator(
-        `main form:has(input[name="signal_id"][value="${signalS}"]):has(input[name="avgjord"][value="innanfor"]) button`);
+        `main form:has(input[name="signal_id"][value="${signalS}"]) button[name="avgjord"][value="innanfor"]`);
       await minst44(knapp, 'Innanför');
       const r = await skicka(page, knapp);
       expect(r).toEqual({ metod: 'POST', status: 302, sista: 200, adress: V11.vag });
