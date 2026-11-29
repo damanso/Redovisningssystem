@@ -23,9 +23,13 @@
 //     människa är exakt det oläst tak som aldrig varnar.
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { z } from 'zod';
 import type { Actor } from '../http/middleware/authenticate.js';
-import { BadRequestError, NotFoundError } from '../lib/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
 import { buildAllowlistedUpdate } from '../lib/updateBuilder.js';
+import { safeText } from '../lib/validation.js';
+import { kanonisktReferensId, referensFormFel } from '../lib/referens.js';
+import { KONTRAKTSDOKUMENT_NYCKEL } from '../lib/kontraktsdokument.js';
 import {
   lasUtkastfragor, parseLeveranskontrakt, ROTKOD, STYRNINGSKOD,
   type Datumprecision, type Leveranskontrakt,
@@ -35,7 +39,7 @@ import { forslagsunderlag } from '../lib/forslagsunderlag.js';
 import { writeAudit } from './auditService.js';
 import { createApproval } from './approvals.js';
 import { createContract, getContractUsage, skrivBaselineversion } from './contracts.js';
-import { koaRegisterkopia } from './uppdragReferens.js';
+import { koaRegisterkopia, skapaReferens } from './uppdragReferens.js';
 // Importcykeln uppdragImport → uppdragSvep → uppdragUndantag → approvalSummary →
 // uppdragImport är ofarlig i ESM så länge inget importerat namn läses på modulnivå.
 import { UTKASTFRAGENYCKEL, upsertSvepvarden } from './uppdragSvep.js';
@@ -146,10 +150,28 @@ export async function skapaUppdrag(
 // importera_leveranskontrakt
 // ---------------------------------------------------------------------------
 
+/**
+ * Avtalets handling i Drive (Story 6.4, FR-38, FR-36): ett file-id, aldrig en
+ * adress. Id:t görs kanoniskt och prövas som `SkapaReferensSchema` gör, så att
+ * en url eller en sökväg fälls med 400 innan något läses, och uppslaget, cachen
+ * och referensen får samma id. Revisionen bär ett fryst kontrakt och aldrig ett
+ * utkast; det prövas mot texten i importen.
+ */
+export const KontraktsdokumentindataSchema = z.object({
+  extern_id: safeText(200),
+  extern_kalla: safeText(200),
+  revision: z.number().int().nonnegative().safe().optional(),
+  titel: safeText(500).optional(),
+}).strict().superRefine((v, ctx) => {
+  const fel = referensFormFel('drive', kanonisktReferensId('drive', v.extern_id));
+  if (fel) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['extern_id'], message: fel });
+}).transform((v) => ({ ...v, extern_id: kanonisktReferensId('drive', v.extern_id) }));
+
 export interface ImporteraLeveranskontraktInput {
   contract_id: string;
   kontraktstext: string;
   manifest?: Kontraktsmanifest;
+  dokument?: z.infer<typeof KontraktsdokumentindataSchema>;
 }
 
 /** En avtalsdel som importen VILL se — jämförs mot raden som redan finns. */
@@ -373,6 +395,55 @@ export async function lasForslagsunderlag(
   };
 }
 
+/** Utfallet av länkningen, i importens svar: aldrig ett tyst påstående om en version. */
+interface Dokumentlankning {
+  referens_id: string;
+  /** Skapades referensen nu, eller fanns den redan? */
+  ny: boolean;
+  /** Är referensen en kontraktsversion (nyckelrymden och en fryst revision)? */
+  version: boolean;
+  /** Den lagrade revisionen, som aldrig skrivs om (0093). */
+  revision: number | null;
+}
+
+/**
+ * Länkar det frysta kontraktets handling som en kontraktsversion (Story 6.4,
+ * FR-36), under avtalslåset som importen redan tagit. Uppslaget är
+ * överlämningens (`overlamningsreferens`): kopieposter är aldrig handlingar.
+ *
+ * Referensens unikhet tillåter en rad per fil och avtal i alla nyckelrymder.
+ * Finns filen redan skrivs därför ingenting: en fil som är länkad som till
+ * exempel en överlämnad handling blir ingen version, och en fryst version
+ * behåller sin revision. Svaret säger vilket det blev.
+ */
+async function lankaKontraktsdokument(
+  client: PoolClient, companyId: string, contractId: string,
+  dokument: NonNullable<ImporteraLeveranskontraktInput['dokument']>, revision: number,
+): Promise<Dokumentlankning> {
+  const fanns = (await client.query<{ id: string; status: string; extern_nyckel: string | null; revision: number | null }>(
+    `SELECT id, status, extern_nyckel, revision FROM uppdrag_referens
+      WHERE company_id = $1 AND contract_id = $2 AND sort = 'drive' AND extern_id = $3
+        AND extern_nyckel IS DISTINCT FROM 'registerkopia'`,
+    [companyId, contractId, dokument.extern_id],
+  )).rows[0];
+  if (fanns?.status === 'utanfor_sparr') {
+    throw new ConflictError('utanfor_sparr', 'filen ligger enligt svepet utanför uppdragets spärrmapp och kan inte länkas');
+  }
+  if (fanns) {
+    return {
+      referens_id: fanns.id, ny: false,
+      version: fanns.extern_nyckel === KONTRAKTSDOKUMENT_NYCKEL && fanns.revision !== null,
+      revision: fanns.revision,
+    };
+  }
+  const skapad = await skapaReferens(client, companyId, {
+    contract_id: contractId, sort: 'drive', extern_id: dokument.extern_id,
+    extern_nyckel: KONTRAKTSDOKUMENT_NYCKEL, extern_kalla: dokument.extern_kalla,
+    titel_vid_lankning: dokument.titel, revision,
+  });
+  return { referens_id: skapad.id, ny: true, version: true, revision };
+}
+
 export async function importeraLeveranskontrakt(
   client: PoolClient, companyId: string, userId: string, actor: Actor, input: ImporteraLeveranskontraktInput,
 ): Promise<Record<string, unknown>> {
@@ -381,6 +452,15 @@ export async function importeraLeveranskontrakt(
   const olast = olastaFormer(kontrakt);
   if (olast.length > 0) {
     throw new BadRequestError('kontrakt_olasbart', `${olast.map((f) => OLASTA[f]).join('; ')}. Ingenting skrevs.`, { olast });
+  }
+  // Story 6.4, FR-36: en kontraktsversion bär sin revision, och ett levande
+  // utkast har ingen. Båda felen är anropets och fälls innan något skrivs.
+  if (input.dokument?.revision !== undefined && kontrakt.kontrakt_tillstand === 'utkast') {
+    throw new BadRequestError('dokument_revision_i_utkast',
+      'ett utkast har ingen fryst version — revisionen skickas när kontraktet är fryst');
+  }
+  if (input.dokument && input.dokument.revision === undefined && kontrakt.kontrakt_tillstand === 'fryst') {
+    throw new BadRequestError('dokument_revision_saknas', 'en fryst kontraktsversion bär sin revision i Drive (FR-36)');
   }
   const underlag = forslagsunderlag(kontrakt, input.manifest ?? null, avtal);
   const forslag = {
@@ -403,6 +483,12 @@ export async function importeraLeveranskontrakt(
         fragor: utkastfragor.map((rubrik) => ({ rubrik })),
         source_file_id: avtal.source_file_id,
         kontraktstext_sha256: createHash('sha256').update(input.kontraktstext, 'utf8').digest('hex'),
+        // Story 6.4: förhandlingsutkastets dokument i Drive står i cachen och
+        // aldrig som referens. Ett utkast har ingen fryst revision, och en
+        // referens hade hindrat samma fil från att bli en version när den fryses.
+        ...(input.dokument ? {
+          dokument: { extern_id: input.dokument.extern_id, extern_kalla: input.dokument.extern_kalla, titel: input.dokument.titel ?? null },
+        } : {}),
       },
       kalla: 'importera_leveranskontrakt',
     }], 'kontrakt_utkastfragor');
@@ -417,6 +503,11 @@ export async function importeraLeveranskontrakt(
   // Davids nej. Radlåset på avtalet serialiserar två samtidiga importer, och
   // uppslaget sker före INSERT i stället för att en krock fångas (lärdom 2).
   await client.query('SELECT id FROM contracts WHERE id = $1 AND company_id = $2 FOR UPDATE', [input.contract_id, companyId]);
+  // Story 6.4: versionen länkas före uppslaget av köposten, så att en ny fil
+  // till samma text också länkas när baselinen redan är köad.
+  const dokument = input.dokument?.revision !== undefined
+    ? { dokument: await lankaKontraktsdokument(client, companyId, input.contract_id, input.dokument, input.dokument.revision) }
+    : {};
   const befintlig = (await client.query<{ id: string; status: string }>(
     `SELECT id, status FROM action_approvals
       WHERE company_id = $1 AND action = 'satt_baseline'
@@ -425,15 +516,21 @@ export async function importeraLeveranskontrakt(
       ORDER BY created_at, id LIMIT 1`,
     [companyId, input.contract_id, input.kontraktstext, input.manifest === undefined ? null : JSON.stringify(input.manifest)],
   )).rows[0];
-  if (befintlig) return { ...svar, approval_id: befintlig.id, redan_koad: true, kostatus: befintlig.status };
+  if (befintlig) return { ...svar, approval_id: befintlig.id, redan_koad: true, kostatus: befintlig.status, ...dokument };
 
-  const koad = await createApproval(client, companyId, userId, actor, 'satt_baseline', input);
+  // Köpostens indata är källan och inget mer: `satt_baseline`s strikta schema
+  // fäller annars köposten vid godkännandet, och dokumentet är redan länkat.
+  const koindata: Record<string, unknown> = {
+    contract_id: input.contract_id, kontraktstext: input.kontraktstext,
+    ...(input.manifest !== undefined ? { manifest: input.manifest } : {}),
+  };
+  const koad = await createApproval(client, companyId, userId, actor, 'satt_baseline', koindata);
   await writeAudit(client, {
     companyId, userId, action: 'action.approval_requested',
     entityType: 'approval', entityId: koad.id,
     details: { action: 'satt_baseline', actor },
   });
-  return { ...svar, approval_id: koad.id, redan_koad: false };
+  return { ...svar, approval_id: koad.id, redan_koad: false, ...dokument };
 }
 
 /** Den tidigare importskrivningen, körd av `approveAction` i samma tenanttransaktion. */

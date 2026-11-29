@@ -51,7 +51,7 @@ import {
 import {
   ContractDraftSchema, createContractFromDraft, extractContractDraftFromFile,
 } from '../services/contractExtraction.js';
-import { importeraLeveranskontrakt, sattBaseline, skapaUppdrag } from '../services/uppdragImport.js';
+import { KontraktsdokumentindataSchema, importeraLeveranskontrakt, sattBaseline, skapaUppdrag } from '../services/uppdragImport.js';
 import { begarNyBedomning, sattBedomning, sattBedomningsankare, BEDOMNINGSLAGEN } from '../services/uppdragBedomning.js';
 import { lasLeverabelregister } from '../services/uppdragRegister.js';
 import { lasKontraktsyta } from '../services/uppdragKontrakt.js';
@@ -1801,6 +1801,7 @@ export const ACTIONS: readonly ActionDef<never>[] = [
         // tolkningen sker i den rena parsern `lib/leveranskontrakt.ts`.
         kontraktstext: safeText(200_000),
         manifest: KontraktsmanifestSchema.optional(),
+        dokument: KontraktsdokumentindataSchema.optional(),
       })
       .strict(),
     handler: (ctx, i) => importeraLeveranskontrakt(ctx.client, ctx.companyId, ctx.userId, ctx.actor, i as never),

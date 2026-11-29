@@ -47,7 +47,8 @@ import type { Registertomhet } from '../../lib/registertomhet.js';
 import { LEVERABELFALT, faltvarde, type Leverabelfalt } from '../../lib/leverabelfalt.js';
 import { NASTA_TEXT, type Nastaleverans } from '../../lib/nastaLeverans.js';
 import { GODKANNANDEKANALER, type Godkannandekanal } from '../../services/uppdragStatus.js';
-import { lasKontraktsyta, lasKontraktsparter, type LastaKontraktsparter, type Kontraktsyta, type Scopelinjerad } from '../../services/uppdragKontrakt.js';
+import { lasKontraktsdokument, lasKontraktsyta, lasKontraktsparter, type LastaKontraktsparter, type Kontraktsyta, type Scopelinjerad } from '../../services/uppdragKontrakt.js';
+import { klausulvagar, type Klausulvag } from '../../lib/kontraktsdokument.js';
 import { SCOPELINJESORTER, type Scopelinjelage, type Scopelinjesort } from '../../lib/leveranskontrakt.js';
 import { beslutsplats, beskrivHandling } from '../../services/uppdragBeslut.js';
 import { TimmarSchema } from '../../lib/beslutsunderlag.js';
@@ -123,6 +124,9 @@ import { lasvardesdel, lasvardesFarskhet, nivapanel, ofordeladUppdrag, svepvarde
 import { golvmarkering, troskelnsFarskhet, troskelregel, utanEgenRamLista } from './uppdragTroskel.js';
 import { prognosplatsHtml } from './uppdragPrognos.js';
 import { ofullstandigtUnderlag, registretsTomlage, saknasIUnderlaget, verifieratTomt } from './uppdragTomhet.js';
+import {
+  klausullank, kontraktsrytmpanel, leveranskartapanel, utkastpanel, verbattribut, versionspanel,
+} from './uppdragKontraktet.js';
 import { kostnadstackning } from './kostnadstackning.js';
 
 // En väg in för varje fångstmening i tomlägen och hintar (FR-31): de fem ytorna
@@ -3732,7 +3736,7 @@ const tillstandChip = (t: Kontraktsyta['contract']['kontrakt_tillstand']): Raw =
 function dokumentpanel(companyId: string, y: Kontraktsyta, idag: string): Raw {
   const d = y.dokument;
   const tomt = d.source_file_id === null && d.referenser.length === 0;
-  return html`<section class="panel" style="margin-top:16px" aria-labelledby="dok-${y.contract.id}">
+  return html`<section class="panel" style="margin-top:16px"${verbattribut('veta-var')} aria-labelledby="dok-${y.contract.id}">
     <div class="panel__head"><h2 id="dok-${y.contract.id}">Vägen till dokumentet</h2>
       ${tomt ? chip('Ingen pekare', 'warn', '!') : chip(String(d.referenser.length + (d.source_file_id ? 1 : 0)), 'muted')}</div>
     <div class="panel__body">
@@ -3950,15 +3954,24 @@ function parterpanel(y: Kontraktsyta, idag: string): Raw {
   </section>`;
 }
 
-/** Ett avtal: läget, vägen dit, det som gäller, tilläggen och scopelinjen. */
+/**
+ * Ett avtal: vägen dit, versionerna eller utkastets frågor, det som gäller,
+ * tilläggen, leveranskartan, rytmen, parterna och scopelinjen (Story 6.4). Ett
+ * utkast har varken en fryst version eller ett register, så de panelerna ritas
+ * bara för ett fryst avtal.
+ */
 function kontraktsavsnitt(companyId: string, y: Kontraktsyta, flera: boolean, idag: string): Raw {
+  const utkast = y.contract.kontrakt_tillstand === 'utkast';
   return html`${flera
       ? html`<h2 style="margin:22px 0 0">${y.contract.name}
           <span style="font-weight:400"> ${tillstandChip(y.contract.kontrakt_tillstand)}</span></h2>`
       : ''}
     ${dokumentpanel(companyId, y, idag)}
+    ${utkast ? utkastpanel(companyId, y, idag) : versionspanel(companyId, y, idag)}
     ${gallandepanel(y, idag)}
     ${tillaggspanel(y, idag)}
+    ${utkast ? '' : leveranskartapanel(companyId, y, idag)}
+    ${kontraktsrytmpanel(y, idag)}
     ${parterpanel(y, idag)}
     ${scopelinjepanel(companyId, y.contract.project_id, y.contract.id, y.scopelinje, y.scopelinje_lage, undefined,
       lasvardesFarskhet(y.varden.scopelinje, 'scopelinjen', idag))}`;
@@ -4184,7 +4197,7 @@ function kortForbrukning(companyId: string, l: Uppdragslage, idag: string): Raw 
 }
 
 /** Story 4.3, FR-45: läsning i avtalets ordning, ingen prioritering eller formulär. */
-function nastaLeveransblock(bas: string, contractId: string, n: Nastaleverans): Raw {
+function nastaLeveransblock(bas: string, contractId: string, n: Nastaleverans, klausul?: Klausulvag): Raw {
   if (n.lage === 'ingen') {
     if (n.orsak === 'tomt_register') return html``;
     // Story 6.3: formen `kort` bär marginalen, så omslaget har ingen egen stil här.
@@ -4197,6 +4210,7 @@ function nastaLeveransblock(bas: string, contractId: string, n: Nastaleverans): 
     <p style="margin:4px 0 0"><span class="code">${n.kod}</span> ${n.namn.text} ${statusChip(n.status)} <span class="muted">${NASTA_TEXT.kallor.registret}</span></p>
     <p style="margin:4px 0 0">Avtalat slut: ${n.datum.text} <span class="muted">${NASTA_TEXT.kallor.baselinen}</span></p>
     <p style="margin:4px 0 0">Acceptanskriterium: ${n.acceptanskriterium.text} <span class="muted">${NASTA_TEXT.kallor.registret}</span></p>
+    <p style="margin:4px 0 0">Klausul: ${klausul?.klausul ? klausullank(klausul) : html`<span class="muted">${LUCKTEXT.klausul.vad}</span>`} <span class="muted">${NASTA_TEXT.kallor.kontraktet}</span></p>
     <p style="margin:4px 0 0">Mottagare: ${n.mottagare.text} <span class="muted">${n.mottagare.markning}</span></p>
     <p style="margin:4px 0 0">Revision: ${n.revision.text} <span class="muted">${NASTA_TEXT.kallor.registret}</span></p>
     <p class="muted" style="margin:6px 0 0;font-size:12.5px">${n.ordning} <a href="${bas}/leveranserna">Öppna Leveranserna</a>.</p>
@@ -4219,7 +4233,8 @@ function kortLeverabler(companyId: string, l: Uppdragslage, idag: string): Raw {
                 döljer vilka som står stilla. */ ''}
           ${a.leverabler.map((r) => html`<span style="display:inline-flex;align-items:baseline;gap:6px">${
             statusChip(r.lage)}<strong>${String(r.antal)}</strong></span>`)}
-        </div>${a.nasta_leverans.varde === null ? '' : nastaLeveransblock(bas, a.contract_id, a.nasta_leverans.varde)}`}`;
+        </div>${a.nasta_leverans.varde === null ? '' : nastaLeveransblock(bas, a.contract_id, a.nasta_leverans.varde,
+          a.klausuler.find((k) => a.nasta_leverans.varde?.lage === 'nasta' && k.kod === a.nasta_leverans.varde.kod))}`}`;
   })}`;
   return faktakort('kort-leverabler', 'Leverabler per läge',
     totalt === 0 ? chip('Inget register', 'warn', '!') : chip(`${String(totalt)} leverabler`, 'muted'),
@@ -4939,6 +4954,7 @@ interface Leveransavtal {
   parter: LastaKontraktsparter;
   /** Story 6.3: varför registret är tomt, eller null när det har rader — samma värde som Läget. */
   tomhet: Registertomhet | null;
+  klausuler: Klausulvag[];
 }
 
 interface Leveransunderlag {
@@ -4966,11 +4982,16 @@ async function leveransunderlag(
       rader: await lasLeverabelregister(client, companyId, { contract_id: contractId }),
       parter: await lasKontraktsparter(client, companyId, contractId),
       tomhet: null,
+      klausuler: [],
     });
   }
   // Story 6.3: orsaken läses av samma funktion som Lägets läsväg, en gång för alla avtal.
   const tomheter = await lasRegistertomhet(client, companyId, avtal.map((a) => a.contractId));
-  for (const a of avtal) a.tomhet = tomheter.get(a.contractId) ?? null;
+  const dokument = await lasKontraktsdokument(client, companyId, avtal.map((a) => a.contractId));
+  for (const a of avtal) {
+    a.tomhet = tomheter.get(a.contractId) ?? null;
+    a.klausuler = klausulvagar(a.rader, dokument.get(a.contractId)?.versioner ?? []);
+  }
   return { projekt, avtal, epost: (await getProfile(client, userId)).email };
 }
 
@@ -4988,9 +5009,10 @@ function dagarILaget(dagar: number): string {
 const saknatFalt = (vad: string): Raw => html`<span class="muted">${vad}</span>`;
 
 /** Enda vägen från en registerrad till en cell i båda lägena (FR-39). */
-function faltinnehall(rad: Leverabelrad, falt: Leverabelfalt): Raw {
+function faltinnehall(rad: Leverabelrad, falt: Leverabelfalt, klausul?: Klausulvag): Raw {
   const v = faltvarde(rad, falt);
   if (v.lage === 'saknas') return saknatFalt(v.text);
+  if (falt === 'klausul' && klausul !== undefined) return klausullank(klausul);
   if (falt === 'kod') return html`<strong class="code">${v.varde}</strong>`;
   if (falt === 'status') return statusChip(String(v.varde));
   if (falt === 'dagar_i_laget') return html`${dagarILaget(Number(v.varde))}`;
@@ -5025,11 +5047,12 @@ function grupperaPerLage<R extends Leverabelrad>(rader: readonly R[]): Map<strin
  * stället för av ett villkor här: ett kort ska inte behöva veta var i kolumnen
  * det står för att se rätt ut.
  */
-function leverabelkort(bas: string, contractId: string, r: Leverabelrad, parter: LastaKontraktsparter, epost: string): Raw {
+function leverabelkort(bas: string, contractId: string, r: Leverabelrad, parter: LastaKontraktsparter, epost: string,
+  klausul: Klausulvag | undefined): Raw {
   return html`<li class="leverabelkort">
     <dl style="margin:0">${LEVERABELFALT.map(({ falt, rubrik }) => html`
       <dt style="font-size:12.5px;color:var(--ink-3);margin-top:6px">${rubrik}</dt>
-      <dd style="margin:1px 0 0;overflow-wrap:anywhere">${faltinnehall(r, falt)}</dd>`)}</dl>
+      <dd style="margin:1px 0 0;overflow-wrap:anywhere">${faltinnehall(r, falt, klausul)}</dd>`)}</dl>
     ${leverabelhandgrepp(bas, contractId, r, parter, epost)}
   </li>`;
 }
@@ -5138,7 +5161,7 @@ function leverabelhandgrepp(bas: string, contractId: string, r: Leverabelrad, pa
 /** En statuskolumn: läget i huvudet, leverablerna som kort under det. */
 function bradkolumn(
   bas: string, contractId: string, lage: string, rader: readonly Registerrad[], parter: LastaKontraktsparter, epost: string,
-  idag: string,
+  idag: string, klausuler: readonly Klausulvag[],
 ): Raw {
   const id = `kol-${lage}-${contractId}`;
   // Story 6.1: alla rader i ett svar har samma källa och lästid, så kolumnen
@@ -5150,7 +5173,7 @@ function bradkolumn(
       ${rader.length === 0
         ? html`<p class="muted" style="margin:10px 14px 12px;font-size:13px">Ingen leverabel står här.</p>`
         : html`<ul style="list-style:none;margin:0;padding:2px 14px 12px">
-            ${rader.map((r) => leverabelkort(bas, contractId, r, parter, epost))}
+            ${rader.map((r) => leverabelkort(bas, contractId, r, parter, epost, klausuler.find((k) => k.kod === r.kod)))}
           </ul>
           ${lasvardesFarskhet(rader[0]!, 'registret', idag)}`}
     </div>
@@ -5167,7 +5190,7 @@ function bradkolumn(
  */
 function bradlage(bas: string, a: Leveransavtal, epost: string, idag: string): Raw {
   return html`<div class="brada">
-    ${[...grupperaPerLage(a.rader)].map(([lage, rader]) => bradkolumn(bas, a.contractId, lage, rader, a.parter, epost, idag))}
+    ${[...grupperaPerLage(a.rader)].map(([lage, rader]) => bradkolumn(bas, a.contractId, lage, rader, a.parter, epost, idag, a.klausuler))}
   </div>`;
 }
 
@@ -5186,8 +5209,8 @@ function tabellage(a: Leveransavtal, idag: string): Raw {
       ${/* Saknastexten kommer ur lib i båda lägena, aldrig en tom ruta. */ ''}
       <tbody>${a.rader.map((r) => html`<tr>${LEVERABELFALT.map(({ falt }) =>
         falt === 'dagar_i_laget'
-          ? html`<td class="num">${faltinnehall(r, falt)}</td>`
-          : html`<td>${faltinnehall(r, falt)}</td>`)}</tr>`)}
+          ? html`<td class="num">${faltinnehall(r, falt, a.klausuler.find((k) => k.kod === r.kod))}</td>`
+          : html`<td>${faltinnehall(r, falt, a.klausuler.find((k) => k.kod === r.kod))}</td>`)}</tr>`)}
       </tbody></table>${a.rader[0] === undefined ? '' : lasvardesFarskhet(a.rader[0], 'registret', idag)}</div>
     <p class="muted" style="margin:8px 2px 14px;font-size:12.5px">Namn, klausul, acceptanskriterium,
       uppföljningsmått och läsväg läses ur leveranskontraktet. Revision och mottagare läses ur den senaste

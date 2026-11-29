@@ -279,15 +279,16 @@ const PROVETS_VERIFIERAT_TOMT = [
   'rapporterna_ingen_bedomning', 'dokumenten_tom_mapp', 'kontraktet_inga_tillagg', 'kontraktet_inga_luckor',
   'bedomning_inga_rorelser', 'bedomning_inga_handelser', 'bedomning_inga_oplanerade', 'bedomning_ingen_historik',
   'signaler_inget_obesvarat', 'signaler_ingen_avgjord', 'uppdragslistan_inga_uppdrag',
+  'kontraktet_utkast_inga_fragor',
 ] as const;
 const PROVETS_OFULLSTANDIGT = [
   'register_inlasning_misslyckad', 'scopelinje_ej_inlast', 'troskel_ej_svept', 'dokumenten_aldrig_last',
-  'kontraktet_parter_ej_inlast', 'bedomning_kostnader_olast',
+  'kontraktet_parter_ej_inlast', 'bedomning_kostnader_olast', 'kontraktet_utkastfragor_ej_lasta',
 ] as const;
 const PROVETS_SAKNAS = [
   'inget_avtal', 'ram_saknas', 'register_ej_fryst', 'scopelinje_utkast', 'matt_inga', 'planen_inga_datum',
   'planen_inga_perioder', 'planen_inga_delar', 'kontraktet_ingen_pekare', 'kontraktet_inga_delar',
-  'bedomning_inga_delar', 'bedomning_inga_scopelinjer', 'signaler_inga_fraser',
+  'bedomning_inga_delar', 'bedomning_inga_scopelinjer', 'signaler_inga_fraser', 'kontraktet_ingen_version',
 ] as const;
 const PROVETS_SLAG: Record<string, string> = Object.fromEntries([
   ...PROVETS_VERIFIERAT_TOMT.map((id) => [id, 'verifierat_tomt']),
@@ -315,16 +316,16 @@ function ritaId(id: string, form: Tomlagesform = 'sida', mening = 'M.', senast: 
 // ---------------------------------------------------------------------------
 
 describe('TG1 ritaren och listan (ren)', () => {
-  it('TG1 a provets tre listor är dörrarnas listor, och TOMLAGEN bär 39 id med slaget ur provets lista', () => {
-    expect(PROVETS_VERIFIERAT_TOMT).toHaveLength(20);
-    expect(PROVETS_OFULLSTANDIGT).toHaveLength(6);
-    expect(PROVETS_SAKNAS).toHaveLength(13);
+  it('TG1 a provets tre listor är dörrarnas listor, och TOMLAGEN bär 42 id med slaget ur provets lista', () => {
+    expect(PROVETS_VERIFIERAT_TOMT).toHaveLength(21);
+    expect(PROVETS_OFULLSTANDIGT).toHaveLength(7);
+    expect(PROVETS_SAKNAS).toHaveLength(14);
     expect(new Set(VERIFIERAT_TOMT_ID)).toEqual(new Set(PROVETS_VERIFIERAT_TOMT));
     expect(new Set(OFULLSTANDIGT_ID)).toEqual(new Set(PROVETS_OFULLSTANDIGT));
     expect(new Set(SAKNAS_ID)).toEqual(new Set(PROVETS_SAKNAS));
     expect([...TOMHETSSLAG]).toEqual(['verifierat_tomt', 'ofullstandigt', 'saknas']);
     const nycklar = Object.keys(TOMLAGEN);
-    expect(nycklar).toHaveLength(39);
+    expect(nycklar).toHaveLength(42);
     for (const id of nycklar) {
       expect(TOMLAGEN[id as keyof typeof TOMLAGEN], id).toBe(PROVETS_SLAG[id]);
     }
@@ -885,6 +886,11 @@ describe('TG8 källtextregeln', () => {
     // `bedomning_kostnader_olast` nås inte i en rigg: rapporten ritas bara med en
     // räknad period, och de oplanerade kostnaderna läses alltid. TG1 b och d prövar det.
     fallen.add('bedomning_kostnader_olast');
+    // Kontraktets tre tomlägen från Story 6.4 prövas i kontraktslivscykelns
+    // provfil (VY c, VY d och VY m), med sina egna riggar.
+    fallen.add('kontraktet_utkast_inga_fragor');
+    fallen.add('kontraktet_utkastfragor_ej_lasta');
+    fallen.add('kontraktet_ingen_version');
     expect([...fallen].sort()).toEqual(Object.keys(TOMLAGEN).sort());
   });
 
