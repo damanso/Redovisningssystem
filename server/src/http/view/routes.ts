@@ -74,6 +74,7 @@ import { correctedEventFields, correctedOrganizationFields, parseOpenForm, corre
 import type { ProvenanceSource } from '../../services/crmProvenance.js';
 import { CAPTURE_PATHS_IN_OPERATION, contactSuggestions, DEFAULT_SILENCE_DAYS, INCLUDE_UNCONFIRMED_AI_COMMITMENTS, relationState, todayView } from '../../services/crmDerivations.js';
 import { searchCrm } from '../../services/crmMerge.js';
+import { openDeals, type OpenDeal, type OpenDeals } from '../../services/crmDeals.js';
 import { ORG_ROLLER, SFARFILTER, type SfarFilter } from '../../services/crmSfar.js';
 import {
   angraFelText, angraPrivatFlytt, flyttaTillPrivat, flyttFelText, lasPrivatFlytt, lasPrivatIntern, NYCKEL as FLYTT_NYCKEL,
@@ -7928,6 +7929,9 @@ viewRouter.get('/c/:companyId/relations/:orgId', page(async (req, res) => {
     // EN rad, inte hela bolagets aggregering — och arkiverade relationer får
     // visa sina egna tal på det kort man uttryckligen öppnat.
     const [state] = await relationState(client, companyId, { organization_id: orgId });
+    // Story 7.3: relationens öppna affärer ur samma läsning som sidan Affärer.
+    // Utan färsk ögonblicksbild är listan tom, och kortet ser ut som förut.
+    const affarer = (await openDeals(client, companyId)).deals.filter((d) => d.organization_id === o.id);
     // Kandidater för sammanslagning: alla ANDRA relationer, arkiverade
     // inräknade (en arkiverad dubblett är fortfarande en dubblett). Ingen
     // automatisk dubblettgissning — att avgöra att två rader är samma bolag är
@@ -7996,7 +8000,10 @@ viewRouter.get('/c/:companyId/relations/:orgId', page(async (req, res) => {
                  obetalt och ofakturerad tid är fakta här och gissningar i varje
                  renodlat CRM. Attio måste fråga vad affären är värd; vi vet.
                  Därför får de plats framför "antal personer", som ändå står i
-                 kortet nedanför. */ ''}
+                 kortet nedanför. De sex står alltid här. Affärsraderna sist i
+                 kortet hör inte till dem: de kommer ur ärendeplattformen genom
+                 affärscachen och står bara här när en färsk ögonblicksbild har
+                 en öppen affär för relationen (story 7.3). */ ''}
             <div class="fact"><span class="k">Senaste kontakt</span><span class="v">${
               state?.last_contact_at
                 ? html`${dayOf(state.last_contact_at)}${
@@ -8018,7 +8025,7 @@ viewRouter.get('/c/:companyId/relations/:orgId', page(async (req, res) => {
             }</span></div>
             <div class="fact"><span class="k">Öppna löften</span><span class="v">${String(oppna)}${
               (state?.overdue_commitments ?? 0) > 0 ? html` ${chip(`${state!.overdue_commitments} förfallna`, 'neg', '!')}` : ''
-            }</span></div>
+            }</span></div>${affarsfakta(companyId, affarer)}
           </div>
 
           ${/* F4: uppgifterna om bolaget — med sitt ursprung. Här, och inte i
@@ -8289,6 +8296,122 @@ viewRouter.get('/c/:companyId/relations/:orgId', page(async (req, res) => {
   });
   res.type('html').send(layout({ title: name, companyId, companyName: name, active: 'relations', objekt: objektnamn, body }).value);
 }));
+
+// ---------------------------------------------------------------------------
+// Affärer (story 7.3, FR-25, UX K12). Affärerna bor i ärendeplattformen, och
+// sidan läser dem bara genom openDeals, som läser affärscachen. Läget kommer ur
+// läsningens status och ingen annanstans: vyn räknar ingen ålder och sorterar
+// aldrig om, så en gammal ögonblicksbild kan inte visas som aktuell och okänt
+// aldrig som tomt. Inga handgrepp: plattformen äger affären, ytan renderar.
+// ---------------------------------------------------------------------------
+
+/** Lästidpunkten: den exakta tiden i attributet, husets färskhetstid i texten. */
+function lastTid(iso: string, idag: string): Raw {
+  return html`<time datetime="${iso}">${farskhetstid(iso, idag)}</time>`;
+}
+
+/** Ett fält som ärendet saknar: ordet okänt, aldrig en tom cell och aldrig ett streck. */
+const AFFAR_OKANT = html`<span class="muted">okänt</span>`;
+
+/** Den enda vägen för affärens tre nullbara fält: skede, värde och nästa steg. */
+function okantOm<T>(varde: T | null, visa: (v: T) => Raw | string): Raw | string {
+  return varde === null ? AFFAR_OKANT : visa(varde);
+}
+
+/**
+ * Länken till affärens ärende med sitt skiljetecken framför, byggd av källans
+ * grammatik i `kallLank` och skriven som i `kallrad`. En nyckel utan formen ger
+ * ingen länk och inget skiljetecken: titeln står då ensam.
+ */
+function affarsLank(companyId: string, sourceRef: string): Raw | string {
+  const lank = kallLank(companyId, { sort: 'handelse', source_system: 'linear', source_ref: sourceRef });
+  return lank
+    ? html` · <a href="${lank.href}" target="_blank" rel="noopener" aria-label="${lank.etikett}">Öppna ↗</a>`
+    : '';
+}
+
+/**
+ * En affär som tabellrad, i kolumnordningen. Titeln kapas synligt som i varje
+ * skanningslista, eftersom hela titeln står i ärendet bakom länken; nästa steg
+ * kapas aldrig, eftersom det är ett av de fyra svar sidan finns för.
+ */
+function affarsrad(companyId: string, d: OpenDeal): Raw {
+  return html`<tr>
+        <td>${kapaOrd(d.title)}${affarsLank(companyId, d.source_ref)}</td>
+        <td>${entityLink(companyId, 'relation', d.organization_id, d.organization_name)}</td>
+        <td>${okantOm(d.stage, statusChip)}</td>
+        <td class="num">${okantOm(d.value_ore, kronor)}</td>
+        <td>${okantOm(d.next_step, (t) => t)}</td>
+        <td class="num">${String(d.idle_days)} dagar</td></tr>`;
+}
+
+/**
+ * Relationens öppna affärer som rader sist i första faktakortet, en per affär
+ * i läsningens ordning, med skedet, värdet och ärendelänken. Etiketten leder
+ * till sidan Affärer. En tom lista ger ingenting, så en relation utan färsk
+ * affär ser ut som förut.
+ */
+function affarsfakta(companyId: string, affarer: readonly OpenDeal[]): Raw {
+  return html`${affarer.map((d) => html`
+            <div class="fact"><span class="k"><a href="/app/c/${companyId}/affarer">Öppen affär</a></span><span class="v">${okantOm(d.stage, statusChip)} · ${okantOm(d.value_ore, kronor)}${affarsLank(companyId, d.source_ref)}</span></div>`)}`;
+}
+
+/**
+ * Sidhuvudet och ett av läsningens tre lägen. Okänt betyder att leveransen
+ * uteblev och har husets avvikelseform (`notice`); tomt är ett lugnt läge med
+ * instruktion i husets tomlägesform (`empty`). Okänt får ingen Läst-rad: en
+ * sådan rad under en gammal ögonblicksbild är just felet sidan finns för att
+ * undvika, och tidpunkten står i stället i meningen.
+ */
+function affarsvyn(companyId: string, l: OpenDeals, idag: string): Raw {
+  const huvud = html`<div class="page-head"><div>${eyebrow('Affärer')}<h1>Öppna affärer</h1>
+      <p class="lede">Affärer bor i ärendeplattformen med affärsetiketten. Här ser du dem tillsammans med relationen — ändra dem i ärendet.</p></div></div>`;
+  const aldrigLast = html`<p class="notice">Okänt — affärerna har aldrig lästs.</p>`;
+  const lastRad = (iso: string) => html`<p class="farskhet"><span>Läst ${lastTid(iso, idag)}</span></p>`;
+  switch (l.status) {
+    case 'unknown':
+      return html`${huvud}
+    ${l.observed_at === null
+      ? aldrigLast
+      : html`<p class="notice">Okänt — affärerna har inte lästs sedan ${lastTid(l.observed_at, idag)}.</p>`}`;
+    case 'empty': {
+      // Typen bär null i alla tre lägen, fast läsningen sätter tidpunkten och
+      // antalet ur samma observationsrad här. Saknas de visas okänt: vyn hittar
+      // aldrig på en tidpunkt eller ett antal.
+      if (l.observed_at === null || l.received === null) return html`${huvud}
+    ${aldrigLast}`;
+      const plattformen = destination('cases_all');
+      const adress = plattformen ? destinationsAdress(plattformen, null) : null;
+      return html`${huvud}
+    <div class="empty"><div class="big">Inga öppna affärer med affärsetiketten.</div>
+      Ett ärende blir en affär när det har etiketten <code>Affär</code>, en skedeetikett (<code>Skede: Idé</code>, <code>Skede: Dialog</code>, <code>Skede: Offert</code> eller <code>Skede: Förhandling</code>) och raderna <code>**Värde:**</code> och <code>**Nästa steg:**</code> i beskrivningen, till exempel <code>**Värde:** 120 000 kr</code> och <code>**Nästa steg:** Skicka offerten</code>.
+      ${adress ? html`<a href="${adress}">Till ärendeplattformen →</a>` : 'Ärendena ändras i ärendeplattformen.'}</div>
+    ${lastRad(l.observed_at)}`;
+    }
+    case 'ok': {
+      if (l.observed_at === null || l.received === null) return html`${huvud}
+    ${aldrigLast}`;
+      // Läsningens ordning, längst stillestånd först; vyn sorterar aldrig om.
+      // Hoppades varje affär över är svaret ändå ok, och då säger meningen hur
+      // många Hermes skickade i stället för en tom tabell.
+      return html`${huvud}
+    ${l.deals.length === 0
+      ? html`<p class="muted">Den senaste ögonblicksbilden bar ${String(l.received)} ${l.received === 1 ? 'affär' : 'affärer'}, men ingen gick att knyta till en relation.</p>`
+      : html`<div class="table-wrap"><table>
+      <thead><tr><th>Affär</th><th>Relation</th><th>Skede</th><th class="num">Värde</th><th>Nästa steg</th><th class="num">Stilla</th></tr></thead>
+      <tbody>${l.deals.map((d) => affarsrad(companyId, d))}</tbody>
+    </table></div>`}
+    ${lastRad(l.observed_at)}`;
+    }
+    default: {
+      const uttommande: never = l.status;
+      return uttommande;
+    }
+  }
+}
+
+viewRouter.get('/c/:companyId/affarer', pageFor('affarer', 'Affärer', async (client, companyId) =>
+  affarsvyn(companyId, await openDeals(client, companyId), new Date().toLocaleDateString('sv-SE'))));
 
 viewRouter.get('/c/:companyId/commitments', pageFor('commitments', 'Åtaganden', async (client, companyId, req) => {
   const filter = typeof req.query.status === 'string' && ['open', 'done', 'dropped'].includes(req.query.status)
@@ -9166,7 +9289,8 @@ viewRouter.get('/c/:companyId/steering', pageFor('steering', 'Styrning', async (
   const top = s.concentration.customers[0];
   const risk = (s.concentration.top_share_permille ?? 0) >= 500;
   return html`<div class="page-head"><div>${eyebrow('Styrning')}<h1>Hur vi ligger till</h1>
-      <p class="lede">Intäktstakt, kundkoncentration och kostnadstäckningen som schablon — räknat ur bokförda verifikat, obetalda fakturor, abonnemang och ofakturerad tid.</p></div></div>
+      <p class="lede">Intäktstakt, kundkoncentration och kostnadstäckningen som schablon — räknat ur bokförda verifikat, obetalda fakturor, abonnemang och ofakturerad tid.</p></div>
+      <div class="actions"><a class="btn btn--ghost btn--sm" href="/app/c/${companyId}/affarer">Affärer →</a></div></div>
     <div class="kpi-grid">
       ${kpiCell('Intäkt 12 mån', amount(s.revenue.total_12m_ore))}
       ${kpiCell('Takt per månad', amount(s.revenue.avg_month_ore))}

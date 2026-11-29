@@ -153,6 +153,35 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-29 — Story 7.3 (crm): affärsvyn (FR-25):**
+  Sidan *Affärer* på `/app/c/:companyId/affarer` (UX K12, registerformen)
+  läser de öppna affärerna bara genom `openDeals` och visar läsningens tre
+  lägen: okänt i husets avvikelseform (`notice`, «har aldrig lästs» eller
+  «har inte lästs sedan {tid}», aldrig en Läst-rad), tomt i tomlägesformen
+  (`empty`) med instruktionen för hur ett ärende blir en affär och länken
+  till ärendeplattformen ur navigationskontraktet (`cases_all`), och tabellen
+  Affär, Relation, Skede, Värde, Nästa steg och Stilla i läsningens ordning
+  med raden *Läst {tid}* direkt under. Ett saknat skede, värde eller nästa
+  steg står som *okänt*; titeln kapas synligt vid 15 ord, nästa steg aldrig;
+  ärendelänken byggs av `kallLank`, och tabellen staplas på telefonbredd utan
+  att något döljs. Relationssidan har raden *Öppen affär · {skede} · {värde}*
+  sist i första faktakortet vid en färsk ögonblicksbild (de sex nyckeltalen
+  orörda), och styrvyn har länken *Affärer →* i sidhuvudet. Ändrat:
+  `server/src/http/view/routes.ts`. Ingen migration, åtgärd, tabell,
+  miljövariabel eller CSS-klass, och inget nytt beroende.
+  Prov: 26 nya fall sist i `crm-deals` — H1 och L1–L6 (lägena,
+  tenant-isoleringen och den negativa kontrollen där en gammal
+  ögonblicksbild visas som aktuell), T1–T11 (tabellen), K1–K5
+  (relationssidan) och W1, W2 och D6 (vägarna och den här posten). Körda:
+  `crm-deals` `Tests 92 passed (92)`, typkontrollen ren, och grannproven i
+  Förkrav (se berättelsens Debug Log).
+  **Navigationen:** Hermes prov adresskontraktet står RÖTT (K2: rutten finns
+  i källan men inte i kontraktet) tills berättelse 7.6 har synkat menyposten
+  *Affärer* genom generatorn i Davids valv; kontraktskopian redigeras inte
+  för hand. Tills dess nås sidan från styrvyn (*Affärer →*) och från
+  relationssidan (etiketten *Öppen affär* på en relation med en öppen affär).
+  **Inte kört:** `npm run build` (inte i byggarens lista, kedjan kör det)
+  och Hermes prov (körs inte av kedjan cto).
 - **2026-11-29 — Story 6.3 (crm): likviditeten de kommande tre månaderna i styrvyn (FR-44):**
   Den nya rena vymodulen `server/src/http/view/likviditet.ts` (UX K11) ritar
   avsnittet «Likviditet de kommande tre månaderna» med nyckeltalen Första

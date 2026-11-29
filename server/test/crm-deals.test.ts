@@ -19,6 +19,14 @@
 // inte borde ge, och Idag och AI:n säger olika saker om samma relation. Lagren:
 // regeln som ren funktion, förslagen och Idag genom åtgärderna med supertest,
 // och den inloggade vyn (Idag och relationsvyn).
+//
+// Story 7.3, FR-25: affärsvyn ska besvara skede, värde, nästa steg och
+// stillestånd per affär utan att någon frågar en agent. Risken är fyra sätt att
+// visa affärerna fel: en gammal ögonblicksbild som visas som aktuell, ett
+// saknat fält som visas som tomt, okänt som ser ut som tomt, och en tabell som
+// döljer ett värde på telefonen. Lagren: den inloggade vyn med supertest
+// (sidan Affärer, raden på relationssidan och vägen från styrvyn) och rena
+// hjälpare här i filen, som var och en fäller ett planterat fel.
 import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import pg, { type QueryResultRow } from 'pg';
@@ -383,6 +391,117 @@ function idagsKort(sida: string): { id: string; skal: string }[] {
     id: /href="\/app\/c\/[^/"]+\/relations\/([^/"?#]+)"/.exec(kort)?.[1] ?? '',
     skal: /<p class="today__why">([\s\S]*?)(?:<span|<\/p>)/.exec(kort)?.[1]?.trim() ?? '',
   }));
+}
+
+type Vyagent = ReturnType<typeof supertest.agent>;
+
+/** En webbläsare inloggad som bolagets användare, som I-gruppen loggar in. */
+async function inloggad(b: Bolag): Promise<Vyagent> {
+  const ua = supertest.agent(app);
+  const login = await ua.post('/app/login').type('form').send({ email: b.user.email, password: 'mycket-hemligt-losen-123' });
+  expect(login.status, JSON.stringify(login.body)).toBe(302);
+  return ua;
+}
+
+/** Sidan Affärer som den inloggade ser den; kräver 200. */
+async function affarssidan(ua: Vyagent, bolagsId: string): Promise<string> {
+  const r = await ua.get(`/app/c/${bolagsId}/affarer`);
+  expect(r.status, r.text.slice(0, 500)).toBe(200);
+  return r.text;
+}
+
+/** Texten i sidans `<main>`, där sidans eget innehåll står; sidramen står utanför. */
+const huvudet = (sida: string): string => /<main>([\s\S]*?)<\/main>/.exec(sida)?.[1] ?? '';
+
+/** Texten utan taggar, med de smala blankstegen som vanliga och blanktecken sammanslagna. */
+const utanTaggar = (text: string): string =>
+  text.replace(/<[^>]*>/g, '').replace(/[  ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Formulärelementen som en sida utan redigeringshandgrepp aldrig har i `<main>`. */
+const HANDGREPP = ['<form', '<button', '<input', '<select', '<textarea'] as const;
+
+/** Lägenas tecken. Facit står här som literaler, aldrig ur koden som prövas. */
+const OKANT_BORJAN = 'Okänt — affärerna har ';
+const TOMT_TEXT = 'Inga öppna affärer med affärsetiketten.';
+
+/**
+ * En brist för varje tecken som sidans läge kräver och saknar, och för varje
+ * tecken från ett annat läge som står där. En gammal ögonblicksbild som visas
+ * som aktuell är en sida med tabell och *Läst* när läget ska vara okänt. Rent.
+ */
+function lagebrister(sida: string, lage: 'okant' | 'tomt' | 'rader'): string[] {
+  const main = huvudet(sida);
+  const tabellslut = main.indexOf('</table>');
+  const tecken = {
+    'okänt-texten': main.includes(OKANT_BORJAN),
+    'tomt-texten': main.includes(TOMT_TEXT),
+    'en tabell': main.includes('<table'),
+    'raden Läst': main.includes('Läst '),
+    'raden Läst efter tabellen': tabellslut >= 0 && main.slice(tabellslut).includes('Läst '),
+    'formen notice': main.includes('class="notice"'),
+    'formen empty': main.includes('class="empty"'),
+  };
+  type Tecken = keyof typeof tecken;
+  const krav: Record<typeof lage, { kraver: Tecken[]; forbjuder: Tecken[] }> = {
+    okant: { kraver: ['okänt-texten', 'formen notice'], forbjuder: ['tomt-texten', 'en tabell', 'raden Läst', 'formen empty'] },
+    tomt: { kraver: ['tomt-texten', 'formen empty', 'raden Läst'], forbjuder: ['okänt-texten', 'formen notice', 'en tabell'] },
+    rader: { kraver: ['en tabell', 'raden Läst efter tabellen'], forbjuder: ['okänt-texten', 'tomt-texten', 'formen notice', 'formen empty'] },
+  };
+  return [
+    ...krav[lage].kraver.filter((t) => !tecken[t]).map((t) => `läget ${lage} saknar ${t}`),
+    ...krav[lage].forbjuder.filter((t) => tecken[t]).map((t) => `läget ${lage} har ${t}`),
+  ];
+}
+
+/** En cell i affärstabellen: rubriken som staplingen gav den, markupen och texten. */
+interface Affarscell { etikett: string; html: string; text: string }
+
+/** Affärstabellens rader i sidans ordning, var och en som sina celler. */
+function affarsrader(sida: string): Affarscell[][] {
+  const tbody = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/.exec(huvudet(sida))?.[1] ?? '';
+  return [...tbody.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)].map((rad) =>
+    [...rad[1]!.matchAll(/<td\b([^>]*)>([\s\S]*?)<\/td>/g)].map((cell) => ({
+      etikett: /data-etikett="([^"]*)"/.exec(cell[1]!)?.[1] ?? '',
+      html: cell[2]!,
+      text: utanTaggar(cell[2]!),
+    })));
+}
+
+/** Affärstabellens kolumner i ordning. Facit som literal. */
+const AFFARSKOLUMNER = ['Affär', 'Relation', 'Skede', 'Värde', 'Nästa steg', 'Stilla'] as const;
+
+/**
+ * En brist för varje rad som inte har de sex cellerna i kolumnordningen, en
+ * cell utan text, ett saknat skede, värde eller nästa steg som visas som `—` i
+ * stället för *okänt*, och ett stillestånd som inte är *{N} dagar*. Rent.
+ */
+function radbrister(rader: readonly (readonly Affarscell[])[]): string[] {
+  const brister: string[] = [];
+  rader.forEach((rad, i) => {
+    const namn = `rad ${i + 1} (${rad[0]?.text ?? 'utan celler'})`;
+    const etiketter = rad.map((c) => c.etikett);
+    if (etiketter.join('|') !== AFFARSKOLUMNER.join('|')) brister.push(`${namn} har kolumnerna ${etiketter.join(', ')}`);
+    for (const cell of rad) {
+      if (!cell.text) brister.push(`${namn}: ${cell.etikett || 'en cell'} är tom`);
+    }
+    for (const kolumn of ['Skede', 'Värde', 'Nästa steg']) {
+      if (rad.find((c) => c.etikett === kolumn)?.text === '—') brister.push(`${namn}: ${kolumn} visas som — i stället för okänt`);
+    }
+    const stilla = rad.find((c) => c.etikett === 'Stilla')?.text ?? '';
+    if (!/^\d+ dagar$/.test(stilla)) brister.push(`${namn}: Stilla är «${stilla}»`);
+  });
+  return brister;
+}
+
+/**
+ * Raderna i relationssidans första faktakort, var och en som markupen efter
+ * `<div class="fact">`. Kortet avgränsas som i crm-design-parity: från själva
+ * kortet till första «Uppgifter» efter det, nästa korts rubrik.
+ */
+function faktaRader(sida: string): string[] {
+  const start = sida.indexOf('class="factcard"');
+  if (start < 0) return [];
+  return sida.slice(start, sida.indexOf('Uppgifter', start)).split('<div class="fact">').slice(1);
 }
 
 describe('migrationen och skedena (7.1 M)', () => {
@@ -1543,5 +1662,445 @@ describe('dokumentet (7.4 D)', () => {
     // Beslut #24: affärerna bor i ärendeplattformen, som ersatt Linear.
     expect(avsnitt).not.toMatch(/\bLinear\b/);
     expect(avsnitt).toContain('ärendeplattformen');
+  });
+});
+
+describe('affärsvyns lägen (7.3 L)', () => {
+  let aldrig: Bolag;
+  let gammal: Bolag;
+  let tomt: Bolag;
+  let farsk: Bolag;
+  let uaAldrig: Vyagent;
+  let uaGammal: Vyagent;
+  let uaTomt: Vyagent;
+  let uaFarsk: Vyagent;
+  let tomtLast: string;
+  /** Mitt på dygnet, så att datumet är detsamma i serverns tidszon som i UTC. */
+  const GAMMAL_TID = '2026-01-15T12:00:00Z';
+  const INGRESS = 'Affärer bor i ärendeplattformen med affärsetiketten. Här ser du dem tillsammans med relationen — ändra dem i ärendet.';
+  beforeAll(async () => {
+    aldrig = await bolag('affar-l73-aldrig');
+    gammal = await bolag('affar-l73-gammal');
+    tomt = await bolag('affar-l73-tomt');
+    farsk = await bolag('affar-l73-farsk');
+    expect(await synk(gammal, GAMMAL_TID, [
+      affar('linear:LOC-737', 'Gammalkund L AB', { title: 'Gammal affär ett', last_activity_at: '2026-01-10T12:00:00Z' }),
+      affar('linear:LOC-738', 'Gammalkund L AB', { title: 'Gammal affär två', last_activity_at: '2026-01-10T12:00:00Z' }),
+    ])).toMatchObject({ cached: 2, skipped: [] });
+    tomtLast = tid(1);
+    expect(await synk(tomt, tomtLast, [])).toMatchObject({ cached: 0, skipped: [] });
+    expect(await synk(farsk, tid(1), [affar('linear:LOC-739', 'Färskkund L AB', {
+      title: 'Färsk affär L', stage: 'proposal', value_ore: 100_000, next_step: 'Ring upp',
+    })])).toMatchObject({ cached: 1, skipped: [] });
+    uaAldrig = await inloggad(aldrig);
+    uaGammal = await inloggad(gammal);
+    uaTomt = await inloggad(tomt);
+    uaFarsk = await inloggad(farsk);
+  });
+
+  it('H1 sidhuvudet och ingressen ordagrant, och sidan har inga handgrepp och inget skript', async () => {
+    const sida = await affarssidan(uaAldrig, aldrig.id);
+    const main = huvudet(sida);
+    expect(main).toContain('<span class="eyebrow">Affärer</span>');
+    expect(main).toContain('<h1>Öppna affärer</h1>');
+    expect(main).toContain(`<p class="lede">${INGRESS}</p>`);
+    for (const tagg of HANDGREPP) expect(main, tagg).not.toContain(tagg);
+    expect(sida).not.toContain('<script');
+    expect(sida).not.toContain('onclick=');
+    expect(sida).not.toMatch(/\bLinear\b/);
+  });
+
+  it('L1 ingen ögonblicksbild: okänt, och affärerna har aldrig lästs', async () => {
+    const sida = await affarssidan(uaAldrig, aldrig.id);
+    expect(huvudet(sida)).toContain('<p class="notice">Okänt — affärerna har aldrig lästs.</p>');
+    expect(lagebrister(sida, 'okant')).toEqual([]);
+  });
+
+  it('L2 en ögonblicksbild från januari: okänt med tidpunkten, och ingen av dess affärer på sidan', async () => {
+    const sida = await affarssidan(uaGammal, gammal.id);
+    const main = huvudet(sida);
+    expect(utanTaggar(main)).toContain('Okänt — affärerna har inte lästs sedan ');
+    const tidpunkt = new RegExp(`<time datetime="${GAMMAL_TID}">([^<]*)</time>\\.`).exec(main);
+    expect(tidpunkt, main).not.toBeNull();
+    expect(tidpunkt![1]!.startsWith('2026-01-15'), tidpunkt![1]).toBe(true);
+    expect(sida).not.toContain('Gammal affär ett');
+    expect(sida).not.toContain('Gammal affär två');
+    expect(lagebrister(sida, 'okant')).toEqual([]);
+  });
+
+  it('L3 en färsk tom ögonblicksbild: tomt med instruktionen, länken ur kontraktet och Läst', async () => {
+    const kontrakt = JSON.parse(await readFile(new URL('../kontrakt/navigation.v1.json', import.meta.url), 'utf8')) as {
+      destinations: { id: string; canonical_url: { kind: string; value?: string } }[];
+    };
+    const arenden = kontrakt.destinations.find((d) => d.id === 'cases_all');
+    expect(arenden?.canonical_url.kind).toBe('path');
+    const adress = arenden!.canonical_url.value!;
+
+    const sida = await affarssidan(uaTomt, tomt.id);
+    const main = huvudet(sida);
+    expect(main).toContain(`<div class="empty"><div class="big">${TOMT_TEXT}</div>`);
+    const blocket = main.slice(main.indexOf('<div class="empty">'), main.indexOf('<p class="farskhet">'));
+    const text = utanTaggar(blocket);
+    for (const del of ['Affär', 'skedeetikett', 'Skede: Idé', 'Skede: Dialog', 'Skede: Offert', 'Skede: Förhandling',
+      '**Värde:** 120 000 kr', '**Nästa steg:** Skicka offerten']) {
+      expect(text, del).toContain(del);
+    }
+    expect(blocket).toContain(`href="${adress}"`);
+    for (const tagg of HANDGREPP) expect(main, tagg).not.toContain(tagg);
+    expect(sida).not.toContain('<script');
+    expect(sida).not.toContain('onclick=');
+    expect(main).toContain(`<p class="farskhet"><span>Läst <time datetime="${tomtLast}">`);
+    expect(lagebrister(sida, 'tomt')).toEqual([]);
+  });
+
+  it('L4 okänt och tomt har olika text och olika form', async () => {
+    const okanta = [huvudet(await affarssidan(uaAldrig, aldrig.id)), huvudet(await affarssidan(uaGammal, gammal.id))];
+    const tomma = huvudet(await affarssidan(uaTomt, tomt.id));
+    for (const main of okanta) {
+      expect(main).toContain('class="notice"');
+      expect(main).not.toContain('class="empty"');
+      expect(main).not.toContain(TOMT_TEXT);
+    }
+    expect(tomma).toContain('class="empty"');
+    expect(tomma).not.toContain('class="notice"');
+    expect(tomma).not.toContain('Okänt — affärerna');
+  });
+
+  it('L5 negativ kontroll: en gammal ögonblicksbild som visas som aktuell och två förväxlingar fälls', () => {
+    const sida = (main: string) => `<html><body><main>${main}</main></body></html>`;
+    const somAktuell = sida('<div class="table-wrap"><table><tbody><tr><td>Gammal affär ett</td></tr></tbody></table></div>'
+      + '<p class="farskhet"><span>Läst 2026-01-15 13:00</span></p>');
+    const tomtSomOkant = sida(`<div class="empty"><div class="big">${TOMT_TEXT}</div></div>`);
+    const okantSomTomt = sida(`<p class="notice">${OKANT_BORJAN}aldrig lästs.</p>`);
+    for (const [planterad, lage] of [[somAktuell, 'okant'], [tomtSomOkant, 'okant'], [okantSomTomt, 'tomt']] as const) {
+      const brister = lagebrister(planterad, lage);
+      expect(brister.length, planterad).toBeGreaterThan(0);
+      for (const brist of brister) expect(brist).toContain(lage);
+    }
+  });
+
+  it('L6 grannen når inte vår sida och ser bara sitt eget okända läge; vår egen sida är inte okänd', async () => {
+    const intrang = await uaAldrig.get(`/app/c/${farsk.id}/affarer`);
+    expect(intrang.status, intrang.text.slice(0, 500)).toBe(404);
+    expect(intrang.text).not.toContain('Färsk affär L');
+    const egen = await affarssidan(uaAldrig, aldrig.id);
+    expect(huvudet(egen)).toContain('Okänt — affärerna har aldrig lästs.');
+    expect(egen).not.toContain('Färsk affär L');
+    // Positiv kontroll: bolaget med den färska ögonblicksbilden visar inte okänt.
+    expect(lagebrister(await affarssidan(uaFarsk, farsk.id), 'okant').length).toBeGreaterThan(0);
+  });
+});
+
+describe('affärstabellen (7.3 T)', () => {
+  let rader: Bolag;
+  let langa: Bolag;
+  let hoppade: Bolag;
+  let uaRader: Vyagent;
+  let uaLanga: Vyagent;
+  let uaHoppade: Vyagent;
+  let observerad: string;
+  let webbplatsensAktivitet: string;
+  const relationer = new Map<string, string>();
+  const ord = (prefix: string) => Array.from({ length: 20 }, (_, i) => `${prefix}${i + 1}`);
+  const LANG_TITEL = ord('tord').join(' ');
+  const LANGT_STEG = ord('sord').join(' ');
+  /** Raden vars titel börjar med `titel`. */
+  const raden = (alla: Affarscell[][], titel: string): Affarscell[] => {
+    const rad = alla.find((r) => r[0]?.text.startsWith(titel));
+    expect(rad, `${titel}: ${JSON.stringify(alla.map((r) => r[0]?.text))}`).toBeDefined();
+    return rad!;
+  };
+  const cellen = (rad: readonly Affarscell[], kolumn: string): Affarscell => {
+    const cell = rad.find((c) => c.etikett === kolumn);
+    expect(cell, kolumn).toBeDefined();
+    return cell!;
+  };
+  beforeAll(async () => {
+    rader = await bolag('affar-t73-rader');
+    for (const namn of ['Offertkund T AB', 'Dialogkund T AB', 'Okändkund T AB']) {
+      relationer.set(namn, await relationMedKontakt(rader, namn, 48));
+    }
+    observerad = tid(1);
+    webbplatsensAktivitet = tid(960);
+    expect(await synk(rader, observerad, [
+      affar('linear:LOC-731', 'Offertkund T AB', {
+        title: 'Ny webbplats', stage: 'proposal', value_ore: 12_000_000, next_step: 'Skicka offerten', last_activity_at: webbplatsensAktivitet,
+      }),
+      affar('linear:LOC-732#2', 'Dialogkund T AB', {
+        title: 'Supportavtal', stage: 'dialogue', value_ore: 500_000, next_step: 'Boka möte', last_activity_at: tid(240),
+      }),
+      affar('linear:LOC-733', 'Okändkund T AB', { title: 'Förstudie', last_activity_at: tid(72) }),
+      affar('linear:loc-734', 'Okändkund T AB', {
+        title: 'Utan form', stage: 'idea', value_ore: 100_000, next_step: 'Ring', last_activity_at: tid(24),
+      }),
+    ])).toMatchObject({ cached: 4, skipped: [] });
+
+    langa = await bolag('affar-t73-langa');
+    expect(await synk(langa, tid(1), [affar('linear:LOC-736', 'Långkund T AB', {
+      title: LANG_TITEL, stage: 'idea', value_ore: 100_000, next_step: LANGT_STEG,
+    })])).toMatchObject({ cached: 1, skipped: [] });
+
+    // Projektkoden blir aldrig en organisation (7.1 S5): Hermes skickade en
+    // affär, och ingen gick att knyta till en relation.
+    hoppade = await bolag('affar-t73-hoppade');
+    const hoppad = await synk(hoppade, tid(1), [affar('linear:LOC-735', 'LOC-123', { title: 'Projektkodens affär' })]);
+    expect(hoppad).toMatchObject({ received: 1, cached: 0 });
+    expect(hoppad.skipped).toHaveLength(1);
+
+    uaRader = await inloggad(rader);
+    uaLanga = await inloggad(langa);
+    uaHoppade = await inloggad(hoppade);
+  });
+
+  it('T1 kolumnrubrikerna i ordning, ordagrant', async () => {
+    const main = huvudet(await affarssidan(uaRader, rader.id));
+    const thead = /<thead\b[^>]*>([\s\S]*?)<\/thead>/.exec(main)?.[1] ?? '';
+    expect([...thead.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) => utanTaggar(m[1]!))).toEqual([...AFFARSKOLUMNER]);
+  });
+
+  it('T2 en rad fält för fält: titel och ärendelänk, relationen, skedet, värdet, nästa steg och stilleståndet', async () => {
+    const fore = Date.now();
+    const sida = await affarssidan(uaRader, rader.id);
+    const efter = Date.now();
+    const rad = raden(affarsrader(sida), 'Ny webbplats');
+    const affaren = cellen(rad, 'Affär');
+    expect(affaren.text.startsWith('Ny webbplats')).toBe(true);
+    expect(affaren.html).toContain('<a href="/vy/arende/LOC-731" target="_blank" rel="noopener" '
+      + 'aria-label="Öppna ärendet i ärendeplattformen (ny flik)">Öppna ↗</a>');
+    expect(cellen(rad, 'Relation').html).toContain(`href="/app/c/${rader.id}/relations/${relationer.get('Offertkund T AB')}"`);
+    expect(cellen(rad, 'Relation').text).toBe('Offertkund T AB');
+    expect(cellen(rad, 'Skede').html).toContain(`>${SKEDEN.proposal}</span>`);
+    expect(cellen(rad, 'Värde').text).toBe('120 000 kr');
+    expect(cellen(rad, 'Nästa steg').text).toBe('Skicka offerten');
+    expect(stillestand(webbplatsensAktivitet, fore, efter).map((n) => `${n} dagar`)).toContain(cellen(rad, 'Stilla').text);
+  });
+
+  it('T3 en affär utan skede, värde och nästa steg säger okänt i de tre cellerna, och ingen cell är tom', async () => {
+    const rad = raden(affarsrader(await affarssidan(uaRader, rader.id)), 'Förstudie');
+    for (const kolumn of ['Skede', 'Värde', 'Nästa steg']) expect(cellen(rad, kolumn).text, kolumn).toBe('okänt');
+    for (const cell of rad) expect(cell.text, cell.etikett).not.toBe('');
+  });
+
+  it('T4 längst stillestånd först: 40, 10, 3 och 1 dygn', async () => {
+    const titlar = affarsrader(await affarssidan(uaRader, rader.id)).map((r) => r[0]?.text.split(' · ')[0]);
+    expect(titlar).toEqual(['Ny webbplats', 'Supportavtal', 'Förstudie', 'Utan form']);
+  });
+
+  it('T5 raden Läst står direkt efter tabellen med den skickade tidpunkten', async () => {
+    const sida = await affarssidan(uaRader, rader.id);
+    expect(huvudet(sida)).toMatch(new RegExp(`</table></div>\\s*<p class="farskhet"><span>Läst <time datetime="${observerad}">`));
+    expect(lagebrister(sida, 'rader')).toEqual([]);
+  });
+
+  it('T6 en nyckel utan formen ger titeln utan länk; en nyckel med suffix länkar utan suffixet', async () => {
+    const alla = affarsrader(await affarssidan(uaRader, rader.id));
+    const utan = cellen(raden(alla, 'Utan form'), 'Affär');
+    expect(utan.text).toBe('Utan form');
+    expect(utan.html).not.toContain('/vy/arende/');
+    expect(utan.html).not.toContain('Öppna ↗');
+    const suffix = cellen(raden(alla, 'Supportavtal'), 'Affär').html;
+    expect(suffix).toContain('href="/vy/arende/LOC-732"');
+    expect(suffix).not.toContain('#2');
+    expect(suffix).not.toContain('%232');
+  });
+
+  it('T7 på telefonbredd står varje värde med sin rubrik, och ingen regel döljer en cell eller ett tillstånd', async () => {
+    const sida = await affarssidan(uaRader, rader.id);
+    expect(huvudet(sida)).toContain('<table data-staplas');
+    const alla = affarsrader(sida);
+    expect(alla).toHaveLength(4);
+    for (const rad of alla) {
+      expect(rad.map((c) => c.etikett), rad[0]?.text).toEqual([...AFFARSKOLUMNER]);
+      for (const cell of rad) expect(cell.text, `${rad[0]?.text}: ${cell.etikett}`).not.toBe('');
+    }
+    expect(sida).toContain('content: attr(data-etikett)');
+    const stil = [...sida.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]!).join('\n')
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    const regler = [...stil.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter((m) => /table\[data-staplas\]|\.(?:notice|empty|farskhet)(?![\w-])/.test(m[1]!));
+    expect(regler.length).toBeGreaterThanOrEqual(8);
+    for (const [, valjare, kropp] of regler) {
+      expect(kropp, valjare!.trim()).not.toMatch(/display:\s*none/);
+      expect(kropp, valjare!.trim()).not.toMatch(/visibility:\s*hidden/);
+    }
+  });
+
+  it('T8 läget med rader har fyra rader, inga handgrepp, inget skript och inget Linear', async () => {
+    const sida = await affarssidan(uaRader, rader.id);
+    expect(affarsrader(sida)).toHaveLength(4);
+    for (const tagg of HANDGREPP) expect(huvudet(sida), tagg).not.toContain(tagg);
+    expect(sida).not.toContain('<script');
+    expect(sida).not.toContain('onclick=');
+    expect(sida).not.toMatch(/\bLinear\b/);
+  });
+
+  it('T9 negativ kontroll: en tom cell och ett värde som visas som streck fälls; de riktiga raderna ger inga brister', async () => {
+    const cell = (etikett: string, text: string): Affarscell => ({ etikett, html: text, text });
+    const hel = [cell('Affär', 'Planterad affär'), cell('Relation', 'Planterad AB'), cell('Skede', 'Offert'),
+      cell('Värde', '1 000 kr'), cell('Nästa steg', 'Ring'), cell('Stilla', '3 dagar')];
+    expect(radbrister([hel])).toEqual([]);
+    const utanSteg = hel.map((c) => (c.etikett === 'Nästa steg' ? cell(c.etikett, '') : c));
+    const streck = hel.map((c) => (c.etikett === 'Värde' ? cell(c.etikett, '—') : c));
+    for (const planterad of [utanSteg, streck]) expect(radbrister([planterad]).length).toBeGreaterThan(0);
+
+    const alla = affarsrader(await affarssidan(uaRader, rader.id));
+    expect(alla).toHaveLength(4);
+    expect(radbrister(alla)).toEqual([]);
+  });
+
+  it('T10 en färsk ögonblicksbild där varje affär hoppades över: meningen om antalet, ingen tom tabell, och Läst', async () => {
+    const sida = await affarssidan(uaHoppade, hoppade.id);
+    const main = huvudet(sida);
+    expect(main).toContain('<p class="muted">Den senaste ögonblicksbilden bar 1 affär, men ingen gick att knyta till en relation.</p>');
+    expect(main).not.toContain('<table');
+    expect(main).not.toContain(TOMT_TEXT);
+    expect(main).not.toContain('Okänt — affärerna');
+    expect(main).toContain('Läst ');
+    for (const tagg of HANDGREPP) expect(main, tagg).not.toContain(tagg);
+    expect(sida).not.toContain('<script');
+    expect(sida).not.toContain('onclick=');
+  });
+
+  it('T11 en titel på 20 ord visas som de 15 första och en ellips; ett nästa steg på 20 ord visas helt', async () => {
+    const rad = affarsrader(await affarssidan(uaLanga, langa.id))[0];
+    expect(rad).toBeDefined();
+    const affaren = cellen(rad!, 'Affär');
+    expect(affaren.text.startsWith(`${ord('tord').slice(0, 15).join(' ')}…`), affaren.text).toBe(true);
+    expect(affaren.text).not.toContain('tord16');
+    expect(affaren.html).toContain('href="/vy/arende/LOC-736"');
+    expect(cellen(rad!, 'Nästa steg').text).toBe(LANGT_STEG);
+  });
+});
+
+describe('affären på relationssidan (7.3 K)', () => {
+  let rel: Bolag;
+  let gammalRel: Bolag;
+  let uaRel: Vyagent;
+  let uaGammalRel: Vyagent;
+  const id = new Map<string, string>();
+  const relationssidan = async (ua: Vyagent, b: Bolag, namn: string): Promise<string> => {
+    const r = await ua.get(`/app/c/${b.id}/relations/${id.get(namn)}`);
+    expect(r.status, r.text.slice(0, 500)).toBe(200);
+    return r.text;
+  };
+  const affarsfakta = (sida: string) => faktaRader(sida).filter((rad) => rad.includes('Öppen affär'));
+  beforeAll(async () => {
+    rel = await bolag('affar-k73-relation');
+    for (const namn of ['Affärskund K AB', 'Utan affär K AB', 'Annan K AB']) id.set(namn, await relationMedKontakt(rel, namn, 48));
+    expect(await synk(rel, tid(1), [
+      affar('linear:LOC-741', 'Affärskund K AB', {
+        title: 'Ny webbplats', stage: 'proposal', value_ore: 12_000_000, next_step: 'Skicka offerten', last_activity_at: tid(960),
+      }),
+      affar('linear:LOC-742', 'Affärskund K AB', { title: 'Tillägg', last_activity_at: tid(120) }),
+      affar('linear:LOC-743', 'Annan K AB', { title: 'Annans affär', stage: 'idea', last_activity_at: tid(48) }),
+    ])).toMatchObject({ cached: 3, skipped: [] });
+
+    gammalRel = await bolag('affar-k73-gammal');
+    id.set('Gammalkund K AB', await relationMedKontakt(gammalRel, 'Gammalkund K AB', 48));
+    expect(await synk(gammalRel, tid(27), [affar('linear:LOC-744', 'Gammalkund K AB', {
+      title: 'Gammal relations affär', stage: 'proposal', value_ore: 100_000,
+    })])).toMatchObject({ cached: 1, skipped: [] });
+
+    uaRel = await inloggad(rel);
+    uaGammalRel = await inloggad(gammalRel);
+  });
+
+  it('K1 en färsk affär står sist i faktakortet med skedet, värdet och länken till ärendet', async () => {
+    const rader = affarsfakta(await relationssidan(uaRel, rel, 'Affärskund K AB'));
+    const rad = rader.find((r) => r.includes('LOC-741'));
+    expect(rad, JSON.stringify(rader)).toBeDefined();
+    expect(rad).toContain(`<a href="/app/c/${rel.id}/affarer">Öppen affär</a>`);
+    expect(rad).toContain(`>${SKEDEN.proposal}</span>`);
+    expect(utanTaggar(rad!)).toContain('120 000 kr');
+    expect(rad).toContain('href="/vy/arende/LOC-741"');
+  });
+
+  it('K2 en relation utan affär har de sex nyckeltalen orörda och ingen affärsrad', async () => {
+    const rader = faktaRader(await relationssidan(uaRel, rel, 'Utan affär K AB'));
+    expect(rader).toHaveLength(6);
+    expect(rader.filter((r) => r.includes('Öppen affär'))).toEqual([]);
+    expect(rader.map((r) => /<span class="k">([^<]*)<\/span>/.exec(r)?.[1]))
+      .toEqual(['Senaste kontakt', 'Omsättning 12 mån', 'Andel', 'Obetalt', 'Ofakturerad tid', 'Öppna löften']);
+  });
+
+  it('K3 en ögonblicksbild som är 27 timmar gammal ger ingen rad, fast affären står i cachen', async () => {
+    expect(ok(await act(gammalRel.user.token, gammalRel.id, 'crm_open_deals', {})).status).toBe('unknown');
+    expect((await cacheRader(gammalRel.id)).map((r) => r.source_ref)).toEqual(['linear:LOC-744']);
+    const rader = faktaRader(await relationssidan(uaGammalRel, gammalRel, 'Gammalkund K AB'));
+    expect(rader).toHaveLength(6);
+    expect(rader.filter((r) => r.includes('Öppen affär'))).toEqual([]);
+  });
+
+  it('K4 en affär utan skede och värde säger okänt · okänt framför länken', async () => {
+    const rad = affarsfakta(await relationssidan(uaRel, rel, 'Affärskund K AB')).find((r) => r.includes('LOC-742'));
+    expect(rad).toBeDefined();
+    expect(utanTaggar(rad!)).toContain('okänt · okänt · Öppna ↗');
+  });
+
+  it('K5 två affärer ger två rader i läsningens ordning, och en annan relations affär syns inte', async () => {
+    const sida = await relationssidan(uaRel, rel, 'Affärskund K AB');
+    const rader = affarsfakta(sida);
+    expect(rader).toHaveLength(2);
+    expect(rader[0]).toContain('LOC-741');
+    expect(rader[1]).toContain('LOC-742');
+    expect(sida).not.toContain('LOC-743');
+    expect(sida).not.toContain('Annans affär');
+    const annan = await relationssidan(uaRel, rel, 'Annan K AB');
+    expect(annan).toContain('LOC-743');
+    expect(annan).not.toContain('LOC-741');
+  });
+});
+
+describe('vägarna dit och sessionsraden (7.3 W)', () => {
+  let vag: Bolag;
+  let ua: Vyagent;
+  let kundensId: string;
+  const styrvyn = async (): Promise<string> => {
+    const r = await ua.get(`/app/c/${vag.id}/steering`);
+    expect(r.status, r.text.slice(0, 500)).toBe(200);
+    return r.text;
+  };
+  beforeAll(async () => {
+    vag = await bolag('affar-w73');
+    kundensId = await relationMedKontakt(vag, 'Vägkund W AB', 48);
+    expect(await synk(vag, tid(1), [affar('linear:LOC-745', 'Vägkund W AB', {
+      title: 'Vägens affär', stage: 'negotiation', value_ore: 2_500_000, next_step: 'Skriv avtalet',
+    })])).toMatchObject({ cached: 1, skipped: [] });
+    ua = await inloggad(vag);
+  });
+
+  it('W1 styrvyn har länken Affärer → i sidhuvudet, och öppna affärer står fortfarande en gång', async () => {
+    const sida = await styrvyn();
+    expect(sida).toContain(`<a class="btn btn--ghost btn--sm" href="/app/c/${vag.id}/affarer">Affärer →</a>`);
+    const text = utanTaggar(huvudet(sida)).toLowerCase();
+    expect(text.split('öppna affärer').length - 1).toBe(1);
+    expect(text).toContain('öppna affärer räknas inte in i täckningen.');
+    expect(sida).not.toMatch(/\bLinear\b/);
+  });
+
+  it('W2 länken från styrvyn och Öppen affär på relationssidan leder båda till sidan Affärer', async () => {
+    const franStyrvyn = /<a class="btn btn--ghost btn--sm" href="([^"]+)">Affärer →<\/a>/.exec(await styrvyn())?.[1];
+    const relation = await ua.get(`/app/c/${vag.id}/relations/${kundensId}`);
+    expect(relation.status, relation.text.slice(0, 500)).toBe(200);
+    const franRelationen = /<a href="([^"]+)">Öppen affär<\/a>/.exec(relation.text)?.[1];
+    for (const [vagen, href] of [['styrvyn', franStyrvyn], ['relationssidan', franRelationen]] as const) {
+      expect(href, vagen).toBe(`/app/c/${vag.id}/affarer`);
+      const sida = await ua.get(href!);
+      expect(sida.status, `${vagen}: ${sida.text.slice(0, 300)}`).toBe(200);
+      expect(sida.text, vagen).toContain('<h1>Öppna affärer</h1>');
+      expect(sida.text, vagen).toContain('href="/vy/arende/LOC-745"');
+    }
+  });
+
+  it('D6 exakt en post i sessionsloggen gäller Story 7.3 och nämner adresskontraktet, 7.6 och de två vägarna', async () => {
+    const status = await readFile(new URL('../../docs/STATUS.md', import.meta.url), 'utf8');
+    const logg = status.split('## Sessionslogg')[1] ?? '';
+    const poster = logg.split(/\n(?=- \*\*)/).filter((p) => p.startsWith('- **'));
+    expect(poster.length).toBeGreaterThan(1);
+    const egna = poster.filter((p) => p.split('\n')[0]!.includes('Story 7.3 (crm)'));
+    expect(egna).toHaveLength(1);
+    for (const ord of ['adresskontraktet', '7.6', 'Affärer', '/affarer', 'styrvyn', 'relationssidan']) {
+      expect(egna[0], ord).toContain(ord);
+    }
   });
 });
