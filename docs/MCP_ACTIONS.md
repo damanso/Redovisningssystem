@@ -1651,11 +1651,21 @@ idempotent, ingen backfill.
   tänds heller. En befintlig referens med samma `(sort, extern_id)` på avtalet
   **återanvänds** (läsning före skrivning): samma mejl tänder ofta två fraser,
   och utan uppslaget hade den andra fallit på `uppdrag_referens_uk`.
+- `underlag_ref_id` (valfri uuid, Story 7.1) — underlaget som en av uppdragets
+  länkade referenser, så som vyn väljer det: mejl, kalenderpost eller dokument
+  på signalens avtal, utom registerkopians köposter och referenser som svepet
+  funnit utanför spärrmappen (regeln `UNDERLAGSVILLKOR`, samma som vyns lista).
+  Ingen referensrad skrivs eller ändras. En referens utanför listan, på ett
+  annat avtal, i ett annat bolag eller som inte finns ger **400
+  `underlag_okant`**, och ingen signal tänds. Tillsammans med `underlag` ger
+  fältet **400 `validation_error`**.
 - **`tand_av` är INTE ett indatafält.** Det härleds ur den inloggade användaren
   (profilnamn, annars e-post) — samma regel som `satt_av_manniska`: ett fält
   anroparen fyller i om sig själv är ett påstående, inte ett spår.
 - Signalen föds utan avgörande: svaret har `avgjord: null` och `avgoranden: []`.
-  Tystnad blir aldrig ett ja.
+  Tystnad blir aldrig ett ja. Med `eskalera: true` bär svaret sedan Story 7.1
+  också det frysta utkastet i `eskalering` (se `eskalera_scopesignal`), annars
+  `eskalering: null`.
 
 **`avgor_scopesignal`** — "Avgör en tänd scopesignal: innanför eller utanför
 uppdraget". Indata `signal_id` + `avgjord` (`innanfor` | `utanfor`, exakt
@@ -1665,7 +1675,8 @@ signal — inklusive grannbolagets — ger **404 `not_found`**, som förut.
 
 - **Varje avgörande är en ny rad (Story 1.9, B-8)** i `uppdrag_scopeavgorande`
   (migration 0081, append-only) med löpnummer per signal, vem (`avgjort_av`)
-  och när (`avgjort_nar`), och signalens underlag (`underlag_ref_id`). Ett
+  och när (`avgjort_nar`), och underlaget avgörandet vilar på
+  (`underlag_ref_id`; sedan Story 7.1 inte alltid signalens). Ett
   avgörande skriver aldrig över det förra. Ett annat val är en rättelse som
   läggs till. Samma val på samma underlag ger **409 `redan_avgjord`** utan ny
   rad eller köpost. Ett avslutat uppdrag ger **409 `rule_violation`**.
@@ -1675,6 +1686,15 @@ signal — inklusive grannbolagets — ger **404 `not_found`**, som förut.
 - **Svaret** är signalen med `avgjord` (senaste avgörandet) och `avgoranden`
   (alla, i löpnummerordning), plus `avgorande` (raden som skrevs) och vid
   tillägg `tillagg_godkannande` med `redan_koad`.
+- `underlag_ref_id` (valfri uuid, Story 7.1) — underlaget avgörandet vilar på,
+  valt bland signalens avtals länkade referenser med samma regel som
+  `tand_scopesignal`. Utelämnat gäller signalens eget underlag, som förut. Raden
+  får referensens id som databasen har det, så ett id i versaler räknas som
+  samma underlag. Samma val på samma underlag ger **409 `redan_avgjord`**, och
+  samma val på ett annat underlag blir en ny rad. En referens utanför listan ger
+  **400 `underlag_okant`** före varje skrivning, utan rad eller köpost.
+  Prövningarnas ordning är 404, `underlag_okant`, `redan_avgjord`,
+  `signal_annat_avtal`, `orsak_saknas`.
 
 - **`tillagg` (valfritt objekt, S5.2, våg 4)** — tillägget som följde av ett
   "utanför". **Samma fält som `andra_baseline`** (obligatoriskt `valid_from`)
@@ -1712,15 +1732,50 @@ signal — inklusive grannbolagets — ger **404 `not_found`**, som förut.
   svaret säger `redan_koad: true` med den befintliga köpostens id och status.
   Signalsidan visar samma sak i sin notis, så att ifyllda tilläggsfält aldrig
   kastas tyst.
+- **Förslagets källreferens (Story 7.1, FR-26, FR-41)** är underlaget i
+  avgörandet som köade posten (`tillagg_approval_id`), inte signalens. Den står
+  i `las_undantag` (postens `kallor`) och fryses i beslutet vid ja eller nej.
+  Ett senare avgörande byter den inte. En köpost som inget avgörande köat, till
+  exempel en `andra_baseline` med `signal_id` direkt ur API:t, har signalens
+  underlag. Signalsidans tabell Avgjorda visar på samma sätt varje avgörandes
+  eget underlag, också de tidigares.
+
+**`eskalera_scopesignal`** (Story 7.1, FR-7, FR-42) — "Eskalera en tänd
+scopesignal till styrgruppen". `write` med `kravManniska`: en agent får **403
+`human_required`** före varje skrivning. Indata exakt `{ signal_id }`, **utan
+motivfält med flit** (FR-7); ett extra fält, till exempel ett motiv, ger **400
+`validation_error`**.
+
+- I en transaktion, under radlås på signalen: stämpeln `eskalerad_nar = now()`
+  och ett fryst utkast i `uppdrag_eskaleringsutkast` (migration 0102, FRYST
+  HISTORIK, append-only). Utkastet har mottagaren ur kontraktets eskalering
+  (`contracts.godkannare_eskalering`) när den är en giltig e-postadress, annars
+  null, ämnet med korrelationsmarkören `[ref U<uppdragsnummer>-E<löpnummer>]`
+  (löpnummer ur bolagets egen serie, skild från nej-utkastens `-B`) och en fast
+  text med bara signalens fras, klausul, underlag och tänddatum. Inga villkor
+  och inga löften läggs till. Auditraden `uppdrag.scope_eskalerad` bär
+  `signal_id` och markören, aldrig frasen eller texten.
+- **Svaret** är signalen med fältet `eskalering`:
+  `{ utkast_id, mottagare, amne, text, markor, byggd_nar }`.
+- En redan eskalerad signal ger **409 `redan_eskalerad`** utan att något skrivs,
+  också en signal som eskalerades före eskaleringsutkasten: ett utkast fryses
+  bara i eskaleringens egen transaktion. En okänd signal, också ett grannbolags,
+  ger **404 `not_found`**, och ett avslutat uppdrag **409 `rule_violation`**.
+- **Utkastet skickas aldrig av redovisningen.** Det står i svepets arbetslista,
+  och Hermes lägger det i Gmails utkastmapp (Story 1.20). Signalsidan och Läget
+  visar det med en `mailto:`-länk som reserv, och David läser och skickar själv.
+  `tand_scopesignal` med `eskalera: true` fryser samma utkast i samma transaktion.
 
 **Vyn:** `/app/c/:id/projects/:projectId/signaler`, undersida till uppdraget
 (knappen **Signaler** bredvid *Bedömning*). Öppna signaler ligger överst — en
 obesvarad scopefråga som läses sist blir i praktiken ett ja — och *Innanför* och
 *Utanför* är två likvärdiga knappar utan förval. Fraserna listas ur kontraktet
 med var sin **Tänd**-knapp och underlaget ett klick bort per fras (`<details>`),
-så att ett mejl aldrig kan fästas på fel fras. Nyckelrymden
-(`rfc822#message-id` / `icalendar#uid`) fyller vyn själv; David anger sorten,
-id:t och vilket konto det lästes ur. Inget `?ok=`: kvittot är den nya raden.
+så att ett mejl aldrig kan fästas på fel fras. Sedan Story 7.1 väljs underlaget
+med radioval bland uppdragets länkade referenser, med händelsedatum och
+öppningsväg, och skrivs aldrig in som ett rått id; avgörandet har samma val med
+signalens underlag förvalt. Under en öppen signal står eskaleringsutkastet med
+sin `mailto:`-länk, eller knappen *Eskalera till styrgruppen*. Inget `?ok=`: kvittot är den nya raden.
 Undantaget är ett tillägg som inte köades därför att signalen redan har ett
 förslag. Då står förslagets id och status i sidans notis (Story 1.9).
 
@@ -1732,8 +1787,8 @@ skript) och står FÖRE knapparna i dokumentet, så att den som tabbar sig fram
 inte passerar svaret innan hon vet att fälten finns. Lämnas de tomma avgörs
 signalen bara — det är normalfallet. Fylls de delvis i svarar zod 400 och
 notisen står kvar på sidan; en tyst bortkastad ifyllnad hade varit värre.
-*Innanför* bär inte fälten alls, så en ifyllnad kan aldrig råka följa med fel
-svar. Texten under fälten säger var tillägget hamnar och länkar dit
+Sedan Story 7.1 delar *Innanför* och *Utanför* formulär, och rutten läser
+fälten bara för *Utanför*, så en ifyllnad kan aldrig råka följa med fel svar. Texten under fälten säger var tillägget hamnar och länkar dit
 (**Att göra**): den nya avtalsversionen skrivs först när David godkänt den där,
 och den gamla ligger kvar. Den säger också att en signal får ett förslag, och
 att sidan säger till när tillägget därför inte köades.
@@ -1999,12 +2054,14 @@ avstått svep prövar inga förslag.
   indatat. `datum` är radens kalenderdag. Ordningen är avtalets och sedan radens
   skapandeordning.
 - `arbetslista.oppna_utkast[]` är `{ utkast_typ, utkast_id, mottagare, amne, text, markor, byggd_nar }`
-  för varje nej-utkast i bolaget, också i stängda uppdrag. Typen är
-  `'beslut' | 'eskalering' | 'rapport'`, en sluten lista, och listan bär i dag bara
-  nej-utkasten (typen beslut). Fälten kopieras ordagrant ur beslutsraden: utkastets
-  id är beslutsradens id, mottagare, ämne och text är det frysta utkastet, markören
-  är dess korrelationsmarkör, och mottagaren är null när kundkortet saknade en
-  giltig adress när nejet registrerades. Tiden är när beslutsraden skrevs, i UTC med
+  för varje nej-utkast och, sedan Story 7.1, varje eskaleringsutkast i bolaget, också i
+  stängda uppdrag. Typen är `'beslut' | 'eskalering' | 'rapport'`, en sluten lista;
+  nej-utkasten har typen beslut och eskaleringsutkasten typen eskalering, läst i
+  samma fråga. Fälten kopieras ordagrant ur den frysta raden: utkastets id är
+  beslutsradens respektive eskaleringsutkastets id, mottagare, ämne och text är det
+  frysta utkastet, markören är dess korrelationsmarkör (`-B` eller `-E`), och
+  mottagaren är null när kundkortet eller kontraktets eskalering saknade en giltig
+  adress när utkastet frystes. Tiden är när raden skrevs, i UTC med
   mikrosekunder (`YYYY-MM-DDTHH:MI:SS.ffffffZ`). Ordningen är radernas, och listan
   läses efter att mottagna beslut verkställts. Läsningen skriver ingenting, och
   svepets indata är oförändrat. Redovisningen skickar inget: Hermes lägger utkasten
@@ -2438,7 +2495,8 @@ inloggning visar scopelinjen (NFR-9).
   **`oppna_signaler`/`signalhistorik`/`avgjorda_signaler`** (`signalhistorik`
   är de avgjorda signalerna med alla sina avgöranden, Story 1.9; tilläggets
   version nås genom avgörandets `tillagg_approval_id` och
-  `beslut.registrerade[].approval_id`), **`scopelinje`** (samma rader som
+  `beslut.registrerade[].approval_id`; varje signal bär sedan Story 7.1 fältet
+  `eskalering`, det frysta eskaleringsutkastet eller null), **`scopelinje`** (samma rader som
   kontraktsytan, ur `lasScopelinjer`) och
   `scopelinje_lage: { markning, lage, saknade }` (samma funktion som
   kontraktsytan, med avtalets `contracts.kontrakt_tillstand`; Story 2.6), samt uppdragets **`koposter`** och

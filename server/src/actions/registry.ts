@@ -66,7 +66,7 @@ import { provaOvrigtKalla, registreraRyms } from '../services/uppdragOvrigt.js';
 import { lasUndantag } from '../services/uppdragUndantag.js';
 import { skrivUppdragsanteckning } from '../services/uppdragAnteckning.js';
 import {
-  avgorSignal, lankaTillaggetTillSignal, tandSignal, SIGNALAVGORANDEN, UNDERLAGSSORTER,
+  avgorSignal, eskaleraSignal, lankaTillaggetTillSignal, tandSignal, SIGNALAVGORANDEN, UNDERLAGSSORTER,
 } from '../services/uppdragSignal.js';
 import { DriveRapportSchema, hamtaDriveKo, rapporteraDriveKopia } from '../services/uppdragReferens.js';
 import { bindaKostnad } from '../services/uppdragKostnad.js';
@@ -1964,8 +1964,21 @@ export const ACTIONS: readonly ActionDef<never>[] = [
           })
           .strict()
           .optional(),
+        // Story 7.1 (FR-26): underlaget som en av uppdragets länkade
+        // referenser, valt i vyn. Tjänsten godtar id:t bara genom
+        // `kravUnderlagsreferens`; `underlag` står kvar för API-anropare.
+        underlag_ref_id: UuidSchema.optional(),
       })
-      .strict(),
+      .strict()
+      .superRefine((v, ctx) => {
+        if (v.underlag && v.underlag_ref_id) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'ange underlaget antingen som vald referens eller som id, inte båda',
+            path: ['underlag_ref_id'],
+          });
+        }
+      }),
     // `tand_av` är INTE ett fält: det härleds ur den inloggade användaren. Ett
     // indatafält hade gjort spåret till ett påstående anroparen skriver om sig
     // själv — samma lögnmöjlighet som `satt_av_manniska` finns för att utesluta.
@@ -1996,6 +2009,9 @@ export const ACTIONS: readonly ActionDef<never>[] = [
           .object({ ...AvtalsdelFalt, change_reason: TillaggsorsakSchema.optional(), valid_from: IsoDateSchema })
           .strict()
           .optional(),
+        // Story 7.1: underlaget avgörandet vilar på, valt bland uppdragets
+        // länkade referenser. Utelämnat = signalens eget underlag, som förut.
+        underlag_ref_id: UuidSchema.optional(),
       })
       .strict()
       // Ett tillägg till ett "innanför" är en självmotsägelse: låg det innanför
@@ -2015,6 +2031,20 @@ export const ACTIONS: readonly ActionDef<never>[] = [
     // ett nytt `executeAction`-anrop (1E Del 4). `actor` följer med in i
     // köposten så att kön visar vem som bad om ändringen, precis som annars.
     handler: (ctx, i) => avgorSignal(ctx.client, ctx.companyId, ctx.userId, ctx.actor, i as never),
+  }),
+  def({
+    name: 'eskalera_scopesignal',
+    title: 'Eskalera en tänd scopesignal till styrgruppen',
+    // Story 7.1: samma spärr som att tända. En eskalering är en människas
+    // omdöme och ingen köburen post, så den står inte i `MANDATATGARDER`.
+    sensitivity: 'write',
+    kravManniska: true,
+    // Inget motivfält, med flit (FR-7): ett obligatoriskt motiv gör tröskeln
+    // till det som INTE eskaleras. Eskaleringen fryser ett utkast till
+    // styrgruppen som David själv läser och skickar; redovisningen skickar
+    // det aldrig (FR-42).
+    inputSchema: z.object({ signal_id: UuidSchema }).strict(),
+    handler: (ctx, i) => eskaleraSignal(ctx.client, ctx.companyId, ctx.userId, i as never),
   }),
   // -------------------------------------------------------------------------
   // Uppdragsytan S7.2: Drive-kön för registrets frysta kopia. Registret ändras

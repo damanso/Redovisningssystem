@@ -799,13 +799,23 @@ export async function koburnaPoster(client: PoolClient, companyId: string, kopos
       // Bara prövade, relevanta fält går till de återanvända beskrivarna.
       const forklaring = q.action === 'satt_baseline' ? await explainApproval(client, companyId, q.action,
         { contract_id: r.contract_id, kontraktstext: eget(q.input, 'kontraktstext'), manifest: eget(q.input, 'manifest') }, bas) : undefined;
+      // Story 7.1: källreferensen är underlaget i avgörandet som köade förslaget
+      // (`tillagg_approval_id`, unik i 0081), inte signalens, eftersom ett
+      // avgörande kan vila på ett annat underlag än signalen tändes på. Ett
+      // senare avgörande byter den inte. En köpost som inget avgörande köat
+      // (före 0081, eller direkt med `signal_id`) har signalens underlag, som
+      // före Story 7.1 alltid var avgörandets. Det frysta beslutet läser samma post.
       const signalId = uuid(eget(q.input, 'signal_id'));
-      const signal = signalId ? (await client.query<{ underlag_ref_id: string | null }>(
-        'SELECT underlag_ref_id FROM uppdrag_scopesignal WHERE company_id=$1 AND id=$2', [companyId, signalId],
+      const kalla = signalId ? (await client.query<{ underlag_ref_id: string | null }>(
+        `SELECT CASE WHEN a.id IS NULL THEN s.underlag_ref_id ELSE a.underlag_ref_id END AS underlag_ref_id
+           FROM uppdrag_scopesignal s
+           LEFT JOIN uppdrag_scopeavgorande a
+             ON a.company_id=s.company_id AND a.signal_id=s.id AND a.tillagg_approval_id=$3
+          WHERE s.company_id=$1 AND s.id=$2`, [companyId, signalId, q.id],
       )).rows[0] : undefined;
       const giltigFran = text(eget(q.input, 'valid_from')) ?? r.signed_date ?? null;
       poster.push(beskrivBaselineandring({ ...underlag, forklaring, mal, giltigFran,
-        referenser: await referens(client, companyId, signal?.underlag_ref_id) }, bas, lastNar));
+        referenser: await referens(client, companyId, kalla?.underlag_ref_id) }, bas, lastNar));
     } else if (slag === 'kostnadsbindning') {
       const prov = BindaKostnadSchema.safeParse(q.input);
       if (!prov.success) {

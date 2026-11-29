@@ -7,7 +7,7 @@
 
 ## Vad projektet är
 
-Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (220
+Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (221
 actions) som drivs av antingen **Claude Desktop via MCP** eller **REST-API:t**
 eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärder
 (bokföra, betala, låsa period) kräver alltid mänskligt godkännande i **Att göra**
@@ -152,6 +152,67 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
   i roten först — binärerna hamnar i ROT-`node_modules/.bin/`.
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
+
+- **2026-11-29 — 7-1-underlaget-visas-dar-signalen-tands-och-avgors (omtag efter granskningen).**
+  Två fynd (Medium) med samma felklass: ett avgörandes underlag lästes ur
+  signalen. Sedan 7.1 kan ett avgörande vila på ett annat underlag än signalen
+  tändes på. Tabellen Avgjorda på Signaler visar nu varje avgörandes eget
+  underlag, det senastes i kolumnen Underlag och de tidigares på sina rader
+  «Tidigare: …». Undantagsvyns köpost för ett tillägg tar källreferensen ur
+  avgörandet som köade den (`tillagg_approval_id`, unik i 0081), så ett senare
+  avgörande byter den inte. Samma post fryses i beslutet vid ja eller nej
+  (FR-26, FR-41). En köpost som inget avgörande köat behåller signalens
+  underlag. Ändrat: `server/src/http/view/routes.ts`,
+  `server/src/services/uppdragUndantag.ts` (en fråga i `koburnaPoster`; filen
+  stod som orörd i berättelsen, men granskningen pekade ut den) och
+  `docs/MCP_ACTIONS.md`. Ingen migration, ingen ny åtgärd, inget nytt beroende,
+  inga nya klasser.
+  Prov: AU a–c i `uppdragsytan-signalunderlag.test.ts`, sex signaler i
+  tabellen, fyra köposter i `las_undantag` och vyn, och tre frysta beslut.
+  Rött `Tests 3 failed | 15 passed (18)`, grönt `18 passed (18)`. Riktad
+  regression `Test Files 14 passed (14)`, `Tests 565 passed (565)`.
+  Typkontrollen ren. Hela `npm test`: `Test Files 233 passed (233)`,
+  `Tests 4842 passed (4842)`, exit 0, 1313.76 s. `npm run build` inte kört
+  (nekas i kedjan). `impeccable` gick inte att ladda; `accessibility` följdes.
+
+- **2026-11-29 — 7-1-underlaget-visas-dar-signalen-tands-och-avgors.**
+  Underlaget för att tända och avgöra en signal väljs med radioval bland
+  uppdragets länkade referenser (mejl, kalenderpost och dokument med
+  händelsedatum och öppningsväg) och skrivs aldrig in som ett rått id.
+  Regeln står på ett ställe, `UNDERLAGSVILLKOR` i
+  `server/src/services/uppdragReferens.ts`, och läses av vyns lista
+  (`listaUnderlagsreferenser`) och åtgärdernas kontroll
+  (`kravUnderlagsreferens`, 400 `underlag_okant`). `tand_scopesignal` och
+  `avgor_scopesignal` fick `underlag_ref_id`; Signalers avgörande är ett
+  formulär med två knappar. En migration tillkom: 0102
+  `uppdrag_eskaleringsutkast` (FRYST HISTORIK, append-only). En åtgärd
+  tillkom: `eskalera_scopesignal` (`write`, `kravManniska`, inget motivfält).
+  Eskaleringen fryser ett utkast med markören `[ref U<n>-E<n>]` i samma
+  transaktion som `eskalerad_nar`; `oppna_utkast[]` bär det med typen
+  eskalering, och Läget samlar veckans signaler till torsdagsmötet med
+  eskalering direkt och `mailto:`-reserv. Inget nytt beroende, ingen ny rutt.
+  Inga RESTER.
+  Prov: UL, FB, TV, FV och NV i `uppdragsytan-signalunderlag.test.ts`; ER, EM,
+  ES, MF, EO, WV och DK i `uppdragsytan-eskalering.test.ts`; omskrivna
+  påståenden i signalprovet (c), referensprovets W10 och webbläsarprovets MB c,
+  och tillägget om eskaleringsutkastet i signalprovet (c). Körning 1–7, med
+  typkontrollen ren i varje: `3 passed / 79`, `6 passed / 191`,
+  `9 passed / 262`, `4 passed / 216`, `9 passed / 301`, `4 passed / 116`,
+  `11 passed / 421` (Test Files / Tests i varje riktat urval). Körning 8:
+  riktat urval `3 passed / 67`; typkontrollen ren; hela `npm test` första
+  gången `Test Files 1 failed | 232 passed (233)`, `Tests 1 failed | 4838
+  passed (4839)`, 1276.35 s. Det röda var steering-liquidity D2: rubrikstycket
+  ovan sa 220 actions, och registret har nu 221. RÄTTAT | rubrikstyckets tal
+  221 (provet orört); omkörning av filen `2 passed / 87`. Hela `npm test`
+  igen: `Test Files 233 passed (233)`, `Tests 4839 passed (4839)`, exit 0,
+  1317.72 s. `npm run build` inte kört (nekas i kedjan). Designskillen `impeccable`
+  gick inte att ladda i sessionen; `accessibility` följdes, och inga nya
+  klasser eller tokens tillkom.
+  Rött utanför repot före bygget, orört av berättelsen: bmadglidning,
+  scope_grind och overlamningsregister_fr6 (RÖDA) samt modulprov och
+  continuityvakt (KUNDE_INTE), provvaktens körning 2026-11-28 06.30.
+  Utanför bygget: `eskalera_scopesignal` bör in i Hermes MODULATGARDER
+  (handgrepp 3).
 
 - **2026-11-29 — 6-5-modulens-ytor-fungerar-utan-javascript-och-med-tangentbord-och-finger.**
   Bedömningens status ritas av en enda ritare, `bedomningsmarke` i

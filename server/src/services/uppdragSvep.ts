@@ -322,27 +322,44 @@ export interface Oppetutkast {
   byggd_nar: string;
 }
 
+/** Ett värde ur frågan blir en utkasttyp bara om det står i den slutna listan. */
+function utkasttyp(varde: string): Utkasttyp {
+  const typ = UTKAST_TYPER.find((t) => t === varde);
+  if (typ === undefined) throw new Error(`okänd utkasttyp: ${varde}`);
+  return typ;
+}
+
 /**
- * Bolagets nej-utkast, lästa ur de frysta beslutsraderna med en fråga. Skriver
- * ingenting. Varje fält kopieras ur raden; ämnet och texten byggs aldrig om, och
- * kundkortet läses inte, så en mottagare som saknades vid nejet står kvar som null.
- * Listan gäller hela bolaget, också stängda uppdrag, och kapas aldrig.
+ * Bolagets öppna utkast, lästa ur de frysta raderna med en fråga: nej-utkasten
+ * ur beslutsraderna och, sedan Story 7.1, eskaleringsutkasten ur
+ * `uppdrag_eskaleringsutkast`. Skriver ingenting. Varje fält kopieras ur raden;
+ * ämnet och texten byggs aldrig om, och kundkortet eller kontraktet läses inte,
+ * så en mottagare som saknades när utkastet frystes står kvar som null. Listan
+ * gäller hela bolaget, också stängda uppdrag, och kapas aldrig.
  */
 export async function listaOppnaUtkast(client: PoolClient, companyId: string): Promise<Oppetutkast[]> {
   const r = await client.query<{
-    utkast_id: string; mottagare: string | null; amne: string; text: string; markor: string; byggd_nar: string;
+    utkast_typ: string; utkast_id: string; mottagare: string | null; amne: string; text: string; markor: string; byggd_nar: string;
   }>(
-    `SELECT b.id::text AS utkast_id, b.utkast->>'mottagare' AS mottagare, b.utkast->>'amne' AS amne,
-            b.utkast->>'text' AS text, b.utkast_markor AS markor,
-            to_char(b.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS byggd_nar
-       FROM uppdrag_beslut b
-      WHERE b.company_id = $1 AND b.utfall = 'nej' AND b.utkast IS NOT NULL
-      ORDER BY b.created_at, b.id`,
+    `SELECT u.utkast_typ, u.utkast_id, u.mottagare, u.amne, u.text, u.markor,
+            to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS byggd_nar
+       FROM (
+         SELECT 'beslut' AS utkast_typ, b.id::text AS utkast_id, b.utkast->>'mottagare' AS mottagare,
+                b.utkast->>'amne' AS amne, b.utkast->>'text' AS text, b.utkast_markor AS markor, b.created_at
+           FROM uppdrag_beslut b
+          WHERE b.company_id = $1 AND b.utfall = 'nej' AND b.utkast IS NOT NULL
+         UNION ALL
+         SELECT 'eskalering', e.id::text, e.utkast->>'mottagare', e.utkast->>'amne', e.utkast->>'text',
+                e.markor, e.created_at
+           FROM uppdrag_eskaleringsutkast e
+          WHERE e.company_id = $1
+       ) u
+      ORDER BY u.created_at, u.utkast_id`,
     [companyId],
   );
   // Fält för fält och utan spread, som `hoppat`: posten bär exakt kontraktets sju fält.
   return r.rows.map((rad): Oppetutkast => ({
-    utkast_typ: 'beslut',
+    utkast_typ: utkasttyp(rad.utkast_typ),
     utkast_id: rad.utkast_id,
     mottagare: rad.mottagare,
     amne: rad.amne,

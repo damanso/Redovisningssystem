@@ -21,6 +21,7 @@ import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { app, api, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
 import { withTenantTransaction } from '../src/db/tx.js';
+import { skapaReferens } from '../src/services/uppdragReferens.js';
 
 const PASSWORD = 'mycket-hemligt-losen-123';
 
@@ -446,7 +447,9 @@ describe('(c) vyn', () => {
       'kan ni titta på det här också']) {
       expect(html, `frasen "${fras}" saknas`).toContain(`name="fras" value="${fras}"`);
     }
-    expect(html).toContain('name="underlag_id"');
+    // Story 7.1: underlaget väljs bland länkade referenser, aldrig som rått id.
+    expect(html).toContain('name="underlag_ref_id"');
+    expect(html).not.toContain('name="underlag_id"');
     expect(html).toContain('name="eskalera"');
     // S10.8 vänder S5.1:s rad öppet: undermenyn står på VARJE uppdragssida.
     // Raden ovan kodifierade läget innan `.subnav` fanns — att låta den stå
@@ -470,15 +473,18 @@ describe('(c) vyn', () => {
   it('POST tänder signalen som människa, med underlag och eskalering, och auditloggas', async () => {
     const { projektId: pid, avtalId: cid } = await nyttUppdrag('Vytand');
     await skrivFraser(cid, [['kan ni även', '5.4']]);
+    // Story 7.1: mejlet är redan länkat till uppdraget, och formuläret väljer det.
+    const mejlet = await withTenantTransaction(user.userId, companyId, async (client) => (await skapaReferens(client, companyId, {
+      contract_id: cid, sort: 'mejl', extern_id: 'CAFvy1@mail.gmail.com',
+      extern_nyckel: 'rfc822#message-id', extern_kalla: 'gmail:david@locollabs.com',
+    })).id);
 
     const res = await ua.post(`/app/c/${companyId}/projects/${pid}/signaler`).type('form').send({
       handling: 'tand',
       contract_id: cid,
       fras: 'kan ni även',
       klausul: '5.4',
-      underlag_sort: 'mejl',
-      underlag_id: 'CAFvy1@mail.gmail.com',
-      underlag_kalla: 'gmail:david@locollabs.com',
+      underlag_ref_id: mejlet,
       eskalera: 'ja',
     });
     expect(res.status).toBe(302);
@@ -498,6 +504,10 @@ describe('(c) vyn', () => {
     expect(refs[0]!.extern_id).toBe('CAFvy1@mail.gmail.com');
     expect(refs[0]!.extern_nyckel).toBe('rfc822#message-id');
     expect(rader[0]!.underlag_ref_id).toBe(refs[0]!.id);
+    // Story 7.1: eskaleringen fryser exakt ett utkast till styrgruppen.
+    expect(await withAdmin(async (c) => (await c.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM uppdrag_eskaleringsutkast WHERE signal_id = $1', [rader[0]!.id],
+    )).rows[0]!.n)).toBe(1);
 
     expect(await auditrader()).toContain('action.executed:tand_scopesignal');
 
