@@ -86,8 +86,8 @@ const andring = (contractId: string, code = 'NY') => ({ contract_id: contractId,
 const rutinforslag = (contractId: string, kod = 'L1') => RutinforslagSchema.parse({ contract_id: contractId, leverabel_kod: kod,
   kallhandelse_typ: 'transmittal', handling_sort: 'mejl', handling_identitet: `<overlamning-${kod}@nvr.se>`, handling_kalla: 'gmail:locollabs',
   handelse_datum: '2026-09-12', kallhandelse_ref: `mejl:overlamning-${kod}@nvr.se`, rutinskal: ['signal_tand'] });
-async function plantera(id: string, action: string, input: Record<string, unknown>) {
-  return withTenantTransaction(user.userId, id, async (db) => (await createApproval(db, id, user.userId, 'agent', action, input)).id);
+async function plantera(id: string, action: string, input: Record<string, unknown>, actor: 'human' | 'agent' = 'agent') {
+  return withTenantTransaction(user.userId, id, async (db) => (await createApproval(db, id, user.userId, actor, action, input)).id);
 }
 async function del(id: string, contractId: string, code = 'L1'): Promise<string> {
   const r = await ok(id, 'get_contract_usage', { contract_id: contractId });
@@ -168,7 +168,7 @@ beforeAll(async () => {
     postId[action] = await koa(bolag.poster!, action, action === 'update_contract' ? { contract_id: a.contractId, name: 'Avtal A nytt namn' } : andring(a.contractId, action));
   }
   postId.binda_kostnad = await koa(bolag.poster!, 'binda_kostnad', { receipt_id: await kvitto(bolag.poster!), contract_part_id: await del(bolag.poster!, a.contractId) });
-  postId.avsluta_uppdrag = await koa(bolag.poster!, 'avsluta_uppdrag', { project_id: a.projektId });
+  postId.avsluta_uppdrag = await plantera(bolag.poster!, 'avsluta_uppdrag', { project_id: a.projektId }, 'human');
   // Story 1.14: en Övrigt-fråga på A, planterad som svepet köar den.
   const ovrigtRad = (await ok(bolag.poster!, 'skriv_uppdragsanteckning', { contract_id: a.contractId, text: 'Kunden ber om en extra rapport', utanfor_avtal: true })).id as string;
   postId.registrera_uppdragsbeslut = await plantera(bolag.poster!, 'registrera_uppdragsbeslut',
@@ -410,7 +410,7 @@ it('P9: tre gånger så många friska uppdrag döljer inga verkliga poster', asy
   const u2 = await frisk('Skala B'); const u3 = await frisk('Skala C');
   expect((await undantag(id)).poster).toHaveLength(1);
   await koa(id, 'binda_kostnad', { receipt_id: await kvitto(id), contract_part_id: await del(id, u2.contractId) });
-  await koa(id, 'avsluta_uppdrag', { project_id: u3.projektId });
+  await plantera(id, 'avsluta_uppdrag', { project_id: u3.projektId }, 'human');
   await ok(id, 'tand_scopesignal', { contract_id: u2.contractId, fras: 'kan ni även' });
   expect((await undantag(id)).poster).toHaveLength(4);
 });
@@ -529,7 +529,7 @@ it('P15: grannbolaget syns inte, och ogiltiga uuid förgiftar inte transaktionen
   const bind = await koa(id, 'binda_kostnad', { receipt_id: await kvitto(id), contract_part_id: aldre });
   expect((await undantag(id)).poster.map((p) => p.id)).toContain(bind);
   const stangt = await frisktUppdrag(id, 'Avslutat');
-  const stangKo = await koa(id, 'avsluta_uppdrag', { project_id: stangt.projektId });
+  const stangKo = await plantera(id, 'avsluta_uppdrag', { project_id: stangt.projektId }, 'human');
   const signal = (await ok(id, 'tand_scopesignal', { contract_id: stangt.contractId, fras: 'kan ni även' })).id;
   await ok(id, 'set_project_status', { project_id: stangt.projektId, status: 'closed' });
   const sista = await undantag(id);
@@ -542,7 +542,11 @@ it('P16: importsökningen fångar planterad nätverksimport, och läsvägen anro
   // Story 1.10: en lista per fil, så att ingen fil får mer än den behöver.
   const tillatna: Record<string, readonly string[]> = {
     '../src/services/uppdragUndantag.ts': [...DAGENS, './uppdragBedomning.js', '../lib/bedomningsbegaran.js', '../lib/beslutsunderlag.js', '../lib/avtalsdelsfalt.js', '../lib/uppdragsplan.js', './contracts.js',
-      '../lib/bedomningsrytm.js', './uppdragStatus.js', '../lib/rutinregel.js'],
+      '../lib/bedomningsrytm.js', './uppdragStatus.js', '../lib/rutinregel.js', './uppdragAvslut.js'],
+    // Story 8.1: avslutets läsning och regel. Grannarna får egna listor, så
+    // att läsvägens nätverksförbud följer med in i dem.
+    '../src/services/uppdragAvslut.ts': ['pg', '../lib/errors.js', './auditService.js', './projects.js', '../lib/avslutsregel.js', '../lib/bedomningsbegaran.js'],
+    '../src/lib/avslutsregel.ts': [],
     // Story 14.4: förslagets schema och regelns steg och skäl. Grannarna får egna
     // listor, så att läsvägens nätverksförbud följer med in i dem.
     '../src/lib/rutinregel.ts': [],

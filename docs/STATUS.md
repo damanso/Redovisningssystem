@@ -153,6 +153,77 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-30 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda, två High-fynd i code-review.**
+  Avslutet tar samtliga avtals radlås före registerläsningen i
+  `server/src/services/uppdragAvslut.ts`, med befintligt `FOR NO KEY UPDATE`.
+  Samma lås tas av alla registerskrivningar genom det ovillkorliga
+  kopieanropet. Efter eventuell väntan läses det incheckade registret i en ny
+  sats. Inga leverabelradlås tillkommer, så statusvägarnas ordning står kvar.
+  AV e i `server/test/uppdragsytan-avslutsregel.test.ts` utökat före respektive
+  kontroll: tre samtidiga människosteg, baselineimport med commit och rollback
+  över ett/flera avtal och tomt/godkänt register samt avslutet före importen.
+  Verklig väntan på den andra transaktionen mäts med `pg_blocking_pids`;
+  avtalens frysta listor, projektstatus och utebliven avslutsaudit prövas.
+  Människostegen skrevs före kodrättningen. Importförloppen är regressionsvakter
+  för samma rättning, gröna när de skrevs enligt kodgenomgången, inte körda.
+  `npm run typecheck` exit 0 före och efter rättningen. Hela `npm test`:
+  inte kört — globalSetup stoppas av `connect EPERM 127.0.0.1:5433` (exit 1),
+  före testfallen. Förutsagt, inte observerat: AV e och regressionerna gröna.
+  Kedjan verifierar enligt berättelsens databasundantag. `npm run build`
+  inte kört (nekas i kedjan); inga tjänster startade. MCP-dokumentationen och
+  befintligt avslutsstycke i ARKITEKTUR speglar låsordningen. Inga nya filer,
+  beroenden, migrationer, åtgärder eller vyrutter; CRM-kontraktet ändras inte.
+  Befintlig form med paneler, Public Sans, ghost-knapp, fokus och 44 px träffyta
+  behålls för sammanhållen läsordning. Inget gränssnitt ändrat i detta omtag.
+  Slutkopian och svepet för stängda uppdrag hör till Story 8.4,
+  anteckningstriggern till Story 8.3. Oförändrat utanför repot enligt ingången:
+  bmadglidning, scope_grind, overlamningsregister_fr6 och adresskontraktet RÖDA,
+  modulprov och continuityvakt KUNDE_INTE. Aktuellt utfall där har inte lästs.
+
+- **2026-11-30 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda, omtag.**
+  Två felklasser bakom kedjans fem röda assertions rättade i Leveransernas
+  avslutsblock: sammanfattningen använder vanlig fetstil för kodhänvisningar,
+  så registrets kodmarkeringar inte dubbleras, och avslutets egen läsning bär
+  källa och lästid genom befintliga `Lasvarde`, `last` och
+  `lasvardesFarskhet`. Färskhetsraden finns i varje avslutsläge, även utan
+  leverabler. VY a/b/e i `server/test/uppdragsytan-avslutsregel.test.ts`
+  utökade före kodändringen: bräda och tabell, alla fyra öppna lägen, två
+  avtal med upprepad kod, godkänt, stängt och tomt register. De fem befintliga
+  regressionspåståendena lämnas orörda. `npm run typecheck` exit 0 före och
+  efter rättningen; `git diff --check` exit 0. Filtrerad regression och hela
+  `npm test`: inte kört — globalSetup stoppas av
+  `connect EPERM 127.0.0.1:5433` (exit 1), före testfallen.
+  Förutsagt, inte observerat: gröna prov efter rättningen; kedjan verifierar.
+  Webbläsarkontroll kunde inte köras. `npm run build` inte kört (nekas i
+  kedjan). Inga nya filer, beroenden, migrationer, åtgärder eller vyrutter;
+  CRM-kontraktet ändras inte. Slutkopian och svepet för stängda uppdrag hör
+  fortsatt till Story 8.4, anteckningstriggern till Story 8.3. Oförändrat
+  utanför repot enligt ingångens underlag: bmadglidning, scope_grind,
+  overlamningsregister_fr6 och adresskontraktet RÖDA, modulprov och
+  continuityvakt KUNDE_INTE. Aktuellt utfall där har inte lästs.
+
+- **2026-11-30 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda.**
+  Ren avslutsregel i `lib/avslutsregel.ts`, gemensam läsning i
+  `lasAvslutsunderlag`, förprövning före kön genom `provaForslag` och samma
+  regel efter projektlåset i verkställigheten. Öppna leverabler ger
+  `409 avslutsregel_obeslutad` utan köpost eller auditrad. Leveranserna visar
+  avslutsblocket i husets paneler, och undantagsvyn visar hela registret vid
+  beslutet med Ja bara när `genomforbart` är sant. Ingen migration, ingen ny
+  åtgärd, inget paket och ingen ny vyrutt. CRM-kontraktet ändras inte.
+  23 nya fall AR a–e, AV a–f, FB a, VY a–e, UV a–e och DK a i
+  `server/test/uppdragsytan-avslutsregel.test.ts`, samt de föreskrivna
+  fixturbytena i befintliga prov. Körning 1–4: typkontroll exit 0. Vitest,
+  inklusive filtren och hela sviten: inte kört — sandlådan ger
+  `connect EPERM 127.0.0.1:5433` i globalSetup före fallen. Förutsagt, inte
+  observerat: fallen och regressionerna gröna; kedjans körningar är grindens
+  belägg. Inga RESTER hittades. `npm run build` inte kört (nekas i kedjan).
+  Slutkopian och svepet för stängda uppdrag byggs i Story 8.4;
+  anteckningstriggern och kolumnkommentaren i Story 8.3.
+  Utanför repot före bygget: bmadglidning, scope_grind och
+  overlamningsregister_fr6 RÖDA, modulprov och continuityvakt KUNDE_INTE
+  (provvakten 2026-11-29). Adresskontraktet RÖTT (2026-11-30) för crm 7.3:s
+  rutt till Affärer tills generatorns synk. Alla dessa lämnas orörda.
+
 - **2026-11-30 (Story 4.1, hela tabell 30 kolumn 1 för tabellåret 2026, FR-16):**
   - **Ändrat:** hela kolumn 1 ur Skatteverkets källfil som data i
     `server/src/domain/taxTable30.ts`, med `taxTable` för proven.

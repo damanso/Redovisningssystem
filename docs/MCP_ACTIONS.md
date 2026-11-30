@@ -2366,18 +2366,33 @@ som varje annat förslag.
   redan avslutat **409 `uppdrag_redan_avslutat`**: listan är fryst historik (1E
   §3.1) och skrivs aldrig om. Ingen migration (0068 bär både kolumnen och
   triggern), ingen ny felkodsfamilj.
-- **Listan räknas VID GODKÄNNANDET, aldrig när förslaget läggs.** Det faller ut
-  av huset självt: `approveAction` kör handlern i godkännandetransaktionen
-  (`execute.ts`), så en leverabel som hinner bli `godkand` däremellan står inte i
-  listan. Ingen egen mekanik, och ingen egen får byggas.
+- **Regeln prövas när förslaget läggs och igen i verkställigheten.**
+  `provaForslag` på åtgärden kör `provaAvslutsforslag` i köningens transaktion,
+  före köposten och auditraden. Redan vid förslaget gäller 404 `not_found`
+  för okänt eller främmande uppdrag och 409 `uppdrag_redan_avslutat` för stängt
+  uppdrag. Någon leverabel i annat läge än `godkand` ger
+  `409 avslutsregel_obeslutad`, utan köpost eller auditrad. Regeln har en enda
+  plats, `server/src/lib/avslutsregel.ts`, och underlaget läses av
+  `lasAvslutsunderlag`. Verkställigheten låser projektet och samtliga avtal
+  före registerläsningen. Avtalslåsen (`FOR NO KEY UPDATE`) delas med
+  registerskrivningarnas kopieanrop och hålls till commit. Efter eventuell
+  väntan läses registret i en ny sats, så en samtidig imports nya leverabler
+  och statusbyten ingår i prövningen. Avslut med öppna leverabler väntar på Story 8.2.
 - **Ordningen är lista → stängning, i EN transaktion.** Per avtal på uppdraget
-  sätts `avslutat_med_oppna` till leverabelkoderna med status `<> 'godkand'`
-  (parametriserat, `ORDER BY kod`), med auditraden `uppdrag.avslutat_med_oppna`
+  sätts `avslutat_med_oppna` till avtalets koder ur regelns `oppna`, alltid en
+  tom array tills Story 8.2, med auditraden `uppdrag.avslutat_med_oppna`
   (listan i `details`) i samma transaktion. **Tom array när inget står öppet** —
   NULL betyder därmed "aldrig avslutad via åtgärden". Först därefter stängs
   projektet, och 0068:s `vagrar_skrivning_pa_avslutat()` hinner alltså aldrig se
   ett stängt uppdrag före kolumnifyllnaden. Faller något rullas hela avslutet
   tillbaka.
+- **Beslutet visas med registret framför David.** Undantagsvyns post `avslut`
+  bär fältet `avslut` med varje leverabels avtal, kod, namn och läge i ord samt
+  `genomforbart` ur samma läsning. Fältet Registret visar också ett tomt register
+  i klartext. Ja visas bara när regeln släpper; annars visas bara Nej med skäl.
+  Leveransernas avslutsblock visar de öppna leverablerna utan avslutsknapp,
+  eller Föreslå avslut när regeln släpper. Formuläret postar till befintliga
+  `/laget` med `handling=avsluta` och leder efter köningen till undantagsvyn.
 - **Stängningen delegeras till tjänstefunktionen** `setProjectStatus(…,
   'closed')` — aldrig till `executeAction('set_project_status')`. Samma regel som
   `andra_baseline` följer mot `skrivBaselineversion`: `set_project_status` behåller

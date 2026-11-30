@@ -1,43 +1,68 @@
-// Uppdragsytan S8.1, våg 4 (PRD FR-8): avslutet med öppna leverabler.
-//
-// Ett uppdrag ska gå att avsluta även när något står ogodkänt — verkligheten
-// slutar sällan jämnt. Men avslutet får inte TYSTA det öppna: 0068:s
-// `vagrar_skrivning_pa_avslutat()` stänger all skrivning mot uppdraget i samma
-// ögonblick projektet blir `closed`, och det som inte skrevs ner före den
-// stängningen går därefter inte att skriva ner alls.
-//
-// Tre meningar bär filen:
-//
-//   * **Listan fryses FÖRE stängningen, i samma transaktion.** Ordningen är inte
-//     kosmetik: `avsluta_uppdrag` är `sensitive` och körs därför inuti
-//     verkställighetens transaktion efter mottagandet (execute.ts), och triggern får aldrig
-//     hinna se ett stängt uppdrag före kolumnifyllnaden. Faller något rullas
-//     hela avslutet tillbaka — ett stängt uppdrag utan lista vore precis det
-//     tysta avslut FR-8 finns för att hindra.
-//   * **Listan räknas VID GODKÄNNANDET, aldrig vid förslaget.** En leverabel som
-//     hinner bli `godkand` mellan förslag och godkännande står inte i listan, och
-//     det faller ut av huset självt: sensitive-åtgärdens handler körs först när en
-//     människa godkänt. Ingen egen mekanik behövs, och ingen egen får byggas.
-//   * **Listan är fryst historik (1E §3.1) och skrivs aldrig om.** Ett redan
-//     avslutat uppdrag fälls med `ConflictError` innan en enda rad rörs. Ett andra
-//     avslut hade skrivit över det som stod öppet vid det FÖRSTA — och en historik
-//     som går att skriva om är ingen historik.
-//
-// Stängningen delegeras till `setProjectStatus` (samma tjänstefunktion som
-// `set_project_status`), aldrig till ett andra `executeAction`-anrop: åtgärden
-// `set_project_status` bär `kravManniska` och den spärren rörs inte. Samma regel
-// som `andra_baseline` följer mot `upsertContractPart`.
+// Uppdragsytan Story 8.1 (FR-8, B-17): avslutets gemensamma läsning.
+// Regeln ligger i lib/avslutsregel.ts och prövas före kön och igen efter
+// projektets och avtalens radlås i verkställigheten. Avslut med öppna
+// leverabler väntar på Story 8.2. Listan fryses före stängningen, i samma
+// transaktion och med audit.
+// Ett redan stängt uppdrag får aldrig sin frysta historik omskriven.
+// Stängningen går genom setProjectStatus, utan ett andra åtgärdsanrop.
 import type { PoolClient } from 'pg';
 import { ConflictError, NotFoundError } from '../lib/errors.js';
 import { writeAudit } from './auditService.js';
 import { setProjectStatus } from './projects.js';
+import { avslutsregel, AVSLUTSREGEL_FELKOD } from '../lib/avslutsregel.js';
+import { LEVERABELORD } from '../lib/bedomningsbegaran.js';
 
-/**
- * Den enda status som räknas som STÄNGD vid avslutet. Allt annat —
- * `ej_paborjad`, `pagar`, `levererad`, `avvisad` — stod öppet, och en levererad
- * men ogodkänd leverabel är just det avslutet ska säga högt.
- */
-const GODKAND = 'godkand';
+export interface Avslutsleverabel {
+  contract_id: string;
+  contract_name: string;
+  kod: string;
+  namn: string | null;
+  status: string;
+}
+
+export interface Avslutsunderlag {
+  project_id: string;
+  projektstatus: string;
+  leverabler: Avslutsleverabel[];
+  regel: ReturnType<typeof avslutsregel<Avslutsleverabel>>;
+}
+
+/** En enda läsning för förprövning, verkställighet och båda vyerna. Skriver inget. */
+export async function lasAvslutsunderlag(
+  client: PoolClient, companyId: string, projectId: string,
+): Promise<Avslutsunderlag> {
+  const p = await client.query<{ status: string }>(
+    'SELECT status FROM projects WHERE id = $1 AND company_id = $2', [projectId, companyId],
+  );
+  const projekt = p.rows[0];
+  if (!projekt) throw new NotFoundError('project');
+  const res = await client.query<Avslutsleverabel>(
+    `SELECT l.contract_id, c.name AS contract_name, l.kod,
+       NULLIF((SELECT p.name FROM contract_parts p WHERE p.company_id = l.company_id AND p.contract_id = l.contract_id AND p.code = l.kod ORDER BY p.valid_from LIMIT 1), l.kod) AS namn,
+       l.status FROM uppdrag_leverabel l
+       JOIN contracts c ON c.company_id = l.company_id AND c.id = l.contract_id
+       WHERE l.company_id = $1 AND c.project_id = $2
+       ORDER BY c.created_at, c.id, l.kod, l.id`,
+    [companyId, projectId],
+  );
+  return { project_id: projectId, projektstatus: projekt.status, leverabler: res.rows, regel: avslutsregel(res.rows) };
+}
+
+function avslutsmeddelande(oppna: Avslutsleverabel[], flera: boolean): string {
+  return 'Avslut med öppna leverabler är inte infört än, så uppdraget avslutas först när varje leverabel är godkänd. Öppna nu: '
+    + oppna.map((l) => `${flera ? `${l.contract_name}: ` : ''}${l.kod} (${Object.hasOwn(LEVERABELORD, l.status) ? LEVERABELORD[l.status]! : 'okänt läge'})`).join(', ');
+}
+
+/** Prövar förslaget i köningens transaktion, före köposten och varje skrivning. */
+export async function provaAvslutsforslag(client: PoolClient, companyId: string, projectId: string): Promise<void> {
+  const u = await lasAvslutsunderlag(client, companyId, projectId);
+  if (u.projektstatus === 'closed') {
+    throw new ConflictError('uppdrag_redan_avslutat',
+      'uppdraget är redan avslutat — listan över det som stod öppet är fryst historik och skrivs aldrig om');
+  }
+  if (!u.regel.tillatet) throw new ConflictError(AVSLUTSREGEL_FELKOD,
+    avslutsmeddelande(u.regel.oppna, new Set(u.leverabler.map((l) => l.contract_id)).size > 1));
+}
 
 /** Ett avtal på uppdraget med sin frysta lista. Tom array = inget stod öppet. */
 export interface Avslutatavtal {
@@ -79,22 +104,31 @@ export async function avslutaUppdrag(
     );
   }
 
-  // (2) Listan per avtal, FÖRE stängningen. Ett uppdrag kan ha flera avtal
-  // (tilläggsavtal), och kolumnen bor på avtalet: varje avtal bär sin egen
-  // lista, aldrig en hopslagen.
+  // (2) Alla avtal låses FÖRE registerläsningen. Registerskrivningarna tar
+  // samma lås genom koaRegisterkopia, i samma transaktion som ändringen.
+  // En skrivare som redan håller låset måste hinna commit/rollback före vår
+  // separata läsning; dess nya leverabler och statusar ingår då i prövningen.
+  // Vinner avslutet i stället fälls skrivarens efterföljande kopieskrivning
+  // av avslutstriggern och hela registerändringen rullas tillbaka.
+  // NO KEY UPDATE är förenligt med händelsernas FK-lås. Vi låser inte
+  // leverabelrader: statusvägarnas ordning leverabel → avtal står kvar.
   const avtal = await client.query<{ id: string; name: string }>(
-    'SELECT id, name FROM contracts WHERE company_id = $1 AND project_id = $2 ORDER BY name, id',
+    `SELECT id, name FROM contracts WHERE company_id = $1 AND project_id = $2
+      ORDER BY name, id FOR NO KEY UPDATE`,
     [companyId, projectId],
   );
 
+  // (3) En ny sats efter eventuell låsväntan ser skrivarens incheckade läge.
+  const underlag = await lasAvslutsunderlag(client, companyId, projectId);
+  if (!underlag.regel.tillatet) throw new ConflictError(AVSLUTSREGEL_FELKOD,
+    avslutsmeddelande(underlag.regel.oppna, new Set(underlag.leverabler.map((l) => l.contract_id)).size > 1));
+
+  // (4) Listan per avtal, FÖRE stängningen. Ett uppdrag kan ha flera avtal
+  // (tilläggsavtal), och kolumnen bor på avtalet: varje avtal bär sin egen
+  // lista, aldrig en hopslagen.
   const utfall: Avslutatavtal[] = [];
   for (const a of avtal.rows) {
-    const oppna = (await client.query<{ kod: string }>(
-      `SELECT kod FROM uppdrag_leverabel
-        WHERE company_id = $1 AND contract_id = $2 AND status <> $3
-        ORDER BY kod`,
-      [companyId, a.id, GODKAND],
-    )).rows.map((r) => r.kod);
+    const oppna = underlag.regel.oppna.filter((l) => l.contract_id === a.id).map((l) => l.kod);
 
     // Tom array när inget står öppet — aldrig NULL. Skillnaden är hela
     // läsbarheten: NULL betyder "aldrig avslutad via åtgärden", `{}` betyder
@@ -120,7 +154,7 @@ export async function avslutaUppdrag(
     utfall.push({ contract_id: a.id, namn: a.name, oppna });
   }
 
-  // (3) Stängningen sist, genom tjänstefunktionen. Efter den här satsen fäller
+  // (5) Stängningen sist, genom tjänstefunktionen. Efter den här satsen fäller
   // 0068:s trigger varje skrivning mot uppdraget — och listan står redan där.
   const projektEfter = await setProjectStatus(client, companyId, userId, projectId, 'closed');
 

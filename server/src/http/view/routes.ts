@@ -63,7 +63,8 @@ import type { Larm, Trosklar } from '../../lib/troskel.js';
 import { lasUndantag } from '../../services/uppdragUndantag.js';
 import { lasUppdragspengar, lasOplaneradeKostnader, type Kostnadsrad, type Avtalspengar, type Uppdragspengar } from '../../services/uppdragPengar.js';
 import { KALLA_REDOVISNING, last, type Lasvarde } from '../../lib/lasvarde.js';
-import { lasAvslutslista, type Avslutatavtal } from '../../services/uppdragAvslut.js';
+import { lasAvslutslista, lasAvslutsunderlag, type Avslutatavtal, type Avslutsunderlag } from '../../services/uppdragAvslut.js';
+import { LEVERABELORD } from '../../lib/bedomningsbegaran.js';
 import {
   byggPlan, grupperaEfterSlut, visaDatum, type Datumprecision, type Plan, type Plandel, type Planrad,
 } from '../../lib/uppdragsplan.js';
@@ -792,6 +793,7 @@ async function runViewAction(
   avvikelse?: (result: ActionResult) => string | undefined,
   lyckat?: (result: Extract<ActionResult, { status: 'ok' }>) => Promise<string>,
   felParametrar?: (err: BadRequestError | ConflictError) => Record<string, string> | undefined,
+  vantande?: string,
 ): Promise<void> {
   const userId = getUserId(req);
   let result;
@@ -823,7 +825,7 @@ async function runViewAction(
     res.redirect(await lyckat(result));
     return;
   }
-  res.redirect(result.status === 'pending_approval' ? `/app/c/${companyId}/approvals` : backTo);
+  res.redirect(result.status === 'pending_approval' ? vantande ?? `/app/c/${companyId}/approvals` : backTo);
 }
 
 /**
@@ -4747,6 +4749,12 @@ viewRouter.post('/c/:companyId/projects/:projectId/laget', page(async (req, res)
     }, tillbaka);
     return;
   }
+  // Story 8.1: avslutsförslaget avgörs där hela registret visas (B-3).
+  if (kropp.handling === 'avsluta') {
+    await runViewAction(req, res, companyId, 'avsluta_uppdrag', { project_id: projectId },
+      `/app/c/${companyId}/projects/${projectId}`, undefined, undefined, undefined, `/app/c/${companyId}/uppdrag`);
+    return;
+  }
   // Texten skickas OTRIMMAD med flit: en blank ruta ska mötas av tjänstens egna
   // ord ("anteckningen är tom …"), inte av den generella formulärtexten som ett
   // tomt fält hade gett. Tomheten fälls ändå — i tjänsten och i 0073:s CHECK.
@@ -5081,6 +5089,7 @@ interface Leveransunderlag {
   projekt: { id: string; number: number; name: string };
   avtal: Leveransavtal[];
   epost: string;
+  avslut: Lasvarde<Avslutsunderlag> | null;
 }
 
 /**
@@ -5112,7 +5121,11 @@ async function leveransunderlag(
     a.tomhet = tomheter.get(a.contractId) ?? null;
     a.klausuler = klausulvagar(a.rader, dokument.get(a.contractId)?.versioner ?? []);
   }
-  return { projekt, avtal, epost: (await getProfile(client, userId)).email };
+  // Avslutet läses separat från registerraderna och bär därför sin egen
+  // lästid, även för ett tomt register. Ett läsfel får fortsätta till felvyn.
+  const underlag = avtal.length > 0 ? await lasAvslutsunderlag(client, companyId, projectId) : null;
+  const avslut = underlag === null ? null : last(underlag, KALLA_REDOVISNING, new Date().toISOString());
+  return { projekt, avtal, epost: (await getProfile(client, userId)).email, avslut };
 }
 
 /**
@@ -5350,6 +5363,32 @@ function lagesvaxel(bas: string, tabell: boolean): Raw {
       tabell ? 'Visa brädan' : 'Visa tabellen'}</a>`;
 }
 
+/** Avslutspanelens formspråk; endast tjänstens regel väljer läge och öppna rader. */
+function avslutsblock(companyId: string, u: Leveransunderlag, idag: string): Raw | '' {
+  const lasta = u.avslut;
+  if (lasta === null || lasta.varde === null) return '';
+  const a = lasta.varde;
+  const flera = u.avtal.length > 1;
+  const lageord = (status: string): string => Object.hasOwn(LEVERABELORD, status) ? LEVERABELORD[status]! : 'okänt läge';
+  return html`<section class="panel" style="margin-top:18px" aria-labelledby="avslut-rubrik">
+    <div class="panel__head"><h2 id="avslut-rubrik">Avslut</h2></div>
+    <div class="panel__body" style="overflow-wrap:anywhere">
+      ${a.projektstatus === 'closed'
+        ? html`<p style="margin:8px 16px;font-size:13px">Uppdraget är avslutat. Historiken är läsbar men skrivskyddad.</p>`
+        : !a.regel.tillatet
+          ? html`<p style="margin:8px 16px;font-size:13px">Uppdraget avslutas när varje leverabel är godkänd. Avslut med öppna leverabler är inte infört än.</p>
+            ${/* Kodmarkeringarna tillhör registret ovan; här är koden en hänvisning i sammanfattningen. */ ''}
+            <ul style="margin:6px 16px 14px;padding-left:20px">${a.regel.oppna.map((l) => html`<li>${flera ? html`${l.contract_name}: ` : ''}<strong>${l.kod}</strong>${l.namn === null ? '' : html` · ${l.namn}`} · ${lageord(l.status)}</li>`)}</ul>`
+          : html`<p style="margin:8px 16px;font-size:13px">Alla leverabler är godkända. Avslutet stänger uppdraget och gör hela historiken läsbar men skrivskyddad. Förslaget går till Uppdrag, där du godkänner det med registret framför dig.</p>
+            <form method="post" action="/app/c/${companyId}/projects/${u.projekt.id}/laget" style="margin:8px 16px 14px">
+              <input type="hidden" name="handling" value="avsluta">
+              <button class="btn btn--ghost btn--sm" type="submit">Föreslå avslut</button>
+            </form>`}
+      ${lasvardesFarskhet(lasta, 'avslutsunderlaget', idag)}
+    </div>
+  </section>`;
+}
+
 function leveransersida(companyId: string, u: Leveransunderlag, tabell: boolean, idag: string): Raw {
   const bas = `/app/c/${companyId}/projects/${u.projekt.id}`;
   const flera = u.avtal.length > 1;
@@ -5378,7 +5417,8 @@ function leveransersida(companyId: string, u: Leveransunderlag, tabell: boolean,
           ${/* Story 6.3 (KRAV-8): varför registret är tomt, med samma mening i brädan och tabellen. */ ''}
           ${a.tomhet !== null ? registretsTomlage(a.tomhet, { bas, bolag: companyId }, 'sida') : html`
             <p class="muted" id="mottagarpart-${a.contractId}">${mottagarpartlage(a.parter, a.parter.lage !== 'ej_inlast').text}</p>
-            ${tabell ? tabellage(a, idag) : bradlage(bas, a, u.epost, idag)}`}`)}`}`;
+            ${tabell ? tabellage(a, idag) : bradlage(bas, a, u.epost, idag)}`}`)}`}
+    ${avslutsblock(companyId, u, idag)}`;
 }
 
 // ---------------------------------------------------------------------------

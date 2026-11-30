@@ -69,7 +69,7 @@ beforeAll(async () => {
   const u = await frisktUppdrag(ofullstMedPost, 'Med post');
   await svep(ofullstMedPost);
   await utanKalla(ofullstMedPost, u.contractId, 'ovrigt');
-  ofullstMedPostKo = await koa(ofullstMedPost, 'avsluta_uppdrag', { project_id: u.projektId });
+  ofullstMedPostKo = await plantera(ofullstMedPost, 'avsluta_uppdrag', { project_id: u.projektId }, 'human');
 
   utan = await nyttBolag('Undantagsvyn utan uppdrag');
 
@@ -241,7 +241,7 @@ describe('V4 ja och nej', () => {
     jaPost = await koa(jaBolag, 'upsert_contract_part', nyVersion(jaUppdrag.contractId));
     nejBolag = await nyttBolag('Undantagsvyn nej');
     nejUppdrag = await frisktUppdrag(nejBolag, 'Nej');
-    nejPost = await koa(nejBolag, 'avsluta_uppdrag', { project_id: nejUppdrag.projektId });
+    nejPost = await plantera(nejBolag, 'avsluta_uppdrag', { project_id: nejUppdrag.projektId }, 'human');
   }, 60_000);
 
   it('(a) ja på en baselineändring verkställs och leder till beslutets plats', async () => {
@@ -285,7 +285,7 @@ describe('V4 ja och nej', () => {
   it('(d) ett tomt skäl ger ?fel= och lämnar posten kvar', async () => {
     const b = await nyttBolag('Undantagsvyn tomt skäl');
     const u = await frisktUppdrag(b, 'Tomt skäl');
-    const q = await koa(b, 'avsluta_uppdrag', { project_id: u.projektId });
+    const q = await plantera(b, 'avsluta_uppdrag', { project_id: u.projektId }, 'human');
     for (const skal of ['', '   ']) {
       const res = await posta(b, { handling: 'nej', approval_id: q, skal });
       expect(res.status).toBe(302);
@@ -324,7 +324,7 @@ describe('V4 ja och nej', () => {
   it('(g) agenten kan varken säga ja eller nej — i vyn eller genom REST', async () => {
     const b = await nyttBolag('Undantagsvyn agent');
     const u = await frisktUppdrag(b, 'Agent');
-    const q = await koa(b, 'avsluta_uppdrag', { project_id: u.projektId });
+    const q = await plantera(b, 'avsluta_uppdrag', { project_id: u.projektId }, 'human');
     const vyns = await api.post(vy(b)).set(b.agent).type('form').send({ handling: 'ja', approval_id: q });
     expect(vyns.status).toBe(302);
     expect(vyns.headers.location).toBe('/app/login');

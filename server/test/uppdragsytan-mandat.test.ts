@@ -107,7 +107,10 @@ async function nyttFall(atgard: Mandatatgard): Promise<FallContext> {
     const b = await api.post(`/api/companies/${company}/approvals/${book}/approve`).set(auth()).send({});
     expect(b.status, JSON.stringify(b.body)).toBe(200);
     input = { receipt_id: receipt, contract_part_id: part };
-  } else if (atgard === 'avsluta_uppdrag') input = { project_id: project };
+  } else if (atgard === 'avsluta_uppdrag') {
+    await withAdmin((c) => c.query("UPDATE uppdrag_leverabel SET status='godkand' WHERE company_id=$1 AND contract_id=$2", [company, contract]));
+    input = { project_id: project };
+  }
   else if (atgard === 'update_contract') input = { contract_id: contract, notes: 'Provets anteckning' };
   else input = { contract_id: contract, code: 'L1', name: 'Ny L1', valid_from: '2026-12-01', cap_hours: 123, change_reason: 'Ändrat avtal' };
   return { company, project, contract, part, receipt, token, approval: await koa(f, atgard, input), input };
