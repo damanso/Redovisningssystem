@@ -153,6 +153,42 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-30 — Story 8.1 (crm): gallringen kör på den period David godkände (FR-34, NFR-5, A-3):**
+  POST-rutten för *Gallra nu…* (`/c/:companyId/relations/purge`) läser
+  bolagets period med `getRetention` i en egen tenant-transaktion före kön och
+  lägger `purge_crm_data` med `{ older_than_months: <perioden> }`; utan period
+  köas inget och Relationer visar `RETENTION_MISSING_ERROR`. Formulärets kropp
+  läses aldrig. Perioden fryses alltså i förslaget, och godkännandet kör på den
+  (bindning genom frysning; `purgeCrmData`, schemat och godkännandemotorn är
+  oförändrade). CRM-reglerna har fått `RETENTION_MISSING_ERROR` och
+  `retentionPeriodText` (vyns `manaderText`, flyttad och omdöpt; Relationer
+  skriver samma text). Gallringsgrenen i `explainApproval` visar postens period
+  i månader och år, brytdatumet och antalen ur en fråga, *Öppna löften,
+  organisationer och personer står kvar. Går inte att ångra.*, och sätter
+  `warning` (*Perioden har ändrats* med båda perioderna, eller att gallringen
+  nu är avstängd) när bolagets period skiljer sig från postens; ett förslag
+  utan period säger att det körs på bolagets period. Kortmodellen bär
+  varningen maskad som `varning`, och Att göra ritar den med husets
+  `chip(…, 'warn', '!')` direkt efter före → efter; *Godkänn* står kvar. Ingen
+  migration, åtgärd, schemaändring, miljövariabel eller CSS-klass, och inget
+  nytt beroende. Ny provfil `server/test/crm-retention-binding.test.ts`: F1–F3
+  (kriterium 1, periodformuläret), P1–P3 och B1 (kriterierna 2–4: ingen kö utan
+  period, perioden ur policyn och aldrig ur formuläret, `sensitive`, och en
+  kortad period som ändå raderar enligt postens 84 månader), K0–K5 (kriterierna
+  3–4: periodtexten, kortets texter och brytdatum, chippet vid ändrad och
+  avstängd period, förslag utan period och den maskade kortmodellen), O1–O4,
+  N1, NV, T1, T2, A1 och A2 (kriterierna 4–5: exakt kvarvarande mängd mot facit
+  med en negativ kontroll som kör en bredare radering i en återrullad
+  transaktion, motiveringen på tidsförslaget, auditraderna, grannbolaget, 404
+  för grannens token, 403 `human_approval_required` för agent-token och
+  `set_crm_retention` som `write`). Ändrade prov: förutsättningen i
+  `vy-kansliga-knappar` (riggen sätter perioden 84, eftersom *Gallra nu…*
+  bara köar med period) och maskprovets `korttexter` i `forslagskort-klartext`
+  (varningens två texter). Nytt avsnitt *Gallringen binder perioden (crm 8.1)*
+  i `docs/MCP_ACTIONS.md`. Körda: varje uppgift rött före och grönt efter
+  (berättelsens Debug Log), `crm-retention-binding` `Tests 23 passed (23)`,
+  typkontrollen ren. `impeccable` gick inte att ladda; `accessibility`
+  följdes.
 - **2026-11-30 — Story 7.6 (crm): *Affärer* i menyn (FR-25):**
   Kopians läge: **före synken**. Kopian av navigationskontraktet,
   `server/kontrakt/navigation.v1.json`, har ingen destination med mallen

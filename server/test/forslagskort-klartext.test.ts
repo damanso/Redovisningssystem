@@ -345,6 +345,7 @@ async function plantera(f: Fixtur) {
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 function korttexter(k: summary.Forslagskort): string[] {
   return [k.atgard, k.titel, k.postbeteckning ?? '', ...k.andringar.flatMap((a) => [a.fore, a.efter]), k.varfor ?? '', k.kalla?.text ?? '',
+    k.varning?.chip ?? '', k.varning?.text ?? '',
     k.beroende?.text ?? '', k.beroende?.first?.linkText ?? '', k.beroende?.first?.title ?? '',
     ...k.falt.flatMap((r) => [r.label, r.value.kind === 'amount' ? '' : r.value.text])];
 }

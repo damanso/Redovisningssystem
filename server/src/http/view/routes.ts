@@ -70,7 +70,7 @@ import {
 import { ContractDraftSchema, type ContractDraftFields, type Kundtraff } from '../../services/contractExtraction.js';
 import { TIDSHJALP, hhmm as tidHhMm, parseDuration } from '../../lib/duration.js';
 import { assertEventInOrganization, assertPersonInOrganization, getEventFields, type EventFields, customerRelationSummary, getOrganization, getRetention, listCommitments, listOrganizations, listPeople } from '../../services/crmRelations.js';
-import { correctedEventFields, correctedOrganizationFields, parseOpenForm, correctedCustomerFields, parseEditTarget, nameTakenOrganization, mergeCandidate, parseThreadCursor, formatThreadCursor, THREAD_CURSOR_ERROR, parsePersonParam, PERSON_PARAM_ERROR, daysSince, correctedPersonFields, captureTexts, promisedAtFromForm } from '../../lib/crmRules.js';
+import { correctedEventFields, correctedOrganizationFields, parseOpenForm, correctedCustomerFields, parseEditTarget, nameTakenOrganization, mergeCandidate, parseThreadCursor, formatThreadCursor, THREAD_CURSOR_ERROR, parsePersonParam, PERSON_PARAM_ERROR, daysSince, correctedPersonFields, captureTexts, promisedAtFromForm, RETENTION_MISSING_ERROR, retentionPeriodText } from '../../lib/crmRules.js';
 import type { ProvenanceSource } from '../../services/crmProvenance.js';
 import { CAPTURE_PATHS_IN_OPERATION, contactSuggestions, DEFAULT_SILENCE_DAYS, INCLUDE_UNCONFIRMED_AI_COMMITMENTS, relationState, todayView } from '../../services/crmDerivations.js';
 import { openDeals, type OpenDeal, type OpenDeals } from '../../services/crmDeals.js';
@@ -7641,7 +7641,7 @@ viewRouter.get('/c/:companyId/relations', pageFor('relations', 'Relationer', asy
         <p class="lede" style="margin-top:0">Kontaktpunkter och stängda löften raderas när de blivit äldre än perioden. ${
           policy.retention_months === null
             ? html`${chip('Ingen period satt', 'warn', '!')} Gallring körs aldrig på en gissad period — den måste anges.`
-            : html`${chip(manaderText(policy.retention_months), 'ok', '✓')} är satt.`
+            : html`${chip(retentionPeriodText(policy.retention_months), 'ok', '✓')} är satt.`
         }</p>
         <form method="post" action="/app/c/${companyId}/relations/retention" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
           <label class="field" style="margin:0"><span>Spara i (månader)</span>
@@ -7666,15 +7666,6 @@ viewRouter.get('/c/:companyId/relations', pageFor('relations', 'Relationer', asy
     </div>`;
 }));
 
-/** "84" → "84 månader (7 år)". Ett tal i månader säger en människa ingenting. */
-function manaderText(months: number): string {
-  const ar = Math.floor(months / 12);
-  const rest = months % 12;
-  if (ar === 0) return `${months} månader`;
-  const arDel = ar === 1 ? '1 år' : `${ar} år`;
-  return `${months} månader (${rest === 0 ? arDel : `${arDel} ${rest} mån`})`;
-}
-
 // Gallringsperioden. Tomt fält = stäng av gallringen (null), vilket är något
 // ANNAT än ett ogiltigt tal — det senare skickas vidare och avvisas av schemat
 // så att notisen syns, i stället för att tyst tolkas som "stäng av".
@@ -7686,13 +7677,20 @@ viewRouter.post('/c/:companyId/relations/retention', page(async (req, res) => {
     { retention_months: raw === '' ? null : Number(raw) }, `/app/c/${companyId}/relations`);
 }));
 
-// Gallringen själv är känslig och hamnar i Att göra. Perioden skickas INTE med:
-// den läses ur bolagets policy vid körningen, så det som faktiskt raderas är
-// det som står på sidan — inte ett tal som råkade ligga i ett formulärfält.
+// Gallringen själv är känslig och hamnar i Att göra. Perioden läses ur bolagets
+// policy vid POST:en och fryses i förslaget, så att godkännandet kör på den
+// period David såg — inte på en period som ändrats medan förslaget låg i kön.
+// Utan policy köas inget. Formulärets fält läses aldrig (A-3, FR-34).
 viewRouter.post('/c/:companyId/relations/purge', page(async (req, res) => {
   assertSameOrigin(req);
   const companyId = parseCompanyId(req.params.companyId);
-  await runViewAction(req, res, companyId, 'purge_crm_data', {}, `/app/c/${companyId}/relations`);
+  const { retention_months: months } = await withTenantTransaction(getUserId(req), companyId, (client) =>
+    getRetention(client, companyId));
+  if (months === null) {
+    res.redirect(`/app/c/${companyId}/relations?fel=${encodeURIComponent(RETENTION_MISSING_ERROR)}`);
+    return;
+  }
+  await runViewAction(req, res, companyId, 'purge_crm_data', { older_than_months: months }, `/app/c/${companyId}/relations`);
 }));
 
 // F6: skapa en relation för hand. Samma action som AI:t använder — men eftersom
@@ -11232,6 +11230,12 @@ viewRouter.get('/c/:companyId/approvals', pageFor('approvals', 'Att göra', asyn
                     <span class="andring__p" aria-hidden="true">→</span>
                     <span class="andring__t">${andring.efter}</span>
                   </div>`)}
+              ${/* Läget har ändrats sedan förslaget lades (A-3). Raden står där
+                   ögat landar efter före → efter, och Godkänn står kvar: posten
+                   gör fortfarande precis det kortet säger. */ ''}
+              ${kort.varning
+                ? html`<div class="ai-card__why">${chip(kort.varning.chip, 'warn', '!')} ${kort.varning.text}</div>`
+                : ''}
               <div class="ai-card__why">${
                 kort.varfor ?? html`Föreslagen ${kort.franAgent ? 'av AI-assistenten' : 'av en användare'} · kräver mänskligt godkännande innan den utförs.`
               }</div>
