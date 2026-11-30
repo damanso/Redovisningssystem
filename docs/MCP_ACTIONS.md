@@ -3473,11 +3473,13 @@ löfteskort. Min sida och skälraden på Idags relationskort visar
 förfallodatumet utan namnet, som «förföll {datum}» eller bara datumet.
 Datumen är UTC-dagar.
 
-Märket «ärendet skapat» står efter Lovat i åtagandevyn och tråden när dagen är
-ärendets skapad-datum: löftet kommer ur ärendeplattformen och löftesdagens
-ursprung är synken, eller så saknar dagen ursprungsrad (ett löfte från innan
-ursprunget sparades). Har David rättat Lovades, eller har AI:t skrivit dagen,
-står dagen utan märket. Synken skriver inte över en dag som David rättat.
+Märket «ärendet skapat» står efter Lovat i åtagandevyn, tråden och på Idag när
+dagen är ärendets skapad-datum: löftet kommer ur ärendeplattformen och
+löftesdagens ursprung är synken, eller så saknar dagen ursprungsrad (ett löfte
+från innan ursprunget sparades). Har David rättat Lovades, eller har AI:t
+skrivit dagen, står dagen utan märket. Synken skriver inte över en dag som
+David rättat. David godtog 2026-10-16 skapad-datumet som löftestid, märkt så
+(FR-2, crm 5.3); beslutet står som regel 10 i API-kontraktet.
 
 Ett löfte som synken stängt för att ärendet stängdes visas under Klara eller
 Avskrivna med «Ärendet {id} stängdes» i kolumnen Källa. Texten kräver att
