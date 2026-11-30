@@ -1,23 +1,25 @@
-// Uppdragsytan S8.1, våg 4 (PRD FR-8): avslutet med öppna leverabler.
+// Uppdragsytan (PRD FR-8, B-17): avslutet låser historiken.
 //
-// Ett uppdrag ska gå att avsluta även när något står ogodkänt — verkligheten
-// slutar sällan jämnt. Men avslutet får inte TYSTA det öppna: 0068:s
-// `vagrar_skrivning_pa_avslutat()` stänger all skrivning mot uppdraget i samma
-// ögonblick projektet blir `closed`, och det som inte skrevs ner före den
+// 0068:s `vagrar_skrivning_pa_avslutat()` stänger all skrivning mot uppdraget i
+// samma ögonblick projektet blir `closed`, och det som inte skrevs ner före den
 // stängningen går därefter inte att skriva ner alls.
 //
-// Tre meningar bär filen:
+// Fyra meningar bär filen:
 //
-//   * **Listan fryses FÖRE stängningen, i samma transaktion.** Ordningen är inte
-//     kosmetik: `avsluta_uppdrag` är `sensitive` och körs därför inuti
-//     verkställighetens transaktion efter mottagandet (execute.ts), och triggern får aldrig
-//     hinna se ett stängt uppdrag före kolumnifyllnaden. Faller något rullas
-//     hela avslutet tillbaka — ett stängt uppdrag utan lista vore precis det
-//     tysta avslut FR-8 finns för att hindra.
-//   * **Listan räknas VID GODKÄNNANDET, aldrig vid förslaget.** En leverabel som
-//     hinner bli `godkand` mellan förslag och godkännande står inte i listan, och
-//     det faller ut av huset självt: sensitive-åtgärdens handler körs först när en
-//     människa godkänt. Ingen egen mekanik behövs, och ingen egen får byggas.
+//   * **Regeln ligger i `lib/avslutsregel.ts`** (Story 8.1). Uppdraget avslutas
+//     först när varje leverabel är godkänd; avslut med öppna leverabler väntar
+//     på Story 8.2, som bygger Davids svar 2026-10-07. Regeln läses bara genom
+//     `lasAvslutsunderlag` och prövas två gånger: när förslaget läggs
+//     (`provaAvslutsforslag`, före kön) och igen i verkställigheten, eftersom en
+//     leverabel kan bli öppen medan förslaget väntar.
+//   * **Listan och slutkopian fryses FÖRE stängningen, i samma transaktion.**
+//     Ordningen är inte kosmetik: `avsluta_uppdrag` är `sensitive` och körs
+//     därför inuti verkställighetens transaktion efter mottagandet
+//     (execute.ts), och triggern får aldrig hinna se ett stängt uppdrag före
+//     kolumnifyllnaden och slutkopian. Slutkopian är en vanlig registerversion
+//     genom `koaRegisterkopia` (FR-11, B-17), köad för Hermes; svepet
+//     färdigställer den efter avslutet ur den frysta texten. Faller något
+//     rullas hela avslutet tillbaka.
 //   * **Listan är fryst historik (1E §3.1) och skrivs aldrig om.** Ett redan
 //     avslutat uppdrag fälls med `ConflictError` innan en enda rad rörs. Ett andra
 //     avslut hade skrivit över det som stod öppet vid det FÖRSTA — och en historik
@@ -31,13 +33,93 @@ import type { PoolClient } from 'pg';
 import { ConflictError, NotFoundError } from '../lib/errors.js';
 import { writeAudit } from './auditService.js';
 import { setProjectStatus } from './projects.js';
+import { koaRegisterkopia } from './uppdragReferens.js';
+import { AVSLUTSREGEL_FELKOD, avslutsregel, type Avslutsregelutfall } from '../lib/avslutsregel.js';
+import { LEVERABELORD } from '../lib/bedomningsbegaran.js';
+
+const REDAN_AVSLUTAT =
+  'uppdraget är redan avslutat — listan över det som stod öppet är fryst historik och skrivs aldrig om';
+
+/** En leverabel på uppdraget som avslutet läser den. */
+export interface Avslutsleverabel {
+  contract_id: string;
+  contract_name: string;
+  kod: string;
+  /** Avtalsdelens namn med samma kod, med registrets regel; NULL utan avtalsdel. */
+  namn: string | null;
+  status: string;
+}
+
+/** Allt avslutet prövas mot: projektets status, varje leverabel och regelns utfall. */
+export interface Avslutsunderlag {
+  project_id: string;
+  projektstatus: string;
+  leverabler: Avslutsleverabel[];
+  regel: Avslutsregelutfall<Avslutsleverabel>;
+}
 
 /**
- * Den enda status som räknas som STÄNGD vid avslutet. Allt annat —
- * `ej_paborjad`, `pagar`, `levererad`, `avvisad` — stod öppet, och en levererad
- * men ogodkänd leverabel är just det avslutet ska säga högt.
+ * Avslutets enda läsning. Förprövningen, verkställigheten, Leveranserna och
+ * undantagsvyns post läser regeln härifrån, så det som visas och det som
+ * verkställs kan inte glida isär. Skriver ingenting.
  */
-const GODKAND = 'godkand';
+export async function lasAvslutsunderlag(
+  client: PoolClient, companyId: string, projectId: string,
+): Promise<Avslutsunderlag> {
+  const p = await client.query<{ status: string }>(
+    'SELECT status FROM projects WHERE id = $1 AND company_id = $2',
+    [projectId, companyId],
+  );
+  const projekt = p.rows[0];
+  if (!projekt) throw new NotFoundError('project');
+  // Namnet med registrets regel (`lasLeverabelregister`), och samma ordning som
+  // undantagsvyns avslutsgren alltid haft.
+  const res = await client.query<Avslutsleverabel>(
+    `SELECT l.contract_id, c.name AS contract_name, l.kod,
+            NULLIF((SELECT p.name FROM contract_parts p
+              WHERE p.company_id = l.company_id AND p.contract_id = l.contract_id AND p.code = l.kod
+              ORDER BY p.valid_from LIMIT 1), l.kod) AS namn,
+            l.status
+       FROM uppdrag_leverabel l
+       JOIN contracts c ON c.company_id = l.company_id AND c.id = l.contract_id
+      WHERE l.company_id = $1 AND c.project_id = $2
+      ORDER BY c.created_at, c.id, l.kod, l.id`,
+    [companyId, projectId],
+  );
+  return {
+    project_id: projectId,
+    projektstatus: projekt.status,
+    leverabler: res.rows,
+    regel: avslutsregel(res.rows),
+  };
+}
+
+/** Läget i ord; ett okänt värde blir `okänt läge`, aldrig råvärdet (lärdom 9). */
+const lageIOrd = (status: string): string =>
+  (Object.hasOwn(LEVERABELORD, status) ? LEVERABELORD[status]! : 'okänt läge');
+
+/** Meddelandet när regeln fäller avslutet. Vyn visar det som notis. */
+function avslutsmeddelande(oppna: readonly Avslutsleverabel[]): string {
+  const flera = new Set(oppna.map((l) => l.contract_id)).size > 1;
+  const lista = oppna
+    .map((l) => `${flera ? `${l.contract_name} ` : ''}${l.kod} (${lageIOrd(l.status)})`)
+    .join(', ');
+  return 'Avslut med öppna leverabler är inte infört än, så uppdraget avslutas först när '
+    + `varje leverabel är godkänd. Öppna nu: ${lista}.`;
+}
+
+/**
+ * Förprövningen när förslaget läggs (`provaForslag` på `avsluta_uppdrag`). Ett
+ * förslag som regeln fäller köas aldrig: annars blev det ett mottaget ja som
+ * aldrig kan verkställas (B-2, NFR-3). Skriver ingenting.
+ */
+export async function provaAvslutsforslag(
+  client: PoolClient, companyId: string, projectId: string,
+): Promise<void> {
+  const underlag = await lasAvslutsunderlag(client, companyId, projectId);
+  if (underlag.projektstatus === 'closed') throw new ConflictError('uppdrag_redan_avslutat', REDAN_AVSLUTAT);
+  if (!underlag.regel.tillatet) throw new ConflictError(AVSLUTSREGEL_FELKOD, avslutsmeddelande(underlag.regel.oppna));
+}
 
 /** Ett avtal på uppdraget med sin frysta lista. Tom array = inget stod öppet. */
 export interface Avslutatavtal {
@@ -46,15 +128,22 @@ export interface Avslutatavtal {
   oppna: string[];
 }
 
+/** Avtalets slutkopia: den version avslutet frös och köade, med sin hash. */
+export interface Slutkopia {
+  registerkopia_id: string;
+  registerversion: number;
+  registerhash: string;
+}
+
 export interface Avslutsutfall {
   project_id: string;
   status: string;
-  avtal: Avslutatavtal[];
+  avtal: Array<Avslutatavtal & { slutkopia: Slutkopia }>;
 }
 
 /**
- * Avslutar uppdraget: fryser listan över det som stod öppet, och stänger sedan
- * projektet.
+ * Avslutar uppdraget: prövar regeln, fryser listan över det som stod öppet och
+ * slutkopian per avtal, och stänger sedan projektet.
  *
  * `userId` kommer ur åtgärdskontexten (vid godkännandet: godkännaren), aldrig ur
  * indatat — samma regel som `bekraftat_av` i `bekraftaStatusbyte`.
@@ -72,29 +161,27 @@ export async function avslutaUppdrag(
   );
   const projekt = p.rows[0];
   if (!projekt) throw new NotFoundError('project');
-  if (projekt.status === 'closed') {
-    throw new ConflictError(
-      'uppdrag_redan_avslutat',
-      'uppdraget är redan avslutat — listan över det som stod öppet är fryst historik och skrivs aldrig om',
-    );
+  if (projekt.status === 'closed') throw new ConflictError('uppdrag_redan_avslutat', REDAN_AVSLUTAT);
+
+  // (2) Regeln igen, efter låset och före varje skrivning: en leverabel kan ha
+  // blivit öppen medan förslaget väntade på Davids ja.
+  const underlag = await lasAvslutsunderlag(client, companyId, projectId);
+  if (!underlag.regel.tillatet) {
+    throw new ConflictError(AVSLUTSREGEL_FELKOD, avslutsmeddelande(underlag.regel.oppna));
   }
 
-  // (2) Listan per avtal, FÖRE stängningen. Ett uppdrag kan ha flera avtal
+  // (3) Listan per avtal, FÖRE stängningen. Ett uppdrag kan ha flera avtal
   // (tilläggsavtal), och kolumnen bor på avtalet: varje avtal bär sin egen
-  // lista, aldrig en hopslagen.
+  // lista, aldrig en hopslagen. Listan läses ur regelns `oppna`, så regeln är
+  // den enda jämförelsen; med regeln i dag är den alltid tom.
   const avtal = await client.query<{ id: string; name: string }>(
     'SELECT id, name FROM contracts WHERE company_id = $1 AND project_id = $2 ORDER BY name, id',
     [companyId, projectId],
   );
 
-  const utfall: Avslutatavtal[] = [];
+  const utfall: Avslutsutfall['avtal'] = [];
   for (const a of avtal.rows) {
-    const oppna = (await client.query<{ kod: string }>(
-      `SELECT kod FROM uppdrag_leverabel
-        WHERE company_id = $1 AND contract_id = $2 AND status <> $3
-        ORDER BY kod`,
-      [companyId, a.id, GODKAND],
-    )).rows.map((r) => r.kod);
+    const oppna = underlag.regel.oppna.filter((l) => l.contract_id === a.id).map((l) => l.kod);
 
     // Tom array när inget står öppet — aldrig NULL. Skillnaden är hela
     // läsbarheten: NULL betyder "aldrig avslutad via åtgärden", `{}` betyder
@@ -117,11 +204,22 @@ export async function avslutaUppdrag(
       details: { project_id: projectId, oppna },
     });
 
-    utfall.push({ contract_id: a.id, namn: a.name, oppna });
+    // Slutkopian: registret som det står vid avslutet, fryst som en ny version
+    // med sin hash och köad för Hermes. Triggern fäller varje ny version efter
+    // stängningen, så kopian måste skrivas här.
+    const kopia = await koaRegisterkopia(client, companyId, a.id);
+    const slutkopia: Slutkopia = {
+      registerkopia_id: kopia.registerkopia_id!,
+      registerversion: kopia.registerversion!,
+      registerhash: kopia.registerhash!,
+    };
+
+    utfall.push({ contract_id: a.id, namn: a.name, oppna, slutkopia });
   }
 
-  // (3) Stängningen sist, genom tjänstefunktionen. Efter den här satsen fäller
-  // 0068:s trigger varje skrivning mot uppdraget — och listan står redan där.
+  // (4) Stängningen sist, genom tjänstefunktionen. Efter den här satsen fäller
+  // 0068:s trigger varje skrivning mot uppdraget — och listan och slutkopian
+  // står redan där.
   const projektEfter = await setProjectStatus(client, companyId, userId, projectId, 'closed');
 
   return {

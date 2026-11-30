@@ -25,7 +25,7 @@
 // *utanför avtalet* är en markering att läsa, inte en trigger — vägen
 // scopesignal → tillägg (S5.2) är orörd.
 import type { PoolClient } from 'pg';
-import { BadRequestError, NotFoundError } from '../lib/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
 
 export interface SkrivAnteckningInput {
   contract_id: string;
@@ -77,6 +77,20 @@ export async function skrivUppdragsanteckning(
   client: PoolClient, companyId: string, userId: string, input: SkrivAnteckningInput,
 ): Promise<Anteckningsrad> {
   await kravAvtal(client, companyId, input.contract_id);
+
+  // Story 8.1: ett avslutat uppdrag tar inte emot fler rader. Tjänsten svarar
+  // med sin egen kod, så att vyn visar en notis i stället för en felsida;
+  // triggern i 0104 är spärren bakom, för varje väg in. Samma mönster som
+  // bedömningen.
+  const projekt = await client.query<{ status: string }>(
+    `SELECT p.status FROM contracts c
+       JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
+      WHERE c.id = $1 AND c.company_id = $2`,
+    [input.contract_id, companyId],
+  );
+  if (projekt.rows[0]?.status === 'closed') {
+    throw new ConflictError('uppdrag_avslutat', 'Uppdraget är avslutat. Anteckningsloggen är läsbar men tar inte emot fler rader.');
+  }
 
   // Trimningen är lastbärande, inte kosmetik: `"   "` passerar zod-schemats
   // `min(1)` men är ingen anteckning. Den fälls här med ett begripligt svenskt

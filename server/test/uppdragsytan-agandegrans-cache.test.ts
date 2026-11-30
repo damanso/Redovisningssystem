@@ -174,6 +174,7 @@ describe('uppdrag_svepvarde är cache: frys indata, töm, räkna om, jämför', 
 });
 
 import assert from 'node:assert/strict';
+import { createApproval } from '../src/services/approvals.js';
 import { importeraOchGodkann } from './uppdragImportHelper.js';
 import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js';
 
@@ -218,7 +219,8 @@ describe('P8 frys–töm–räkna om med ett registrerat beslut', () => {
     const receipt = (await akt(bolag, 'create_receipt', { receipt_date: '2026-09-15', description: 'Kostnad med mandat', net_ore: 100, vat_rate: 0, expense_account: 5460 })).id as string;
     const bind = await api.post(`/api/companies/${bolag}/actions/binda_kostnad`).set(auth(user)).send({ receipt_id: receipt, contract_part_id: a.del }); expect(bind.status).toBe(202); const q = bind.body.approval.id as string;
     const ja = await api.post(`/api/companies/${bolag}/approvals/${q}/approve`).set(auth(user)).send({}); expect(ja.status, JSON.stringify(ja.body)).toBe(200);
-    const close = await api.post(`/api/companies/${bolag}/actions/avsluta_uppdrag`).set(auth(user)).send({ project_id: b.projekt }); expect(close.status).toBe(202); const vantande = close.body.approval.id as string;
+    // Story 8.1: förprövningen fäller ett avslut med öppna leverabler, och posten ska beskriva L1 som öppen, så förslaget planteras som människans före regeln.
+    const vantande = (await withTenantTransaction(user.userId, bolag, (c) => createApproval(c, bolag, user.userId, 'human', 'avsluta_uppdrag', { project_id: b.projekt }))).id;
     const svepindata = { uppdrag: [{ contract_id: a.avtal }, { contract_id: b.avtal }] };
     const dokumentindata = { project_id: a.projekt, rot: { namn: 'Första uppdraget', lank: 'https://drive.google.com/drive/folders/p8' }, dokument: [
       { kalla: 'drive', extern_id: 'p8-v1', namn: 'Avtal v1.pdf', andrad: '2026-09-01T10:00:00Z', lank: 'https://drive.google.com/file/d/p8-v1/view' },

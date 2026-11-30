@@ -1854,6 +1854,13 @@ köposten kvar.
     `fel` mot en skriven post och `skriven` med ett annat Drive-id mot en
     skriven post. Version och hash prövas under avtalslåset före det skrivna
     läget; en felaktig versionskvittens ger därför versionsfelet först.
+  - **Stängt uppdrag (Story 8.1).** En köpost för registerkopian, alltså med
+    version, tar emot utfall också på ett stängt uppdrag, så att slutkopian
+    färdigställs efter avslutet. Då skrivs bara `ko_status`, `ko_fel`, `forsok`
+    och `extern_id`, aldrig `status`, och ersättningen rör bara köposter med
+    version. Triggerns undantag i migration 0104 släpper exakt de fyra
+    kolumnerna på köposten och ingenting annat. En rad utan version på ett
+    stängt uppdrag ger `409 uppdrag_avslutat` före varje skrivning.
 
 **Vyn:** projektsidan, Läget och undantagsvyn visar aldrig köstatus, köfel
 eller Drive-fel. Ett tekniskt fel blir en driftpost på Hermes driftyta enligt
@@ -2010,12 +2017,14 @@ skrivet före Story 5.3 saknar listan tills nästa svep.
 - **Stängda uppdrag hoppas.** `projects.status` läses FÖRE varje skrivning, så
   0068:s `vagrar_skrivning_pa_avslutat()` aldrig träffas (FR-8) — annars hade ett
   uppdrag som avslutades i går fällt hela körningen. De listas i `hoppade`, och
-  varken deras referenser eller deras köposter kommer med i arbetslistan.
-  **Detsamma gäller `drive_kopior[]`:** kön delas bara ut för öppna uppdrag, men
-  ett uppdrag kan stängas mellan två svep, och rapporten är en UPDATE på
-  `uppdrag_referens` — samma trigger. En sådan rapport hoppas och redovisas i
-  `hoppade_kopior[]` (`referens_id` + uppdraget). Köposten står kvar orörd, men
-  delas aldrig ut igen så länge uppdraget är stängt.
+  deras referenser kommer inte med i arbetslistan att verifiera.
+  **Kön delas däremot ut för alla uppdrag, också stängda (Story 8.1):** slutkopian
+  ska färdigställas efter avslutet, så `drive_ko` bär varje köad kopia med
+  version, ur sin frysta text och hash. **För `drive_kopior[]`** gäller: en
+  rapport mot ett stängt uppdrag tas emot för registerkopians köpost (en köpost
+  med version), där bara köpostens fyra kolumner skrivs. En rapport mot en rad
+  utan version hoppas och redovisas i `hoppade_kopior[]` (`referens_id` +
+  uppdraget), och raden står kvar orörd.
 
 **Förslagen är CACHE, aldrig en åtgärd.** De rör aldrig `uppdrag_leverabel` eller `receipts`. S3.2 bekräftar statusbytet, och bindningssteget nedan köar varje kostnadsbindning för en människas godkännande (Story 1.8).
 
@@ -2359,8 +2368,26 @@ som varje annat förslag.
   (`services/uppdragAvslut.ts`). **Förslaget får köas av vem som helst — bara en
   människa godkänner** (1E Del 4). Okänt uppdrag ger **404 `not_found`** och ett
   redan avslutat **409 `uppdrag_redan_avslutat`**: listan är fryst historik (1E
-  §3.1) och skrivs aldrig om. Ingen migration (0068 bär både kolumnen och
-  triggern), ingen ny felkodsfamilj.
+  §3.1) och skrivs aldrig om. Våg 4 hade ingen migration (0068 bär både
+  kolumnen och triggern); Story 8.1 lade till migration 0104 och regelns felkod
+  nedan.
+- **Regeln (Story 8.1, B-17).** Uppdraget avslutas först när varje leverabel
+  står i `godkand`; avslut med öppna leverabler väntar på Story 8.2 (Davids svar
+  2026-10-07). Regeln står på ett ställe, `lib/avslutsregel.ts`, och läses genom
+  `lasAvslutsunderlag`. Den prövas när förslaget läggs, genom det deklarativa
+  fältet `provaForslag` i `executeAction` före kön, och igen i verkställigheten
+  efter projektets lås. Ett förslag som regeln fäller ger `409 avslutsregel_obeslutad`
+  med de öppna leverablerna och deras läge i meddelandet, och lämnar ingen köpost
+  och ingen auditrad, från REST, MCP och vyn, för människa och agent. Okänt
+  uppdrag ger 404 `not_found` och ett stängt `409 uppdrag_redan_avslutat` redan
+  när förslaget läggs. En leverabel som blir öppen medan förslaget väntar fäller
+  jat i verkställigheten med samma kod, och jat står kvar som mottaget.
+- **Slutkopian (Story 8.1, FR-11).** I avslutets transaktion, efter listan och
+  före stängningen, fryses varje avtals register som en ny registerversion och
+  köas för Hermes genom `koaRegisterkopia`. Svarets avtal och beslutsradens
+  `handling.avtal[]` bär `slutkopia`, med formen `{ registerkopia_id, registerversion, registerhash }`.
+  Med regeln i dag är den frysta listan alltid tom (`{}`). Svepet färdigställer
+  slutkopian efter avslutet (se `rapportera_drive_kopia` och `drive_kopior[]`).
 - **Listan räknas VID GODKÄNNANDET, aldrig när förslaget läggs.** Det faller ut
   av huset självt: `approveAction` kör handlern i godkännandetransaktionen
   (`execute.ts`), så en leverabel som hinner bli `godkand` däremellan står inte i
@@ -2613,7 +2640,10 @@ formulär och inget inmatningsfält.
 - **Aldrig en tyst tom rad.** Tom text fälls av zod-schemat (400
   `validation_error`), blanktecken av tjänsten (400 `tom_anteckning`) och båda av
   0073:s CHECK för kod som inte går genom tjänstelagret. Ett okänt eller
-  främmande `contract_id` ger **404 `not_found`**.
+  främmande `contract_id` ger **404 `not_found`**. Ett avslutat uppdrag ger
+  `409 uppdrag_avslutat` före varje skrivning (Story 8.1): loggen är läsbar men tar
+  inte emot fler rader, och avslutstriggern på tabellen (migration 0104) är
+  spärren bakom.
 - **Append-only i rättigheterna, inte i en konvention.** `app` har SELECT +
   INSERT på `uppdrag_anteckning` och ingenting annat — samma tre försvarslinjer
   som `audit_log` (0003) och `uppdrag_bedomning` (0068). Raden går alltså varken
@@ -2821,7 +2851,10 @@ paketlistan och e-postköns importörer i hela `server/src`.
   `update_contract`; `kostnadsbindning` ur väntande `binda_kostnad`;
   `ovrigt_beslut` ur väntande `registrera_uppdragsbeslut` eller `andra_baseline`
   med Övrigt-raden som källa (Story 1.14); `avslut`
-  ur väntande `avsluta_uppdrag`; `scopeavgorande` ur en tänd signal utan
+  ur väntande `avsluta_uppdrag`, med fältet `avslut` som bär registret per
+  leverabel (avtal, kod, namn, läge och läget i ord) och `genomforbart`, regelns
+  utfall ur `lasAvslutsunderlag` (Story 8.1); utan `genomforbart` visar vyn bara
+  nej med skäl; `scopeavgorande` ur en tänd signal utan
   rad i `uppdrag_scopeavgorande`; `ny_bedomning` ur en obesvarad rad i
   `uppdrag_bedomningsbegaran` (Story 1.10). **fallt_statusbyte** kommer ur en
   väntande **registrera_fallt_rutinbyte** (Story 14.4). Rutin, drift, tröskellarm och referensfel blir inga poster.

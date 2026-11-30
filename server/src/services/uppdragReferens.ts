@@ -643,6 +643,9 @@ export type DriveRapportInput = z.input<typeof DriveRapportSchema>;
  * En upprepad skriven med samma fil-id ändrar inget. En lyckad kvittens
  * ersätter äldre oskrivna köposter, men lämnar deras frysta historik kvar.
  * Annat utfall mot skriven eller en rad utan köpost fälls (409).
+ *
+ * På ett stängt uppdrag (Story 8.1) tar bara en köpost med version emot utfall;
+ * en rad utan version fälls med 409 `uppdrag_avslutat` före varje skrivning.
  */
 export async function rapporteraDriveKopia(
   client: PoolClient, companyId: string, input: DriveRapportInput,
@@ -661,6 +664,20 @@ export async function rapporteraDriveKopia(
   // måste läsas med en ny ögonblicksbild efter eventuell låsväntan.
   const rad = await lasKoreferens(client, companyId, data.referens_id);
   if (!rad) throw new NotFoundError('uppdrag_referens');
+  // Story 8.1 (B-17): slutkopian kvitteras också på ett stängt uppdrag. Statusen
+  // läses efter avtalslåset, så en samtidig stängning (som tar samma lås i
+  // `koaRegisterkopia`) är redan klar. Bara registerkopians köpost tar emot
+  // utfall där, och då skrivs bara köpostens fyra kolumner (triggerns undantag).
+  const projekt = await client.query<{ status: string }>(
+    `SELECT p.status FROM contracts c
+       JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
+      WHERE c.id = $1 AND c.company_id = $2`,
+    [rad.contract_id, companyId],
+  );
+  const stangt = projekt.rows[0]?.status === 'closed';
+  if (stangt && rad.registerkopia_id === null) {
+    throw new ConflictError('uppdrag_avslutat', 'Uppdraget är avslutat, och bara registerkopians köpost tar emot utfall.');
+  }
   if (rad.ko_status === 'ersatt') return rad;
   if (rad.ko_status === null) {
     throw new ConflictError(
@@ -699,12 +716,19 @@ export async function rapporteraDriveKopia(
   }
 
   try {
+    // På ett stängt uppdrag skrivs aldrig `status`: den sätts till `overifierad`
+    // för att svepet ska verifiera filen igen, och referenser verifieras bara för
+    // öppna uppdrag. Ersättningen rör där bara köposter med version.
     await client.query(
       data.utfall.lage === 'skriven'
-        ? `UPDATE uppdrag_referens
-              SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1,
-                  status = CASE WHEN extern_id IS DISTINCT FROM $3 THEN 'overifierad' ELSE status END
-            WHERE id = $1 AND company_id = $2`
+        ? (stangt
+          ? `UPDATE uppdrag_referens
+                SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1
+              WHERE id = $1 AND company_id = $2`
+          : `UPDATE uppdrag_referens
+                SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1,
+                    status = CASE WHEN extern_id IS DISTINCT FROM $3 THEN 'overifierad' ELSE status END
+              WHERE id = $1 AND company_id = $2`)
         : `UPDATE uppdrag_referens
               SET ko_status = 'fel', ko_fel = $3, forsok = forsok + 1
             WHERE id = $1 AND company_id = $2`,
@@ -719,7 +743,7 @@ export async function rapporteraDriveKopia(
             AND (r.registerkopia_id IS NULL OR (
               SELECT k.registerversion FROM uppdrag_registerkopia k
                WHERE k.id = r.registerkopia_id AND k.company_id = r.company_id
-            ) < $4)`,
+            ) < $4)${stangt ? ' AND r.registerkopia_id IS NOT NULL' : ''}`,
         [companyId, rad.contract_id, data.referens_id, rad.registerversion ?? 0],
       );
     }

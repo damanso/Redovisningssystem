@@ -153,6 +153,46 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-30 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda (FR-8, FR-11, FR-17, NFR-3).**
+  Regeln för avslutet står på ett ställe, `server/src/lib/avslutsregel.ts`
+  (ren, utan importer), och läses genom `lasAvslutsunderlag` i
+  `server/src/services/uppdragAvslut.ts`: uppdraget avslutas först när varje
+  leverabel är godkänd, annars 409 med regelns felkod tills Story 8.2. Regeln
+  prövas när förslaget läggs, genom det nya deklarativa fältet `provaForslag`
+  i `ActionDef` som `koaForslaget` kör före köposten, och igen i
+  verkställigheten. Slutkopian fryses och köas i avslutets transaktion före
+  stängningen (`koaRegisterkopia`), och beslutsradens handling bär `slutkopia`
+  per avtal. En migration tillkom: `server/migrations/0104_avslut.sql`
+  (triggern på `uppdrag_anteckning`, undantaget för registerkopians köpost med
+  de fyra kolumnerna `ko_status`, `ko_fel`, `forsok` och `extern_id`, och
+  kolumnkommentaren FRYST HISTORIK på `contracts.avslutat_med_oppna`). Ingen
+  ny åtgärd, ingen ny rutt, inget nytt beroende, inga nya klasser.
+  Anteckningen på ett stängt uppdrag ger 409 `uppdrag_avslutat`. Svepet delar
+  ut kön för alla uppdrag och tar emot kvittensen för registerkopians köpost
+  på ett stängt uppdrag (bara de fyra kolumnerna). Leveranserna har ett
+  avslutsblock (formuläret postar `handling=avsluta` till `/laget` och leder
+  till undantagsvyn), och undantagsvyns post `avslut` bär registret per
+  leverabel och visar Ja bara när avslutet går att verkställa.
+  MIGRATIONSNUMMER | 0104. Inga RESTER.
+  Prov: AR, FB, AV, VY och UV i `server/test/uppdragsytan-avslutsregel.test.ts`;
+  SK, TR, SV och DK i `server/test/uppdragsytan-slutkopian.test.ts`; omskrivna
+  fixturer och påståenden enligt berättelsen i tolv provfiler, och därtill
+  `server/test/vy-kansliga-knappar.test.ts` (ett nytt `POSTFALL` för Lägets
+  avslutsgren, med platsen undantagsvyn). Körning 1–6, med typkontrollen ren
+  i varje: `1 passed / 5`, `16 passed / 602`, `8 passed / 347`,
+  `9 passed / 377`, `8 passed / 228`, `14 passed / 423` (Test Files / Tests).
+  Körning 7: KÖRNING7-RESULTAT. `npm run build` inte kört (nekas i kedjan).
+  Två avvikelser mot berättelsens Dev Notes står i berättelsens Debug Log:
+  Kontraktet visar registerkopians referensrad (med köpostens id som
+  `data-referens`) sedan Story 3.3 och 6.4, så SV h prövar id:t utanför den
+  attributet och köns fel på alla fem sidor; och vy-kansliga-knappar kräver
+  ett fall för varje känsligt anropsställe i vyn. `impeccable` gick inte att
+  ladda; `accessibility` följdes. Rött utanför repot före bygget, orört av
+  berättelsen: bmadglidning, scope_grind och overlamningsregister_fr6 RÖDA och
+  modulprov och continuityvakt KUNDE_INTE i provvaktens körning 2026-11-29;
+  adresskontraktet RÖTT i körningen 2026-11-30 för crm 7.3:s rutt till Affärer
+  tills generatorns synk. Ingen vyrutt lades till eller togs bort.
+
 - **2026-11-30 — Story 5.3 (crm): ärendelöftenas löftestid enligt Davids besked (FR-2):**
   David svarade *Ja* 2026-10-16 (PRD fråga 9): ärendets skapad-datum godtas
   som löftestid, märkt «ärendet skapat». Idags löfteskort visar nu märket
