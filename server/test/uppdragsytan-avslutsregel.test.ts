@@ -4,9 +4,12 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import supertest from 'supertest';
+import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { avslutsregel, AVSLUTSREGEL_FELKOD } from '../src/lib/avslutsregel.js';
-import { provaAvslutsforslag } from '../src/services/uppdragAvslut.js';
+import { avslutaUppdrag, provaAvslutsforslag } from '../src/services/uppdragAvslut.js';
+import { paborjaLeverabel, bekraftaStatusbyte, godkannLeverabel } from '../src/services/uppdragStatus.js';
+import { sattBaseline } from '../src/services/uppdragImport.js';
 import { createApproval } from '../src/services/approvals.js';
 import { withTenantTransaction } from '../src/db/tx.js';
 import { api, app, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
@@ -97,6 +100,68 @@ async function plantera(u: Uppdrag) {
   return withTenantTransaction(user.userId, companyId, async (c) =>
     (await createApproval(c, companyId, user.userId, 'human', 'avsluta_uppdrag', { project_id: u.projektId })).id);
 }
+
+/** Verkliga transaktioner: A har skrivit men inte committat när B börjar. */
+async function samtidigaTransaktioner<T>(
+  skriv: (c: PoolClient) => Promise<unknown>, efter: (c: PoolClient) => Promise<T>, rullaTillbaka = false,
+) {
+  let slapp!: () => void;
+  let skrivit!: () => void;
+  let startat!: () => void;
+  const fortsatt = new Promise<void>((r) => { slapp = r; });
+  const aRedo = new Promise<void>((r) => { skrivit = r; });
+  const bRedo = new Promise<void>((r) => { startat = r; });
+  const aterforing = new Error('provet återför A');
+  let aPid = 0;
+  let bPid = 0;
+  const a = withTenantTransaction(user.userId, companyId, async (c) => {
+    try {
+      await c.query("SET LOCAL statement_timeout = '8s'");
+      aPid = (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+      await skriv(c);
+      skrivit();
+      await fortsatt;
+      if (rullaTillbaka) throw aterforing;
+    } finally { skrivit(); }
+  }).then(() => null, (fel: unknown) => fel).finally(skrivit);
+  await aRedo;
+  let avgjord = false;
+  const b = withTenantTransaction(user.userId, companyId, async (c) => {
+    try {
+      await c.query("SET LOCAL statement_timeout = '8s'");
+      bPid = (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+      startat();
+      return await efter(c);
+    } finally { startat(); }
+  }).then((varde) => ({ varde, fel: null }), (fel: unknown) => ({ varde: null, fel }))
+    .then((utfall) => { avgjord = true; return utfall; }).finally(startat);
+  let vantade = false;
+  try {
+    await bRedo;
+    // Katalogen visar just A som blockerare; sovtid är aldrig bevis på lås.
+    await withAdmin(async (c) => {
+      const slut = Date.now() + 5000;
+      while (!avgjord && Date.now() < slut) {
+        vantade = (await c.query<{ blockerad: boolean }>(
+          'SELECT $2::int = ANY(pg_blocking_pids($1)) AS blockerad', [bPid, aPid],
+        )).rows[0]!.blockerad;
+        if (vantade) break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    });
+  } finally {
+    slapp();
+    await Promise.all([a, b]);
+  }
+  // Båda förloppen avslutas också vid fel innan påståendena får kasta.
+  const [aFel, bUtfall] = await Promise.all([a, b]);
+  expect(aFel).toBe(rullaTillbaka ? aterforing : null);
+  expect(vantade, 'B ska vänta på A:s lås innan A committar eller återför').toBe(true);
+  return bUtfall;
+}
+function samtidigtAvslut(u: Uppdrag, skriv: (c: PoolClient) => Promise<unknown>, rullaTillbaka = false) {
+  return samtidigaTransaktioner(skriv, (c) => avslutaUppdrag(c, companyId, user.userId, u.projektId), rullaTillbaka);
+}
 beforeAll(async () => {
   user = await registerUser('avslutsregel');
   companyId = await createCompany(user.token, 'Avslutsregel AB');
@@ -166,6 +231,91 @@ describe('AV regeln i åtgärden', () => {
     expect(await tillstand(u)).toEqual({ status: 'active', avslutat_med_oppna: null });
     expect(await withAdmin(async (c) => (await c.query('SELECT id FROM uppdrag_beslut WHERE company_id=$1 AND approval_id=$2', [companyId, id])).rows)).toEqual([]);
     expect(await kopior()).toEqual(fore);
+
+    // Samma felklass för alla tre människosteg, även när flera avtal finns.
+    // Det gamla avslutet läser föregående status och fäller utan att vänta.
+    for (const steg of ['paborja', 'retur', 'godkann'] as const) {
+      const fran = { paborja: 'ej_paborjad', retur: 'pagar', godkann: 'levererad' }[steg];
+      const samtidig = await nyttUppdrag(`AV e ${steg}`, { L1: fran });
+      const andra = await nyttUppdrag(`AV e ${steg} andra`, { L1: 'godkand' }, samtidig.projektId);
+      await withAdmin((c) => c.query('UPDATE contracts SET godkannare=$2 WHERE id=$1', [samtidig.avtalId, 'Avtalets godkännare']));
+      const utfall = await samtidigtAvslut(samtidig, (c) => {
+        const input = { contract_id: samtidig.avtalId, leverabel_kod: 'L1' };
+        return steg === 'paborja' ? paborjaLeverabel(c, companyId, user.userId, input)
+          : steg === 'retur' ? bekraftaStatusbyte(c, companyId, user.userId, { ...input, utfall: 'retur' })
+            : godkannLeverabel(c, companyId, user.userId, { ...input, kanal: 'mejl' });
+      });
+      if (steg === 'godkann') {
+        expect(utfall.fel).toBeNull();
+        expect(utfall.varde?.status).toBe('closed');
+        expect(await tillstand(samtidig)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
+        expect(await tillstand(andra)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
+      } else {
+        expect(utfall.fel).toMatchObject({ code: 'avslutsregel_obeslutad' });
+        expect(await tillstand(samtidig)).toEqual({ status: 'active', avslutat_med_oppna: null });
+        expect(await tillstand(andra)).toEqual({ status: 'active', avslutat_med_oppna: null });
+      }
+    }
+
+    // Reviewpunkt 2 är samma mekanism: importer kan skapa nya rader, också
+    // i ett hittills tomt avtal. Pröva commit/rollback över ett/flera avtal.
+    for (const rullaTillbaka of [false, true]) {
+      for (const flera of [false, true]) {
+        const samtidig = await nyttUppdrag(`AV e baseline ${rullaTillbaka} ${flera}`, flera ? { L1: 'godkand' } : {});
+        const andra = flera ? await nyttUppdrag('AV e andra avtalet', { L1: 'godkand' }, samtidig.projektId) : null;
+        const mal = andra ?? samtidig;
+        const avtal = [samtidig, ...(andra ? [andra] : [])];
+        const avslutsaudit = () => withAdmin(async (c) => (await c.query(
+          `SELECT id FROM audit_log WHERE company_id=$1
+             AND (action='uppdrag.avslutat_med_oppna' AND details->>'project_id'=$2
+               OR action='project.set_status' AND entity_id=$2) ORDER BY id`,
+          [companyId, samtidig.projektId],
+        )).rows);
+        const auditFore = await avslutsaudit();
+        const utfall = await samtidigtAvslut(samtidig, async (c) => {
+          const importerat = await sattBaseline(c, companyId, user.userId, {
+            contract_id: mal.avtalId, kontraktstext: LEVERANSKONTRAKT_NVR001,
+          });
+          // Avslutet startar först sedan importens ej_paborjad-rader skrivits
+          // och importen håller avtalslåset, men före importens commit.
+          expect(importerat.leverabelrader_skapade).toBe(flera ? 5 : 6);
+        }, rullaTillbaka);
+        if (rullaTillbaka) {
+          expect(utfall.fel).toBeNull();
+          expect(utfall.varde?.status).toBe('closed');
+          for (const a of avtal) expect(await tillstand(a)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
+        } else {
+          expect(utfall.fel).toMatchObject({ code: 'avslutsregel_obeslutad' });
+          for (const a of avtal) expect(await tillstand(a)).toEqual({ status: 'active', avslutat_med_oppna: null });
+          expect(await avslutsaudit()).toEqual(auditFore);
+        }
+        const rader = await withAdmin(async (c) => (await c.query(
+          'SELECT kod,status FROM uppdrag_leverabel WHERE company_id=$1 AND contract_id=$2 ORDER BY kod',
+          [companyId, mal.avtalId],
+        )).rows);
+        expect(rader).toEqual(rullaTillbaka ? (flera ? [{ kod: 'L1', status: 'godkand' }] : [])
+          : ['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map((kod) => ({ kod, status: flera && kod === 'L1' ? 'godkand' : 'ej_paborjad' })));
+      }
+    }
+
+    // Omvänd ordning: importen kan ha hunnit skriva barnrader innan den når
+    // kopieanropets avtalslås. Efter avslutets commit ska hela importen falla.
+    const avslutForst = await nyttUppdrag('AV e avslut först', { L1: 'godkand' });
+    const importutfall = await samtidigaTransaktioner(
+      (c) => avslutaUppdrag(c, companyId, user.userId, avslutForst.projektId),
+      (c) => sattBaseline(c, companyId, user.userId, {
+        contract_id: avslutForst.avtalId, kontraktstext: LEVERANSKONTRAKT_NVR001,
+      }),
+    );
+    expect(importutfall.fel).toMatchObject({ code: 'P0001' });
+    expect(await tillstand(avslutForst)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
+    await withAdmin(async (c) => {
+      const leverabler = (await c.query('SELECT kod,status FROM uppdrag_leverabel WHERE contract_id=$1 ORDER BY kod', [avslutForst.avtalId])).rows;
+      expect(leverabler).toEqual([{ kod: 'L1', status: 'godkand' }]);
+      for (const tabell of ['contract_parts', 'uppdrag_registerkopia']) {
+        expect((await c.query(`SELECT id FROM ${tabell} WHERE company_id=$1 AND contract_id=$2`, [companyId, avslutForst.avtalId])).rows).toEqual([]);
+      }
+    });
   });
   it('AV f grannbolagets uppdrag ger 404 utan kö i något bolag', async () => {
     const p = await api.post(`/api/companies/${granne}/actions/create_project`).set(auth()).send({ name: 'Grannprojekt' });

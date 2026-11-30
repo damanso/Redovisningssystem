@@ -1,7 +1,8 @@
 // Uppdragsytan Story 8.1 (FR-8, B-17): avslutets gemensamma läsning.
 // Regeln ligger i lib/avslutsregel.ts och prövas före kön och igen efter
-// projektets radlås i verkställigheten. Avslut med öppna leverabler väntar på
-// Story 8.2. Listan fryses före stängningen, i samma transaktion och med audit.
+// projektets och avtalens radlås i verkställigheten. Avslut med öppna
+// leverabler väntar på Story 8.2. Listan fryses före stängningen, i samma
+// transaktion och med audit.
 // Ett redan stängt uppdrag får aldrig sin frysta historik omskriven.
 // Stängningen går genom setProjectStatus, utan ett andra åtgärdsanrop.
 import type { PoolClient } from 'pg';
@@ -103,19 +104,28 @@ export async function avslutaUppdrag(
     );
   }
 
-  // (2) Pröva igen efter projektlåset, före varje skrivning.
+  // (2) Alla avtal låses FÖRE registerläsningen. Registerskrivningarna tar
+  // samma lås genom koaRegisterkopia, i samma transaktion som ändringen.
+  // En skrivare som redan håller låset måste hinna commit/rollback före vår
+  // separata läsning; dess nya leverabler och statusar ingår då i prövningen.
+  // Vinner avslutet i stället fälls skrivarens efterföljande kopieskrivning
+  // av avslutstriggern och hela registerändringen rullas tillbaka.
+  // NO KEY UPDATE är förenligt med händelsernas FK-lås. Vi låser inte
+  // leverabelrader: statusvägarnas ordning leverabel → avtal står kvar.
+  const avtal = await client.query<{ id: string; name: string }>(
+    `SELECT id, name FROM contracts WHERE company_id = $1 AND project_id = $2
+      ORDER BY name, id FOR NO KEY UPDATE`,
+    [companyId, projectId],
+  );
+
+  // (3) En ny sats efter eventuell låsväntan ser skrivarens incheckade läge.
   const underlag = await lasAvslutsunderlag(client, companyId, projectId);
   if (!underlag.regel.tillatet) throw new ConflictError(AVSLUTSREGEL_FELKOD,
     avslutsmeddelande(underlag.regel.oppna, new Set(underlag.leverabler.map((l) => l.contract_id)).size > 1));
 
-  // (3) Listan per avtal, FÖRE stängningen. Ett uppdrag kan ha flera avtal
+  // (4) Listan per avtal, FÖRE stängningen. Ett uppdrag kan ha flera avtal
   // (tilläggsavtal), och kolumnen bor på avtalet: varje avtal bär sin egen
   // lista, aldrig en hopslagen.
-  const avtal = await client.query<{ id: string; name: string }>(
-    'SELECT id, name FROM contracts WHERE company_id = $1 AND project_id = $2 ORDER BY name, id',
-    [companyId, projectId],
-  );
-
   const utfall: Avslutatavtal[] = [];
   for (const a of avtal.rows) {
     const oppna = underlag.regel.oppna.filter((l) => l.contract_id === a.id).map((l) => l.kod);
@@ -144,7 +154,7 @@ export async function avslutaUppdrag(
     utfall.push({ contract_id: a.id, namn: a.name, oppna });
   }
 
-  // (4) Stängningen sist, genom tjänstefunktionen. Efter den här satsen fäller
+  // (5) Stängningen sist, genom tjänstefunktionen. Efter den här satsen fäller
   // 0068:s trigger varje skrivning mot uppdraget — och listan står redan där.
   const projektEfter = await setProjectStatus(client, companyId, userId, projectId, 'closed');
 

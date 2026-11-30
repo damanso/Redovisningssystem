@@ -153,6 +153,33 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-30 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda, två High-fynd i code-review.**
+  Avslutet tar samtliga avtals radlås före registerläsningen i
+  `server/src/services/uppdragAvslut.ts`, med befintligt `FOR NO KEY UPDATE`.
+  Samma lås tas av alla registerskrivningar genom det ovillkorliga
+  kopieanropet. Efter eventuell väntan läses det incheckade registret i en ny
+  sats. Inga leverabelradlås tillkommer, så statusvägarnas ordning står kvar.
+  AV e i `server/test/uppdragsytan-avslutsregel.test.ts` utökat före respektive
+  kontroll: tre samtidiga människosteg, baselineimport med commit och rollback
+  över ett/flera avtal och tomt/godkänt register samt avslutet före importen.
+  Verklig väntan på den andra transaktionen mäts med `pg_blocking_pids`;
+  avtalens frysta listor, projektstatus och utebliven avslutsaudit prövas.
+  Människostegen skrevs före kodrättningen. Importförloppen är regressionsvakter
+  för samma rättning, gröna när de skrevs enligt kodgenomgången, inte körda.
+  `npm run typecheck` exit 0 före och efter rättningen. Hela `npm test`:
+  inte kört — globalSetup stoppas av `connect EPERM 127.0.0.1:5433` (exit 1),
+  före testfallen. Förutsagt, inte observerat: AV e och regressionerna gröna.
+  Kedjan verifierar enligt berättelsens databasundantag. `npm run build`
+  inte kört (nekas i kedjan); inga tjänster startade. MCP-dokumentationen och
+  befintligt avslutsstycke i ARKITEKTUR speglar låsordningen. Inga nya filer,
+  beroenden, migrationer, åtgärder eller vyrutter; CRM-kontraktet ändras inte.
+  Befintlig form med paneler, Public Sans, ghost-knapp, fokus och 44 px träffyta
+  behålls för sammanhållen läsordning. Inget gränssnitt ändrat i detta omtag.
+  Slutkopian och svepet för stängda uppdrag hör till Story 8.4,
+  anteckningstriggern till Story 8.3. Oförändrat utanför repot enligt ingången:
+  bmadglidning, scope_grind, overlamningsregister_fr6 och adresskontraktet RÖDA,
+  modulprov och continuityvakt KUNDE_INTE. Aktuellt utfall där har inte lästs.
+
 - **2026-11-30 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda, omtag.**
   Två felklasser bakom kedjans fem röda assertions rättade i Leveransernas
   avslutsblock: sammanfattningen använder vanlig fetstil för kodhänvisningar,

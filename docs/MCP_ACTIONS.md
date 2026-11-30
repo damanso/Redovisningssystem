@@ -2373,8 +2373,11 @@ som varje annat förslag.
   uppdrag. Någon leverabel i annat läge än `godkand` ger
   `409 avslutsregel_obeslutad`, utan köpost eller auditrad. Regeln har en enda
   plats, `server/src/lib/avslutsregel.ts`, och underlaget läses av
-  `lasAvslutsunderlag`. Verkställigheten prövar samma regel efter projektets
-  radlås, före varje skrivning. Avslut med öppna leverabler väntar på Story 8.2.
+  `lasAvslutsunderlag`. Verkställigheten låser projektet och samtliga avtal
+  före registerläsningen. Avtalslåsen (`FOR NO KEY UPDATE`) delas med
+  registerskrivningarnas kopieanrop och hålls till commit. Efter eventuell
+  väntan läses registret i en ny sats, så en samtidig imports nya leverabler
+  och statusbyten ingår i prövningen. Avslut med öppna leverabler väntar på Story 8.2.
 - **Ordningen är lista → stängning, i EN transaktion.** Per avtal på uppdraget
   sätts `avslutat_med_oppna` till avtalets koder ur regelns `oppna`, alltid en
   tom array tills Story 8.2, med auditraden `uppdrag.avslutat_med_oppna`
