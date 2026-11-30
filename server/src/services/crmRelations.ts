@@ -1852,29 +1852,41 @@ export async function purgeCrmData(
     );
   }
 
-  const interactions = await client.query(
+  const interactions = await client.query<{ source_system: string; source_ref: string | null }>(
     `DELETE FROM crm.interactions
-     WHERE company_id = $1 AND occurred_at < now() - make_interval(months => $2::int)`,
+     WHERE company_id = $1 AND occurred_at < now() - make_interval(months => $2::int)
+     RETURNING source_system, source_ref`,
     [companyId, months],
   );
-  const commitments = await client.query(
+  const commitments = await client.query<{ source_system: string; source_ref: string | null }>(
     `DELETE FROM crm.commitments
-     WHERE company_id = $1 AND status <> 'open' AND occurred_at < now() - make_interval(months => $2::int)`,
+     WHERE company_id = $1 AND status <> 'open' AND occurred_at < now() - make_interval(months => $2::int)
+     RETURNING source_system, source_ref`,
     [companyId, months],
   );
   // Ursprunget (F4) pekar ut källan till ett värde — "org.nr hämtat ur
   // gmail:abc". Gallras mailet bort ska pekaren inte bli kvar och överleva den
-  // gallring den var tänkt att träffas av. Klassificeringen (human/sync/ai)
-  // beskriver värdet som står kvar och behålls; det är BARA pekaren som går.
+  // gallring den var tänkt att träffas av. Identiteten är paret källsystem plus
+  // källnyckel (de unika indexen i 0052, kontraktets regel 2): samma nyckel i
+  // ett annat källsystem är en annan källa. Bara par som raderats i den här
+  // körningen rensas, och paren kommer bara ur raderingarnas RETURNING — en
+  // pekare till något som aldrig fanns i relationsdatan eller inte gallrades
+  // står kvar. En pekare till en kvarvarande händelse med samma par står också
+  // kvar (ett mail kan ha gett både en kontaktpunkt och ett öppet löfte).
+  // Klassificeringen (human/sync/ai) beskriver värdet som står kvar och
+  // behålls; det är BARA pekaren som går (A-3, FR-34).
+  const gallrade = [...interactions.rows, ...commitments.rows]
+    .filter((r): r is { source_system: string; source_ref: string } => r.source_ref !== null);
   const refs = await client.query(
     `UPDATE crm.field_provenance fp
      SET source_ref = NULL, source_system = NULL
-     WHERE fp.company_id = $1 AND fp.source_ref IS NOT NULL
+     WHERE fp.company_id = $1
+       AND (fp.source_system, fp.source_ref) IN (SELECT s, r FROM unnest($2::text[], $3::text[]) AS g(s, r))
        AND NOT EXISTS (SELECT 1 FROM crm.interactions i
-                        WHERE i.company_id = fp.company_id AND i.source_ref = fp.source_ref)
+                        WHERE i.company_id = $1 AND i.source_system = fp.source_system AND i.source_ref = fp.source_ref)
        AND NOT EXISTS (SELECT 1 FROM crm.commitments c
-                        WHERE c.company_id = fp.company_id AND c.source_ref = fp.source_ref)`,
-    [companyId],
+                        WHERE c.company_id = $1 AND c.source_system = fp.source_system AND c.source_ref = fp.source_ref)`,
+    [companyId, gallrade.map((r) => r.source_system), gallrade.map((r) => r.source_ref)],
   );
   const resonemang = await gallraForslagsResonemang(client, companyId);
   await writeCrmAudit(client, {

@@ -10,6 +10,15 @@
 //
 // Facit står som literaler ur fixturerna. Texterna på kortet och felnotisen är
 // skrivna här och importeras aldrig ur koden som prövas.
+//
+// Story 8.2 (FR-34, A-3): risken är en pekarrensning som jämför bara
+// källnyckeln eller rensar pekare till källor som aldrig raderades. Då
+// överlever en pekare sin gallring (en gallrad Gmail-händelse vars nyckel en
+// kvarvarande kalenderhändelse bär), eller så försvinner en pekare till en
+// källa som finns kvar. Identiteten är paret källsystem plus källnyckel.
+// Gruppen läser bolagets hela `crm.field_provenance` före och efter
+// gallringen och jämför den exakt med ett facit ur fixturens tillstånd före
+// gallringen, med en negativ kontroll i en återrullad tenant-transaktion.
 import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { api, app, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
@@ -168,6 +177,76 @@ async function lagGallring(f: Fixtur): Promise<string> {
   expect(nya, 'exakt ett nytt väntande förslag').toHaveLength(1);
   return nya[0]!.id;
 }
+
+/** En ursprungsrad i `crm.field_provenance` (8.2); uuid-kolumnerna som text. */
+type Pekarrad = {
+  id: string; organization_id: string | null; interaction_id: string | null; commitment_id: string | null;
+  field: string; source: string; source_system: string | null; source_ref: string | null;
+};
+
+/** Intaget som människa. Ett överhoppat intag är ett fixturfel, aldrig ett rött fall i koden. */
+async function intag(f: Fixtur, events: Record<string, unknown>[]): Promise<void> {
+  const r = await act(f, 'ingest_crm_events', { events });
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  expect(r.body.result.skipped, JSON.stringify(r.body)).toEqual([]);
+}
+
+/** Intagets svar bär inga id:n; organisationen slås upp på bolag och exakt namn. */
+async function organisationsId(bolag: string, namn: string): Promise<string> {
+  const rader = await withAdmin(async (c) => (await c.query<{ id: string }>(
+    'SELECT id::text AS id FROM crm.organizations WHERE company_id = $1 AND name = $2', [bolag, namn])).rows);
+  expect(rader, `${namn}: exakt en organisation`).toHaveLength(1);
+  return rader[0]!.id;
+}
+
+/** Händelsen på bolag och par. Exakt en rad krävs, så anropet visar också att händelsen finns kvar. */
+async function handelseId(
+  bolag: string, tabell: 'interactions' | 'commitments', system: string, ref: string,
+): Promise<string> {
+  const rader = await withAdmin(async (c) => (await c.query<{ id: string }>(
+    `SELECT id::text AS id FROM crm.${tabell} WHERE company_id = $1 AND source_system = $2 AND source_ref = $3`,
+    [bolag, system, ref])).rows);
+  expect(rader, `${tabell} ${system}/${ref}: exakt en rad`).toHaveLength(1);
+  return rader[0]!.id;
+}
+
+const finnsLofte = (id: string): Promise<boolean> => withAdmin(async (c) =>
+  (await c.query('SELECT 1 FROM crm.commitments WHERE id = $1', [id])).rowCount === 1);
+
+/** Bolagets alla ursprungsrader, sorterade på id. Med klient läses de inne i dess transaktion. */
+async function ursprungspekare(bolag: string, klient?: ClientBase): Promise<Pekarrad[]> {
+  const las = async (c: ClientBase): Promise<Pekarrad[]> => (await c.query<Pekarrad>(
+    `SELECT id::text AS id, organization_id::text AS organization_id, interaction_id::text AS interaction_id,
+            commitment_id::text AS commitment_id, field, source, source_system, source_ref
+     FROM crm.field_provenance WHERE company_id = $1 ORDER BY id`, [bolag])).rows;
+  return klient ? las(klient) : withAdmin(las);
+}
+
+const PEKARFALT = ['source', 'source_system', 'source_ref'] as const;
+
+/**
+ * Exakt jämförelse rad för rad: tom lista bara när mängderna och varje rads
+ * klassificering och par är lika. En pekare som överlever sin gallring och en
+ * pekare som rensas fast källan står kvar ger båda «ändrad».
+ */
+function bristerIPekare(efter: Pekarrad[], facit: Pekarrad[]): string[] {
+  const brister: string[] = [];
+  for (const f of facit) {
+    const e = efter.find((r) => r.id === f.id);
+    if (!e) {
+      brister.push(`saknas ${f.id}`);
+      continue;
+    }
+    for (const falt of PEKARFALT) {
+      if (e[falt] !== f[falt]) brister.push(`ändrad ${f.id} ${falt}: ${f[falt]} → ${e[falt]}`);
+    }
+  }
+  for (const e of efter) if (!facit.some((f) => f.id === e.id)) brister.push(`överbliven ${e.id}`);
+  return brister.sort();
+}
+
+/** Vakten för den negativa kontrollen i 8.2: sätts sist i RN. */
+let pekarNegativKordes: boolean = false;
 
 describe('periodformuläret (8.1)', () => {
   let F: Fixtur;
@@ -502,5 +581,198 @@ describe('omfattningen genom hela stacken (8.1)', () => {
     const def = getAction('set_crm_retention');
     expect(def?.sensitivity).toBe('write');
     expect(def?.kravManniska).not.toBe(true);
+  });
+});
+
+describe('pekarrensningen jämför paret (8.2)', () => {
+  let R: Fixtur;
+  let H: Fixtur;
+  let ORG_MAIL: string;
+  let ORG_KAL: string;
+  let ORG_LOFTE: string;
+  let ORG_STANGT: string;
+  let ORG_FARSK: string;
+  let ORG_ALDRIG: string;
+  let ORG_GRANNE: string;
+  let I_MAIL: string;
+  let I_LOFTE: string;
+  let C_LOFTE: string;
+  let C_STANGT: string;
+  let I_GRANNE: string;
+  let FORE: Pekarrad[];
+  let forslagId: string;
+  let svar: { status: number; body: { result?: Record<string, unknown>; error?: string } };
+
+  /** Intagshändelser med husets fält; webbplatsen ger organisationen en andra ursprungsrad. */
+  const kontakt = (namn: string, webb: string, system: string, ref: string, tid: string, channel = 'email') => ({
+    kind: 'interaction', organization: { name: namn, website: webb }, occurred_at: tid,
+    source_system: system, source_ref: ref, channel, direction: 'inbound', summary: 'Kort kontakt.',
+  });
+  const atagande = (namn: string, webb: string, system: string, ref: string, tid: string, status: 'open' | 'done') => ({
+    kind: 'commitment', organization: { name: namn, website: webb }, occurred_at: tid,
+    source_system: system, source_ref: ref, commitment_direction: 'we_owe', body: 'Kort löfte.', status,
+  });
+
+  /** Ett bolags rader: de med bolagets id som mål (händelsernas egna rader har organization_id null). */
+  const radernaFor = (rader: Pekarrad[], org: string): Pekarrad[] => rader.filter((r) => r.organization_id === org);
+  const pekare = (r: Pekarrad) => ({ source: r.source, source_system: r.source_system, source_ref: r.source_ref });
+
+  /**
+   * Facit ur ögonblicksbilden före gallringen och fixturens id:n: de gallrade
+   * händelsernas egna rader dör med kaskaden, Mailbolagets och Stängtbolagets
+   * pekare nollställs med klassificeringen orörd, och allt annat står som före.
+   */
+  const pekarfacit = (): Pekarrad[] => FORE
+    .filter((r) => r.interaction_id !== I_MAIL && r.interaction_id !== I_LOFTE && r.commitment_id !== C_STANGT)
+    .map((r) => (r.organization_id === ORG_MAIL || r.organization_id === ORG_STANGT
+      ? { ...r, source_system: null, source_ref: null }
+      : r));
+
+  beforeAll(async () => {
+    R = await fixtur('gallr82r', 'Gallringspekare AB');
+    expect((await logga(R, { retention_months: '84' })).status).toBe(302);
+
+    await intag(R, [kontakt('Mailbolaget AB', 'https://mail.example', 'gmail', 'g82-x', AR_2015)]);
+    ORG_MAIL = await organisationsId(R.bolag, 'Mailbolaget AB');
+    I_MAIL = await handelseId(R.bolag, 'interactions', 'gmail', 'g82-x');
+
+    await intag(R, [kontakt('Kalenderbolaget AB', 'https://kalender.example', 'calendar', 'g82-x', dagarSedan(30), 'meeting')]);
+    ORG_KAL = await organisationsId(R.bolag, 'Kalenderbolaget AB');
+
+    // Samma par i en kontaktpunkt och ett öppet löfte; den andra händelsen
+    // träffar organisationen och skriver om dess ursprung med samma par.
+    await intag(R, [
+      kontakt('Löftesbolaget AB', 'https://lofte.example', 'gmail', 'g82-y', AR_2015),
+      atagande('Löftesbolaget AB', 'https://lofte.example', 'gmail', 'g82-y', AR_2015, 'open'),
+    ]);
+    ORG_LOFTE = await organisationsId(R.bolag, 'Löftesbolaget AB');
+    I_LOFTE = await handelseId(R.bolag, 'interactions', 'gmail', 'g82-y');
+    C_LOFTE = await handelseId(R.bolag, 'commitments', 'gmail', 'g82-y');
+
+    await intag(R, [atagande('Stängtbolaget AB', 'https://stangt.example', 'gmail', 'g82-z', AR_2015, 'done')]);
+    ORG_STANGT = await organisationsId(R.bolag, 'Stängtbolaget AB');
+    C_STANGT = await handelseId(R.bolag, 'commitments', 'gmail', 'g82-z');
+
+    await intag(R, [kontakt('Färskbolaget AB', 'https://farsk.example', 'gmail', 'g82-farsk', dagarSedan(30))]);
+    ORG_FARSK = await organisationsId(R.bolag, 'Färskbolaget AB');
+
+    // Ingen åtgärd skriver en pekare utan att också skriva händelsen, så pekaren
+    // till en källa som aldrig fanns i relationsdatan planteras med ägarrollen.
+    // Planteringen rör bara fixturen, aldrig koden som prövas.
+    ORG_ALDRIG = await organisation(R, 'Aldrigbolaget AB');
+    const planterad = await withAdmin(async (c) => (await c.query(
+      `UPDATE crm.field_provenance SET source_system = 'gmail', source_ref = 'g82-aldrig'
+       WHERE company_id = $1 AND organization_id = $2 AND field = 'name'`, [R.bolag, ORG_ALDRIG])).rowCount);
+    expect(planterad, 'Aldrigbolagets pekare är planterad').toBe(1);
+
+    H = await fixtur('gallr82h', 'Grannbolaget Pekare AB');
+    expect((await logga(H, { retention_months: '84' })).status).toBe(302);
+    await intag(H, [kontakt('Grannmail AB', 'https://grannmail.example', 'gmail', 'g82-x', AR_2015)]);
+    ORG_GRANNE = await organisationsId(H.bolag, 'Grannmail AB');
+    I_GRANNE = await handelseId(H.bolag, 'interactions', 'gmail', 'g82-x');
+
+    FORE = await ursprungspekare(R.bolag);
+    for (const r of radernaFor(FORE, ORG_MAIL)) expect([r.source_system, r.source_ref], r.id).toEqual(['gmail', 'g82-x']);
+    for (const r of radernaFor(FORE, ORG_STANGT)) expect([r.source_system, r.source_ref], r.id).toEqual(['gmail', 'g82-z']);
+    expect(radernaFor(FORE, ORG_MAIL).length + radernaFor(FORE, ORG_STANGT).length,
+      'Mailbolaget och Stängtbolaget bär tillsammans minst två pekare').toBeGreaterThanOrEqual(2);
+
+    forslagId = await lagGallring(R);
+    const res = await godkann(R, forslagId);
+    svar = { status: res.status, body: res.body as typeof svar.body };
+  }, 120_000);
+
+  it('R1 en gallrad Gmail-händelse får pekaren nollställd fast kalendern bär samma nyckel', async () => {
+    const mail = radernaFor(await ursprungspekare(R.bolag), ORG_MAIL);
+    expect(mail.length, 'Mailbolagets rader').toBeGreaterThanOrEqual(1);
+    for (const r of mail) expect(pekare(r), r.id).toEqual({ source: 'sync', source_system: null, source_ref: null });
+    expect(await handelseId(R.bolag, 'interactions', 'calendar', 'g82-x'), 'kalenderhändelsen står kvar').toBeTruthy();
+    expect(await finnsKontaktpunkt(I_MAIL), 'Gmail-händelsen gallrades').toBe(false);
+  });
+
+  it('R2 en pekare till en kvarvarande händelse med samma par står kvar', async () => {
+    const efter = await ursprungspekare(R.bolag);
+    const kalender = radernaFor(efter, ORG_KAL);
+    expect(kalender.length, 'Kalenderbolagets rader').toBeGreaterThanOrEqual(1);
+    for (const r of kalender) expect(pekare(r), r.id).toEqual({ source: 'sync', source_system: 'calendar', source_ref: 'g82-x' });
+
+    const lofte = radernaFor(efter, ORG_LOFTE);
+    expect(lofte.length, 'Löftesbolagets rader').toBeGreaterThanOrEqual(1);
+    for (const r of lofte) expect([r.source_system, r.source_ref], r.id).toEqual(['gmail', 'g82-y']);
+    expect(await handelseId(R.bolag, 'commitments', 'gmail', 'g82-y'), 'det öppna löftet står kvar').toBe(C_LOFTE);
+    expect(await finnsKontaktpunkt(I_LOFTE), 'kontaktpunkten med samma par gallrades').toBe(false);
+  });
+
+  it('R3 en pekare till en källa som aldrig fanns eller till en färsk händelse står kvar', async () => {
+    const efter = await ursprungspekare(R.bolag);
+    const aldrig = radernaFor(efter, ORG_ALDRIG).filter((r) => r.field === 'name');
+    expect(aldrig, 'Aldrigbolagets rad för name').toHaveLength(1);
+    expect(pekare(aldrig[0]!)).toEqual({ source: 'human', source_system: 'gmail', source_ref: 'g82-aldrig' });
+
+    const farsk = radernaFor(efter, ORG_FARSK);
+    expect(farsk.length, 'Färskbolagets rader').toBeGreaterThanOrEqual(1);
+    for (const r of farsk) expect([r.source_system, r.source_ref], r.id).toEqual(['gmail', 'g82-farsk']);
+  });
+
+  it('R4 pekaren till ett gallrat stängt löfte nollställs och klassificeringen står kvar', async () => {
+    const stangt = radernaFor(await ursprungspekare(R.bolag), ORG_STANGT);
+    expect(stangt.length, 'Stängtbolagets rader').toBeGreaterThanOrEqual(1);
+    for (const r of stangt) expect(pekare(r), r.id).toEqual({ source: 'sync', source_system: null, source_ref: null });
+    expect(await finnsLofte(C_STANGT), 'det stängda löftet gallrades').toBe(false);
+  });
+
+  it('R5 svaret och auditraden redovisar antalet rensade pekare', async () => {
+    expect(svar.status, JSON.stringify(svar.body)).toBe(200);
+    expect(svar.body.result?.interactions_deleted).toBe(2);
+    expect(svar.body.result?.commitments_deleted).toBe(1);
+    expect(svar.body.result?.older_than_months).toBe(84);
+    // Facit ur fixturens tillstånd före gallringen: Mailbolagets och Stängtbolagets pekare.
+    const rensade = FORE.filter((r) =>
+      (r.organization_id === ORG_MAIL || r.organization_id === ORG_STANGT) && r.source_ref !== null).length;
+    expect(svar.body.result?.source_refs_cleared).toBe(rensade);
+    const purged = await withAdmin(async (c) => (await c.query<{ details: Record<string, unknown> }>(
+      "SELECT details FROM crm.audit_log WHERE company_id = $1 AND action = 'crm.purged'", [R.bolag])).rows);
+    expect(purged, 'exakt en auditrad crm.purged').toHaveLength(1);
+    expect(purged[0]!.details.source_refs_cleared).toBe(rensade);
+  });
+
+  it('R6 bolagets ursprungsrader är exakt facit efter gallringen', async () => {
+    expect(bristerIPekare(await ursprungspekare(R.bolag), pekarfacit())).toEqual([]);
+  });
+
+  it('RN en pekare som överlever sin gallring fäller jämförelsen och rullas tillbaka', async () => {
+    const fore = await ursprungspekare(R.bolag);
+    const mailrader = radernaFor(FORE, ORG_MAIL).map((r) => r.id);
+    expect(mailrader.length, 'Mailbolagets rader').toBeGreaterThanOrEqual(1);
+    let brister: string[] = [];
+    try {
+      await withTenantTransaction(R.user.userId, R.bolag, async (c) => {
+        // Läget en jämförelse på enbart nyckeln lämnar: kalenderhändelsen bär g82-x.
+        const aterstallda = await c.query(
+          `UPDATE crm.field_provenance SET source_system = 'gmail', source_ref = 'g82-x'
+           WHERE company_id = $1 AND organization_id = $2`, [R.bolag, ORG_MAIL]);
+        expect(aterstallda.rowCount).toBe(mailrader.length);
+        brister = bristerIPekare(await ursprungspekare(R.bolag, c), pekarfacit());
+        throw new Error('återrulla RN');
+      });
+    } catch (err) {
+      if (!(err instanceof Error && err.message === 'återrulla RN')) throw err;
+    }
+    for (const id of mailrader) {
+      expect(brister.some((b) => b.startsWith(`ändrad ${id}`)), `${id}: ${JSON.stringify(brister)}`).toBe(true);
+    }
+    expect(await ursprungspekare(R.bolag), 'återrullningen lämnar tabellen som före RN').toEqual(fore);
+    pekarNegativKordes = true;
+  });
+
+  it('RV den negativa kontrollen kördes till slut', () => {
+    expect(pekarNegativKordes).toBe(true);
+  });
+
+  it('RT grannbolagets händelse och pekare med samma nyckel står kvar', async () => {
+    expect(await handelseId(H.bolag, 'interactions', 'gmail', 'g82-x'), 'grannens kontaktpunkt står kvar').toBe(I_GRANNE);
+    const granne = radernaFor(await ursprungspekare(H.bolag), ORG_GRANNE);
+    expect(granne.length, 'Grannmails rader').toBeGreaterThanOrEqual(1);
+    for (const r of granne) expect([r.source_system, r.source_ref], r.id).toEqual(['gmail', 'g82-x']);
   });
 });

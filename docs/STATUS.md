@@ -153,6 +153,37 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-30 — Story 8.2 (crm): gallringen rensar bara pekare till det som faktiskt gallrats (FR-34, A-3):**
+  `purgeCrmData` tar paren `(source_system, source_ref)` ur raderingarnas egna
+  `DELETE … RETURNING source_system, source_ref` (kontaktpunkterna och de
+  stängda löftena) och nollställer pekarna i `crm.field_provenance` bara för
+  de paren, och bara när ingen kvarvarande kontaktpunkt eller löfte i bolaget
+  bär samma par; underfrågorna jämför `source_system` och `source_ref`
+  tillsammans och binder `company_id = $1` uttryckligen. Förut jämfördes bara
+  `source_ref` mot alla kvarvarande händelser: en gallrad Gmail-händelse vars
+  nyckel en kvarvarande kalenderhändelse bar lämnade pekaren kvar, och en
+  pekare till en källa som aldrig fanns i relationsdatan nollställdes vid varje
+  gallring. SET-listan är oförändrad (`source_ref = NULL, source_system =
+  NULL`), klassificeringen står kvar, och svaret, auditraden `crm.purged`
+  (`source_refs_cleared`), schemat, vyn och Att göra-kortet är oförändrade.
+  Ingen migration, åtgärd, miljövariabel eller nytt beroende. Ny provgrupp
+  *pekarrensningen jämför paret (8.2)* i `server/test/crm-retention-binding.test.ts`:
+  R1 (kriterium 1, kollisionen gmail/calendar med samma nyckel), R2 (kriterium
+  2, kvarvarande par: en kalenderkontaktpunkt och ett öppet löfte med den
+  gallrade kontaktpunktens par), R3 (kriterium 3, en planterad pekare till en
+  källa som aldrig fanns och en färsk händelse), R4 (det stängda löftets par
+  räknas), R5 (kriterium 3, `source_refs_cleared` i svaret och i auditraden mot
+  facit ur fixturens tillstånd), R6, RN och RV (exakt jämförelse av bolagets
+  hela `crm.field_provenance` mot facit, med en negativ kontroll som
+  återställer läget en nyckeljämförelse lämnar i en återrullad
+  tenant-transaktion) och RT (grannbolaget). Nytt avsnitt *Gallringen rensar
+  bara pekare till det som gallrats (crm 8.2)* i `docs/MCP_ACTIONS.md`;
+  `docs/crm/API_KONTRAKT.md` säger redan detta och är orörd. Körda: rött före
+  och grönt efter (R1, R3, R5, R6 röda före koden; berättelsens Debug Log),
+  `crm-retention-binding` `Tests 32 passed (32)`, Körning 2b:s sju filer
+  `Tests 152 passed (152)`, typkontrollen ren. Pekare som tidigare gallringar
+  redan nollställt fast källan fanns kvar går inte att återskapa ur databasen;
+  inget körs skarpt av bygget.
 - **2026-11-30 — Story 8.1 (crm): gallringen kör på den period David godkände (FR-34, NFR-5, A-3):**
   POST-rutten för *Gallra nu…* (`/c/:companyId/relations/purge`) läser
   bolagets period med `getRetention` i en egen tenant-transaktion före kön och
