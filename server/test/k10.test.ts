@@ -21,8 +21,10 @@ beforeAll(async () => {
   // Löneunderlag för inkomstår 2024 = KALENDERÅRET FÖRE (2023). Lön 2023 (40 000 kr)
   // ska räknas; en lön 2024 ska INTE räknas med i gränsbeloppet för inkomstår 2024.
   const e = await api.post(`${co()}/actions/create_employee`).set(auth()).send({ name: 'Ägare', personnummer: '198001011234', monthly_salary_ore: 4000000, tax_rate: 30 });
-  await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: e.body.result.id, period: '2023-06' });
-  await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: e.body.result.id, period: '2024-06' }); // fel år → exkluderas
+  // Story 4.1: 2023 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+  await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: e.body.result.id, period: '2023-06', tax_ore: 1200000 });
+  // Story 4.1: 2024 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+  await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: e.body.result.id, period: '2024-06', tax_ore: 1200000 }); // fel år → exkluderas
 });
 
 const BASE = {

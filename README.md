@@ -110,7 +110,7 @@ begäran skickas till Skatteverket.
 
 | Krav | Innehåll | Status | Bevis (testsvit) |
 |---|---|---|---|
-| K1 | Preliminärskatt enligt Skatteverkets tabell 30 kol 1 (årsversionerad; platt sats som fallback, manuell jämkning, omräkning av obokade utkast, AGI på faktisk skatt) | Klar | `payroll-tax` |
+| K1 | Preliminärskatt enligt Skatteverkets tabell 30 kol 1 (årsversionerad; hela kolumn 1 ur Skatteverkets fil, saknat tabellår ger fel, manuell jämkning, omräkning av obokade utkast, AGI på faktisk skatt) | Klar | `payroll-tax` |
 | K2 | Utbetalningsdatum med svensk bankdagsregel, semesterersättning 12 %, pension förberedd (avstängd), kontantmetodsbokföring 7010/1930 + book_payroll_tax 2510/1930, ackumulerat per år | Klar | `payroll-payment` |
 | K3 | Lönespec-PDF (Locollabs mall) lagrad på lönebeskedet + generell dokumentkoppling (attach/list/get_document) | Klar | `documents` |
 | K4 | list_fiscal_years/list_vouchers/get_voucher, härlett räkenskapsår ur datum, beroendemedveten godkännandekö + composite bokning-och-betalning | Klar | `fiscal-year-derivation`, `approval-dependencies` |

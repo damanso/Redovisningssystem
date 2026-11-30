@@ -143,10 +143,15 @@ godkännandepost och bokför + registrerar betalningen atomiskt.
 ### Lön (K1–K3)
 
 - Preliminärskatten slås upp i **Skatteverkets tabell 30, kolumn 1**
-  (årsversionerad, `server/src/domain/taxTable30.ts`); den anställdas platta
-  `tax_rate` är fallback utanför tabellintervallet, `tax_ore` på
-  `create_payslip` är manuell jämkning. `recalculate_draft_payslips` (write)
-  räknar om obokade utkast — bokförda poster och jämkningar rörs aldrig.
+  (årsversionerad, `server/src/domain/taxTable30.ts`). Hela kolumn 1 från
+  1 kr är inläst ur Skatteverkets fil, med källraden i
+  `server/test/fixtures/skatteverket/KALLA.md` (Story 4.1). Ett år utan
+  tabell ger 400 `tax_table_missing` och ett belopp utan rad 400
+  `tax_table_no_row`; ingen reservberäkning görs. `tax_ore` på
+  `create_payslip` är manuell jämkning, också för ett år utan tabell.
+  `recalculate_draft_payslips` (write) räknar om obokade utkast — bokförda
+  poster och jämkningar rörs aldrig, och ett utkast för ett år utan tabell
+  fäller hela omräkningen med samma fel.
   **Tillägg 1 (2026-07-21):** perioder som faktiskt betalades med ett äldre
   års tabellvärde (2026-03…06: skatt 13 360 / netto 43 140 på 56 500,
   verifierat mot bank + huvudbok) sätts till de historiska värdena

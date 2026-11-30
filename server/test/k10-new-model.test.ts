@@ -46,7 +46,8 @@ beforeAll(async () => {
   // Löneunderlag för inkomstår 2026 = kalenderåret 2025: en ägarlön 56 500 kr.
   const emp = await api.post(`${co()}/actions/create_employee`).set(auth()).send({ name: 'David Ägare', monthly_salary_ore: 5_650_000, tax_rate: 23 });
   ownerEmployeeId = emp.body.result.id;
-  await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: ownerEmployeeId, period: '2025-06' });
+  // Story 4.1: 2025 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+  await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: ownerEmployeeId, period: '2025-06', tax_ore: 1_299_500 });
 });
 
 describe('T2.1 — grundbeloppsmodellen (inkomstår 2026)', () => {
@@ -101,7 +102,8 @@ describe('T2.2 — lönebaserat utrymme enligt nya reglerna', () => {
   it('(löneunderlag × andel − 8 IBB) × 0,5, utan löneuttagskrav', async () => {
     // Höj löneunderlaget 2025 till 800 000 kr (56 500 + 743 500).
     const emp2 = await api.post(`${co()}/actions/create_employee`).set(auth()).send({ name: 'Anställd Två', monthly_salary_ore: 1_000_000 });
-    await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp2.body.result.id, period: '2025-07', gross_ore: 74_350_000 });
+    // Story 4.1: 2025 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+    await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp2.body.result.id, period: '2025-07', gross_ore: 74_350_000, tax_ore: 22_305_000 });
 
     const r = await k10(fy2026, { owner_salary_ore: 50_000_000 });
     expect(r.wage_base_ore).toBe(80_000_000); // 800 000 kr

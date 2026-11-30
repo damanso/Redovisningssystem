@@ -36,10 +36,11 @@ describe('historiskt faktiskt avdrag (domän)', () => {
   });
 
   it('computePayslipTax: historik går före tabellen; juli+ får tabell 30', () => {
-    expect(computePayslipTax(5_650_000, 2026, 23, '2026-04')).toEqual({ tax_ore: 1_336_000, tax_source: 'historical' });
-    expect(computePayslipTax(5_650_000, 2026, 23, '2026-07')).toEqual({ tax_ore: 1_294_300, tax_source: 'table30' });
+    // Story 4.1: satsen är borta ur signaturen
+    expect(computePayslipTax(5_650_000, 2026, '2026-04')).toEqual({ tax_ore: 1_336_000, tax_source: 'historical' });
+    expect(computePayslipTax(5_650_000, 2026, '2026-07')).toEqual({ tax_ore: 1_294_300, tax_source: 'table30' });
     // Utan periodkontext (rena tabelluppslag) påverkas inget.
-    expect(computePayslipTax(5_650_000, 2026, 23)).toEqual({ tax_ore: 1_294_300, tax_source: 'table30' });
+    expect(computePayslipTax(5_650_000, 2026)).toEqual({ tax_ore: 1_294_300, tax_source: 'table30' });
   });
 });
 

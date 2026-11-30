@@ -50,7 +50,8 @@ describe('lön & HR end-to-end', () => {
   });
 
   it('skapar lönebesked med beräknade belopp', async () => {
-    const res = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: employeeId, period: '2025-06' });
+    // Story 4.1: 2025 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+    const res = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: employeeId, period: '2025-06', tax_ore: 900000 });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     payslipId = res.body.result.id;
     expect(res.body.result.gross_ore).toBe(3000000);
@@ -60,7 +61,8 @@ describe('lön & HR end-to-end', () => {
   });
 
   it('dubblett för samma period avvisas', async () => {
-    const res = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: employeeId, period: '2025-06' });
+    // Story 4.1: 2025 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+    const res = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: employeeId, period: '2025-06', tax_ore: 900000 });
     expect(res.status).toBe(409);
   });
 

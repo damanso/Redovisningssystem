@@ -17,8 +17,9 @@ async function approveAction(cId: string, name: string, body: Record<string, unk
   expect(req.status, JSON.stringify(req.body)).toBe(202);
   return api.post(`/api/companies/${cId}/approvals/${req.body.approval.id}/approve`).set(auth()).send({});
 }
-async function bookedPayslip(cId: string, fyId: string, employeeId: string, period: string) {
-  const p = await api.post(`/api/companies/${cId}/actions/create_payslip`).set(auth()).send({ employee_id: employeeId, period });
+// Story 4.1: 2024 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+async function bookedPayslip(cId: string, fyId: string, employeeId: string, period: string, taxOre: number) {
+  const p = await api.post(`/api/companies/${cId}/actions/create_payslip`).set(auth()).send({ employee_id: employeeId, period, tax_ore: taxOre });
   await approveAction(cId, 'book_payslip', { payslip_id: p.body.result.id, fiscal_year_id: fyId, payment_date: `${period}-25` });
 }
 
@@ -30,10 +31,11 @@ beforeAll(async () => {
   fiscalYearId = fy.body.fiscal_year.id;
   const e = await api.post(`${co()}/actions/create_employee`).set(auth()).send({ name: 'Kalle', personnummer: '195111232079', monthly_salary_ore: 3000000, tax_rate: 30 });
   // Två BOKFÖRDA lönebesked 2024 → årsbrutto 60 000 kr.
-  await bookedPayslip(companyId, fiscalYearId, e.body.result.id, '2024-01');
-  await bookedPayslip(companyId, fiscalYearId, e.body.result.id, '2024-02');
+  await bookedPayslip(companyId, fiscalYearId, e.body.result.id, '2024-01', 900000);
+  await bookedPayslip(companyId, fiscalYearId, e.body.result.id, '2024-02', 900000);
   // Ett UTKAST-lönebesked ska INTE räknas med (grindfynd).
-  await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: e.body.result.id, period: '2024-03' });
+  // Story 4.1: 2024 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+  await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: e.body.result.id, period: '2024-03', tax_ore: 900000 });
 });
 
 describe('KU10-beräkning', () => {
@@ -75,7 +77,8 @@ describe('KU10-XML', () => {
   it('vägrar utan organisationsnummer', async () => {
     const c2 = await createCompany(user.token, 'Utan orgnr KU AB');
     const e = await api.post(`/api/companies/${c2}/actions/create_employee`).set(auth()).send({ name: 'X', personnummer: '195111232079', monthly_salary_ore: 1000000, tax_rate: 30 });
-    await api.post(`/api/companies/${c2}/actions/create_payslip`).set(auth()).send({ employee_id: e.body.result.id, period: '2024-01' });
+    // Story 4.1: 2024 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+    await api.post(`/api/companies/${c2}/actions/create_payslip`).set(auth()).send({ employee_id: e.body.result.id, period: '2024-01', tax_ore: 300000 });
     const res = await api.post(`/api/companies/${c2}/actions/generate_ku10_file`).set(auth()).send({ income_year: 2024 });
     expect(res.status).toBe(400);
     expect(JSON.stringify(res.body)).toContain('missing_org_number');
@@ -93,7 +96,7 @@ describe('KU10 grindfynd', () => {
     await api.patch(`/api/companies/${c2}`).set(auth()).send({ org_number: '5560123456' });
     const fy = await api.post(`/api/companies/${c2}/accounting/fiscal-years`).set(auth()).send({ label: '2024', start_date: '2024-01-01', end_date: '2024-12-31' });
     const e = await api.post(`/api/companies/${c2}/actions/create_employee`).set(auth()).send({ name: 'Gammal', personnummer: '010101+1234', monthly_salary_ore: 1000000, tax_rate: 30 });
-    await bookedPayslip(c2, fy.body.fiscal_year.id, e.body.result.id, '2024-01');
+    await bookedPayslip(c2, fy.body.fiscal_year.id, e.body.result.id, '2024-01', 300000);
     const res = await api.post(`/api/companies/${c2}/actions/generate_ku10_file`).set(auth()).send({ income_year: 2024 });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body.result.xml).toContain('<ku:Inkomsttagare faltkod="215">190101011234</ku:Inkomsttagare>'); // 1901, inte 2001

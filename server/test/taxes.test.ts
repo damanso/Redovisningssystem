@@ -38,7 +38,8 @@ beforeAll(async () => {
 
   // Lön → personalskatt (2710) + arbetsgivaravgift (2730).
   const emp = await api.post(`${co()}/actions/create_employee`).set(auth()).send({ name: 'Anna', monthly_salary_ore: 3000000, tax_rate: 30 });
-  const pay = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2025-02' });
+  // Story 4.1: 2025 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+  const pay = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2025-02', tax_ore: 900000 });
   await approveAction('book_payslip', { payslip_id: pay.body.result.id, fiscal_year_id: fiscalYearId, payment_date: '2025-02-25' });
 });
 
