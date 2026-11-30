@@ -153,6 +153,49 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-30 — Story 7.6 (crm): *Affärer* i menyn (FR-25):**
+  Kopians läge: **före synken**. Kopian av navigationskontraktet,
+  `server/kontrakt/navigation.v1.json`, har ingen destination med mallen
+  `/app/c/:companyId/affarer` och ingen rutt-rad för affärsvyn. Menyn har därför
+  ännu ingen post *Affärer*, och sidan nås från styrvyn (*Affärer →*) och från
+  relationssidan (*Öppen affär*) som i berättelse 7.3. Menyposten kommer bara
+  genom generatorn i Davids valv (`navigation_kontrakt.py`) och spridningen
+  (`sprid_kontraktet.sh`) till de tre kopiorna. Den skrivs aldrig för hand, och
+  bygget har inte rört kopian. Generatorn ska ge destinationen `deals` med
+  etiketten *Affärer*, gruppen `crm`, ordningstalet 80 (sist, så att befintliga
+  platser står oflyttade), ledtexten *Öppna affärer ur ärendeplattformen*,
+  bolagsadressen `/app/c/:companyId/affarer` med resolvern
+  `company_destination`, inga äldre adresser och matchningen `exact` på mallen.
+  Rutt-raden ska vara `redovisning GET /c/:companyId/affarer` med den publika
+  adressen `/app/c/:companyId/affarer`, kategorin `a`, ägaren `deals` och
+  verifieringen `source`. Ytorna ändras inte. Med beslut #157 `yes` blir posten
+  sjätte synliga CRM-post och står i snabbraden. När kopian blir genererad
+  följer menyn med utan kodändring: menyn räknas ur `modell()`, och affärsvyn
+  anropar redan `pageFor('affarer', …)`. Ingen produktionskod, migration,
+  åtgärd, rutt, miljövariabel eller CSS-klass, och inget nytt beroende. Nya
+  prov: `server/test/crm-affarer-menyn.test.ts` med N1–N10 (kopian godtas i
+  exakt två lägen, före synken och genererat, generatorns form byggs i minnet
+  och godtas, och sju planterade halvredigeringar fälls av sin regel), R1–R2
+  (menymätaren prövad åt båda hållen på literal HTML), P1–P3 (affärsvyn och
+  relationssidan genom hela stacken i kopians eget läge, och 404 för grannen)
+  och D7 (den här posten); `server/test/crm-affarer-menyn-mock.test.ts` med
+  M0–M4 (menyn i generatorns form, där bara läsningen av kopian byts genom
+  `vi.mock('node:fs')`: posten står under CRM, är markerad på affärsvyn i
+  panelen, snabbraden och smulan *CRM / Affärer*, står omarkerad på
+  relationssidan, leder till affärsvyn, och grannen får 404); och den rena
+  riggen `server/test/affarsmenyRigg.ts`. **Adresskontraktet:** Hermes prov
+  adresskontraktet kan inte bli grönt för affärsvyns rutt förrän synken är
+  gjord. Då ersätts meningen i 7.3:s post om att provet står rött med synkens
+  datum och provets utfall, och nästa bygge prövar kopian i läget genererat
+  genom N9 och M0–M4. Körda före posten: `crm-affarer-menyn` rött före och
+  grönt efter varje uppgift, senast `Tests 19 passed (19)`;
+  `crm-affarer-menyn-mock` rött utan mock och `Tests 5 passed (5)` med den;
+  typkontrollen ren. Körning 4 (D7, typkontrollen och sex grannprov, D6 och Z1
+  inräknade) står i berättelsens Debug Log. **Inte kört:** hela sviten (kedjan
+  kör den); `npm run build` (inte i byggarens verktyg, kedjan kör det);
+  grannproven uppdragsytan-eskalering, uppdragsytan-kontraktslivscykel,
+  uppdragsytan-ytorna, uppdragsytan-overlamning och uppdragsytan-undantag
+  (kedjan kör dem). `impeccable` gick inte att ladda; `accessibility` följdes.
 - **2026-11-29 — Story 7.5 (crm): pipen på egen rad i styrvyn, aldrig inräknad (FR-41, FR-25):**
   `steeringOverview` bär fältet `pipeline` (A-8). Den rena, exporterade
   `pipelineSummary` sammanfattar `openDeals` till
