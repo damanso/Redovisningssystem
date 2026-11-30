@@ -13,7 +13,7 @@ import { formatOre } from '../domain/money.js';
 import { parseLeveranskontrakt } from '../lib/leveranskontrakt.js';
 import { KontraktsmanifestSchema } from '../lib/kontraktsluckor.js';
 import { underlagstillagg } from '../lib/forslagsunderlag.js';
-import { companyFormSuffix, mergeStatusOutcome } from '../lib/crmRules.js';
+import { companyFormSuffix, mergeStatusOutcome, retentionPeriodText } from '../lib/crmRules.js';
 import { visaIntervall } from '../lib/uppdragsplan.js';
 import { AccountNumberSchema } from '../lib/validation.js';
 import { lasBaselineandring, lasForslagsunderlag } from './uppdragImport.js';
@@ -497,6 +497,8 @@ export interface ApprovalExplanation {
   change: { from: string; to: string } | null;
   why: string | null;
   source: { label: string; href: string } | null;
+  /** Läget har ändrats sedan förslaget lades, men posten gör fortfarande det kortet säger. */
+  warning?: { chip: string; text: string };
 }
 
 const kr = (ore: number): string => formatOre(ore, { currency: true });
@@ -765,28 +767,47 @@ export async function explainApproval(
     };
   }
 
+  // Gallringen (FR-34, A-3): posten bär perioden David såg när han tryckte, och
+  // godkännandet kör exakt den. Kortet visar därför postens period, och bolagets
+  // nuvarande läses alltid för att kunna säga när den ändrats sedan förslaget —
+  // Godkänn står kvar, eftersom posten fortfarande gör precis det kortet säger.
+  // Ett förslag utan period (bara från AI:n eller API:t) följer bolagets period.
   if (action === 'purge_crm_data') {
-    const månader = typeof input.older_than_months === 'number' && Number.isInteger(input.older_than_months)
+    const postens = typeof input.older_than_months === 'number' && Number.isInteger(input.older_than_months)
       && input.older_than_months >= 1 && input.older_than_months <= 240
-      ? input.older_than_months
-      : (await one<{ m: number }>(client,
-          'SELECT retention_months AS m FROM crm.retention_settings WHERE company_id = $1', [companyId]))?.m ?? null;
+      ? input.older_than_months : null;
+    const bolagets = (await one<{ m: number | null }>(client,
+      'SELECT retention_months AS m FROM crm.retention_settings WHERE company_id = $1', [companyId]))?.m ?? null;
+    const månader = postens ?? bolagets;
     if (månader === null) return none;
-    const n = await one<{ i: number; c: number }>(client,
+    const n = await one<{ i: number; c: number; d: string }>(client,
       `SELECT (SELECT count(*)::int FROM crm.interactions
                 WHERE company_id = $1 AND occurred_at < now() - make_interval(months => $2::int)) AS i,
               (SELECT count(*)::int FROM crm.commitments
                 WHERE company_id = $1 AND status <> 'open'
-                  AND occurred_at < now() - make_interval(months => $2::int)) AS c`,
+                  AND occurred_at < now() - make_interval(months => $2::int)) AS c,
+              to_char((now() - make_interval(months => $2::int))::date, 'YYYY-MM-DD') AS d`,
       [companyId, månader]);
-    return {
+    // Ett antal som inte gick att läsa visas aldrig som noll.
+    if (!n) return none;
+    const why = 'Öppna löften, organisationer och personer står kvar. Går inte att ångra. Källhänvisningarna till det som gallras bort rensas samtidigt.';
+    const explanation: ApprovalExplanation = {
       change: {
-        from: `${n?.i ?? 0} kontaktpunkter och ${n?.c ?? 0} stängda löften äldre än ${månader} månader`,
+        from: `${n.i} kontaktpunkter och ${n.c} stängda löften äldre än ${retentionPeriodText(månader)} — före ${n.d}`,
         to: 'Raderade',
       },
-      why: 'Gallring enligt bolagets lagringsperiod. Raderingen går inte att ångra, och källhänvisningarna till det som gallras bort rensas samtidigt.',
+      why: postens === null ? `Förslaget bär ingen egen period och körs på bolagets period när du godkänner. ${why}` : why,
       source: { label: 'Relationer', href: `${base}/relations` },
     };
+    if (postens !== null && postens !== bolagets) {
+      explanation.warning = {
+        chip: 'Perioden har ändrats',
+        text: bolagets === null
+          ? `Gallringen är nu avstängd för bolaget. Förslaget gäller ${postens} månader.`
+          : `Bolagets period är nu ${bolagets} månader. Förslaget gäller ${postens} månader.`,
+      };
+    }
+    return explanation;
   }
 
   // Kontolistan för momsrutorna (FR-19, Story 4.5): David godkänner listan en gång,
@@ -913,6 +934,7 @@ export interface Forslagskort {
   postbeteckning: string | null;
   andringar: { fore: string; efter: string }[];
   varfor: string | null;
+  varning: { chip: string; text: string } | null;
   kalla: { text: string; href: string } | null;
   beroende: DependencyRow | null;
   falt: FieldRow[];
@@ -924,7 +946,7 @@ export function utanUuid(value: string): string {
   return value.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, CARD_TEXT.dold);
 }
 
-/** Kortets enda textväg till vyn. Maskpasset är uttryckligt över typens textfält. */
+/** Kortets enda textväg till vyn. Maskpasset är uttryckligt över typens textfält, varningen inräknad. */
 export async function forslagskort(
   client: PoolClient, companyId: string,
   approval: { id: string; action: string; input: Record<string, unknown>; requested_actor: string },
@@ -939,6 +961,7 @@ export async function forslagskort(
     franAgent: approval.requested_actor === 'agent', postbeteckning: post === null ? null : utanUuid(post),
     andringar: explanation.change ? [{ fore: utanUuid(explanation.change.from), efter: utanUuid(explanation.change.to) }] : [],
     varfor: explanation.why === null ? null : utanUuid(explanation.why),
+    varning: explanation.warning ? { chip: utanUuid(explanation.warning.chip), text: utanUuid(explanation.warning.text) } : null,
     kalla: explanation.source ? { text: utanUuid(explanation.source.label), href: explanation.source.href } : null,
     beroende: dependency ? { text: utanUuid(dependency.text), first: dependency.first ? {
       approvalId: dependency.first.approvalId, linkText: utanUuid(dependency.first.linkText), title: utanUuid(dependency.first.title),

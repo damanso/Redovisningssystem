@@ -3662,3 +3662,24 @@ fyra kontona.
 
 `receivables_ore` och `payables_ore` räknar fortfarande alla
 verifikationsdatum, och `result_ore` räkenskapsårets period.
+
+## Gallringen binder perioden (crm 8.1)
+
+Vyns *Gallra nu…* på Relationer läser bolagets gallringsperiod när knappen
+trycks och lägger `purge_crm_data` med `{ older_than_months: <perioden> }` i
+Att göra. Perioden fryses därmed i förslaget, och godkännandet kör på den
+period David såg (A-3, FR-34). Utan satt period köas ingenting, och vyn visar
+felet *Ingen gallringsperiod är satt. Sätt perioden först — gallring körs
+aldrig på en gissad period.* på Relationer. Formulärets fält läses aldrig.
+Att göra-kortet visar postens period i månader och år, brytdatumet och antalen
+(*{N} kontaktpunkter och {M} stängda löften äldre än 84 månader (7 år) — före
+ÅÅÅÅ-MM-DD*), att öppna löften, organisationer och personer står kvar och att
+raderingen inte går att ångra. Har bolagets period ändrats sedan förslaget
+lades säger kortet *Perioden har ändrats* med båda perioderna (*Bolagets
+period är nu 12 månader. Förslaget gäller 84 månader.*, eller att gallringen
+nu är avstängd för bolaget), och *Godkänn* står kvar: godkännandet kör på
+postens period. Ett förslag utan period, lagt av AI-assistenten eller genom
+API:t, körs på bolagets period när det godkänns, och kortet säger det.
+Åtgärdernas scheman är oförändrade. `set_crm_retention` är `write` och
+`purge_crm_data` `sensitive`, som förut (PRD fråga 10, Davids svar
+2026-10-16).

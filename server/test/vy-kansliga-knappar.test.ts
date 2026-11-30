@@ -459,6 +459,9 @@ describe('Varje känslig vyrutt köas (Story 1.12)', () => {
     });
     const relationA = await skapa('upsert_crm_organization', { name: 'Vyknapp Relation A' });
     const relationB = await skapa('upsert_crm_organization', { name: 'Vyknapp Relation B' });
+    // Sedan 8.1 köar Gallra nu… bara när bolaget har en period (A-3), så riggen sätter den.
+    const period = await api.post(`/api/companies/${bolag}/actions/set_crm_retention`).set('Authorization', `Bearer ${user.token}`).send({ retention_months: 84 });
+    expect(period.status, JSON.stringify(period.body)).toBe(200);
     rigg = { bolag, userId: user.userId, fy, kund, leverantor, faktura, kvitto, relationA, relationB };
     const login = await vy.post('/app/login').type('form').send({ email: user.email, password: 'mycket-hemligt-losen-123' });
     expect(login.status, login.text).toBe(302);

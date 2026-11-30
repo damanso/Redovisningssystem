@@ -110,6 +110,17 @@ export const CUSTOMER_EMAIL_ERROR = 'Fakturamejlet är ingen giltig e-postadress
 export const CUSTOMER_TERMS_ERROR = 'Betalningsvillkoret anges i hela dagar från 0 till 365. Inget sparades.';
 /** Ett kundnummer ska vara ett giltigt heltal även när webbläsarens skydd kringgås. */
 export const CUSTOMER_NUMBER_ERROR = 'Kundnumret anges som ett heltal från 1. Inget sparades.';
+/** Felnotisen när *Gallra nu…* postas utan satt period: gallring körs aldrig på en gissad period (FR-34). */
+export const RETENTION_MISSING_ERROR = 'Ingen gallringsperiod är satt. Sätt perioden först — gallring körs aldrig på en gissad period.';
+
+/** "84" → "84 månader (7 år)". Ett tal i månader säger en människa ingenting. */
+export function retentionPeriodText(months: number): string {
+  const ar = Math.floor(months / 12);
+  const rest = months % 12;
+  if (ar === 0) return `${months} månader`;
+  const arDel = ar === 1 ? '1 år' : `${ar} år`;
+  return `${months} månader (${rest === 0 ? arDel : `${arDel} ${rest} mån`})`;
+}
 
 /** Bara ändrat skickas; äldre orörda mejl får inte hindra en adressrättelse. */
 export function correctedCustomerFields(body: unknown):
