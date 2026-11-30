@@ -662,8 +662,18 @@ export async function sattBaseline(
     godkannare: parter.godkannare, godkannare_eskalering: parter.godkannare_eskalering,
     godkannandeform: parter.godkannandeform, godkannare_kalla: parter.kalla,
   };
+  // Story 9.2 (FR-42): jämförelsen görs mot avtalets lagrade parter, lästa under
+  // radlåset som steg (j). `avtal` lästes före låset, och en import eller en
+  // koppling som checkats in sedan dess hade annars jämförts mot en text som
+  // inte längre står i avtalet, med en gammal pekare kvar bredvid den nya texten.
+  const lagrade = (await client.query<Pick<Avtalsrad, keyof typeof partsfalt>>(
+    `SELECT godkannare, godkannare_eskalering, godkannandeform, godkannare_kalla
+       FROM contracts WHERE id = $1 AND company_id = $2 FOR UPDATE`,
+    [input.contract_id, companyId],
+  )).rows[0];
+  if (!lagrade) throw new NotFoundError('contract');
   const parterAndrade = parter.godkannare !== null
-    && Object.entries(partsfalt).some(([falt, varde]) => avtal[falt as keyof typeof partsfalt] !== varde);
+    && Object.entries(partsfalt).some(([falt, varde]) => lagrade[falt as keyof typeof partsfalt] !== varde);
   if (parterAndrade) {
     const update = buildAllowlistedUpdate(PARTER_UPDATE, partsfalt)!;
     await client.query(
@@ -674,7 +684,7 @@ export async function sattBaseline(
     // Story 9.2 (FR-42): en ny godkännar- eller eskaleringstext nollar
     // avtalets pekare i samma transaktion, så att en gammal pekare aldrig står
     // bredvid en ny text. Det här är textens enda skrivväg.
-    if (avtal.godkannare !== partsfalt.godkannare || avtal.godkannare_eskalering !== partsfalt.godkannare_eskalering) {
+    if (lagrade.godkannare !== partsfalt.godkannare || lagrade.godkannare_eskalering !== partsfalt.godkannare_eskalering) {
       await nollstallGodkannarpekare(client, companyId, userId, avtal.id);
     }
   }

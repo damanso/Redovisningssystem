@@ -20,8 +20,14 @@
 //
 // Svaret på «vem godkänner leverabeln» (`las_leverabelregister`) räknas också
 // här, ur pekarna och rollerna, aldrig ur textfältet.
+//
+// Varje beslut fattas på rader som är låsta när beslutet fattas, och låsen tas
+// i samma ordning som en radering av en person tar dem: personen först, avtalet
+// sedan (nyckelns ON DELETE SET NULL). Ett id ur indata används bara för
+// uppslaget; det som jämförs, skrivs, auditloggas och svaras med är databasens
+// form av id:t.
 import type { PoolClient } from 'pg';
-import { BadRequestError, NotFoundError } from '../lib/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
 import { buildAllowlistedUpdate } from '../lib/updateBuilder.js';
 import { writeAudit } from './auditService.js';
 import { lasLeverabelregister, type LasLeverabelregisterInput, type Registerrad } from './uppdragRegister.js';
@@ -57,76 +63,107 @@ interface Pekare {
   godkannare_ar_styrgruppen: boolean;
 }
 
+const TOMMA_PEKARE: Readonly<Pekare> = Object.freeze({
+  godkannare_person_id: null, godkannare_eskalering_person_id: null, godkannare_ar_styrgruppen: false,
+});
+
+/**
+ * Den enda satsen som skriver avtalets pekare. Anroparen håller avtalets rad
+ * låst, och projektets status läses därför efter låset: ett avslut skriver varje
+ * avtal i uppdraget innan projektet stängs (`avslutaUppdrag`), så ett avslut som
+ * pågår har antingen checkats in före läsningen eller väntar på den här
+ * transaktionen. Ett avslutat uppdrag tar inte emot någon skrivning härifrån,
+ * inte heller en nollning. Databasens undantag för nollningen (0104) finns för
+ * personraderingens ON DELETE SET NULL och nås aldrig genom tjänsten.
+ */
+async function skrivPekare(client: PoolClient, companyId: string, contractId: string, nya: Pekare): Promise<void> {
+  const projekt = await client.query<{ status: string }>(
+    `SELECT p.status FROM contracts c
+       JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
+      WHERE c.company_id = $1 AND c.id = $2`,
+    [companyId, contractId],
+  );
+  if (projekt.rows[0]?.status === 'closed') {
+    throw new ConflictError('rule_violation', 'uppdraget är avslutat — avtalets godkännarpekare går inte att skriva');
+  }
+  const update = buildAllowlistedUpdate(GODKANNARPEKARE_UPDATE, { ...nya })!;
+  await client.query(
+    `UPDATE contracts SET ${update.setSql}
+      WHERE id = $${update.values.length + 1} AND company_id = $${update.values.length + 2}`,
+    [...update.values, contractId, companyId],
+  );
+}
+
 /**
  * Kopplar avtalets godkännare till personer med en roll i uppdraget.
  *
  * Varje anrop sätter avtalets hela läge: en utelämnad eskalering nollar den
  * gamla, så att en gammal eskalering aldrig står kvar bredvid en ny godkännare
- * utan att någon sett det. Ett avslutat uppdrag fälls av triggern
- * `contracts_pekare_vagrar_avslutat` (409 `rule_violation`), och transaktionen
- * rullas tillbaka.
+ * utan att någon sett det. Ett avslutat uppdrag ger 409 `rule_violation`, också
+ * när anropet bara hade nollat en pekare, och ingenting skrivs.
  */
 export async function kopplaGodkannare(
   client: PoolClient, companyId: string, userId: string, input: KopplaGodkannareInput,
 ): Promise<{ contract_id: string } & Pekare> {
-  // (1) Avtalet, låst för raden: två samtidiga kopplingar körs efter varandra.
-  const avtal = await client.query<Pekare & { id: string }>(
+  // (1) Personerna i bolaget, låsta FOR SHARE och före avtalet: en radering av
+  // en person låser personen och sedan avtalet, och samma ordning här gör att
+  // den ena väntar på den andra, aldrig ett dödläge. Ett samtidigt sfärbyte
+  // körs före eller efter, aldrig mitt i. Uppslaget ger personens id i
+  // databasens form; indatats id kan ha versaler (UuidSchema godtar dem).
+  const lasPerson = async (personId: string | undefined): Promise<string | null> => {
+    if (personId === undefined) return null;
+    const person = (await client.query<{ id: string }>(
+      'SELECT id FROM crm.people WHERE company_id = $1 AND id = $2 FOR SHARE',
+      [companyId, personId],
+    )).rows[0];
+    if (!person) throw new NotFoundError('person');
+    return person.id;
+  };
+  const godkannarId = await lasPerson(input.godkannare_person_id);
+  const eskaleringsId = await lasPerson(input.godkannare_eskalering_person_id);
+
+  // (2) Avtalet, låst för raden: två samtidiga kopplingar körs efter varandra.
+  const fore = (await client.query<Pekare & { id: string }>(
     `SELECT id, godkannare_person_id, godkannare_eskalering_person_id, godkannare_ar_styrgruppen
        FROM contracts WHERE company_id = $1 AND id = $2 FOR UPDATE`,
     [companyId, input.contract_id],
-  );
-  const fore = avtal.rows[0];
+  )).rows[0];
   if (!fore) throw new NotFoundError('contract');
+  const avtalsId = fore.id;
 
-  // (2) Personerna i bolaget. Låset gör att ett samtidigt sfärbyte eller en
-  // samtidig radering körs före eller efter, aldrig mitt i.
-  for (const personId of [input.godkannare_person_id, input.godkannare_eskalering_person_id]) {
-    if (personId === undefined) continue;
-    const person = await client.query(
-      'SELECT id FROM crm.people WHERE company_id = $1 AND id = $2 FOR SHARE',
-      [companyId, personId],
-    );
-    if (person.rowCount === 0) throw new NotFoundError('person');
-  }
-
-  // (3) Rollerna i uppdraget.
+  // (3) Rollerna i uppdraget. En roll som tas bort samtidigt räknas som borttagen
+  // efter kopplingen: pekaren står kvar och svaret visar `roll: null` (R4).
   const rollrader = await client.query<{ person_id: string; role: string }>(
     'SELECT person_id, role FROM crm.contract_roles WHERE company_id = $1 AND contract_id = $2',
-    [companyId, input.contract_id],
+    [companyId, avtalsId],
   );
   const harRoll = (personId: string, roller: readonly string[]): boolean =>
     rollrader.rows.some((r) => r.person_id === personId && roller.includes(r.role));
 
   // (4) Rollregeln, före varje skrivning. Den första som fälls avgör.
   let regel: Rollregel | null = null;
-  if (input.godkannare_person_id !== undefined && !harRoll(input.godkannare_person_id, ['approver'])) {
+  if (godkannarId !== null && !harRoll(godkannarId, ['approver'])) {
     regel = 'godkannare_saknar_roll';
   } else if (input.godkannare_ar_styrgruppen === true && !rollrader.rows.some((r) => r.role === 'steering_group')) {
     regel = 'styrgruppen_saknas';
-  } else if (input.godkannare_eskalering_person_id !== undefined
-    && !harRoll(input.godkannare_eskalering_person_id, ['approver', 'steering_group'])) {
+  } else if (eskaleringsId !== null && !harRoll(eskaleringsId, ['approver', 'steering_group'])) {
     regel = 'eskalering_saknar_roll';
   }
   if (regel !== null) throw new BadRequestError('rollregeln', ROLLREGELTEXT[regel], { regel });
 
-  // (5) Avtalets hela läge, genom den enda tillåtelselistan.
+  // (5) Avtalets hela läge, genom den enda skrivvägen.
   const nya: Pekare = {
-    godkannare_person_id: input.godkannare_person_id ?? null,
-    godkannare_eskalering_person_id: input.godkannare_eskalering_person_id ?? null,
+    godkannare_person_id: godkannarId,
+    godkannare_eskalering_person_id: eskaleringsId,
     godkannare_ar_styrgruppen: input.godkannare_ar_styrgruppen === true,
   };
-  const update = buildAllowlistedUpdate(GODKANNARPEKARE_UPDATE, { ...nya })!;
-  await client.query(
-    `UPDATE contracts SET ${update.setSql}
-      WHERE id = $${update.values.length + 1} AND company_id = $${update.values.length + 2}`,
-    [...update.values, input.contract_id, companyId],
-  );
+  await skrivPekare(client, companyId, avtalsId, nya);
 
   // (6) Auditraden i samma transaktion. Den bär bara id och sanningsvärden,
   // aldrig namn: en pekare dör med personen, och raden överlever den.
   await writeAudit(client, {
     companyId, userId, action: 'uppdrag.godkannare_kopplad',
-    entityType: 'contract', entityId: input.contract_id,
+    entityType: 'contract', entityId: avtalsId,
     details: {
       ...nya,
       fore: {
@@ -137,7 +174,7 @@ export async function kopplaGodkannare(
     },
   });
 
-  return { contract_id: input.contract_id, ...nya };
+  return { contract_id: avtalsId, ...nya };
 }
 
 /**
@@ -157,19 +194,11 @@ export async function nollstallGodkannarpekare(
     [companyId, contractId],
   )).rows[0];
   if (!fore) throw new NotFoundError('contract');
+  if (fore.godkannare_person_id === null && fore.godkannare_eskalering_person_id === null && !fore.godkannare_ar_styrgruppen) {
+    return false;
+  }
 
-  const update = buildAllowlistedUpdate(GODKANNARPEKARE_UPDATE, {
-    godkannare_person_id: null, godkannare_eskalering_person_id: null, godkannare_ar_styrgruppen: false,
-  })!;
-  const nollade = await client.query(
-    `UPDATE contracts SET ${update.setSql}
-      WHERE id = $${update.values.length + 1} AND company_id = $${update.values.length + 2}
-        AND (godkannare_person_id IS NOT NULL OR godkannare_eskalering_person_id IS NOT NULL OR godkannare_ar_styrgruppen)
-      RETURNING id`,
-    [...update.values, contractId, companyId],
-  );
-  if ((nollade.rowCount ?? 0) === 0) return false;
-
+  await skrivPekare(client, companyId, contractId, TOMMA_PEKARE);
   await writeAudit(client, {
     companyId, userId, action: 'uppdrag.godkannare_nollstalld',
     entityType: 'contract', entityId: contractId,
@@ -187,6 +216,14 @@ export async function nollstallGodkannarpekare(
  * då hade pekaren påstått något falskt: den blir tom. Funktionen kastar aldrig,
  * inte heller när avtalet saknas, så en överlämning stoppas aldrig av en saknad
  * pekare; satsen efter fäller på sin egen främmande nyckel som förut.
+ *
+ * Personen låses FOR KEY SHARE, samma lås som händelsens främmande nyckel tar,
+ * så att den inte kan raderas innan händelsen är incheckad. SKIP LOCKED gör att
+ * funktionen aldrig väntar på personen: bekräftelsen och rutinvägen håller
+ * redan avtalets rad här, och en radering håller personen och väntar på
+ * avtalets rad (nyckelns ON DELETE SET NULL), så en väntan vore ett dödläge. En
+ * person som en annan transaktion håller för radering eller ändring (FOR UPDATE)
+ * ger därför tom pekare, och överlämningen går igenom med texten.
  */
 export async function mottagarpekare(
   client: PoolClient, companyId: string, contractId: string, mottagare: string | null,
@@ -201,7 +238,14 @@ export async function mottagarpekare(
     [companyId, contractId],
   )).rows[0];
   if (!avtal || mottagare.trim() !== avtal.godkannare?.trim()) return tom;
-  return { mottagare_person_id: avtal.godkannare_person_id, mottagare_ar_styrgruppen: avtal.godkannare_ar_styrgruppen };
+  if (avtal.godkannare_person_id === null) {
+    return { mottagare_person_id: null, mottagare_ar_styrgruppen: avtal.godkannare_ar_styrgruppen };
+  }
+  const person = (await client.query<{ id: string }>(
+    'SELECT id FROM crm.people WHERE company_id = $1 AND id = $2 FOR KEY SHARE SKIP LOCKED',
+    [companyId, avtal.godkannare_person_id],
+  )).rows[0];
+  return person ? { mottagare_person_id: person.id, mottagare_ar_styrgruppen: false } : tom;
 }
 
 /** En person bakom godkännandet, med sin roll i uppdraget. `roll: null` = rollen är borttagen efter kopplingen. */

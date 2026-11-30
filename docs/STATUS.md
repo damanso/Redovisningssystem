@@ -177,22 +177,31 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
   personer och *sista ordet*, annars *ej kopplad till personer*); vyn och
   registerkopian är oförändrade. Nytt avsnitt *Godkännaren och mottagaren pekar
   på personer (crm 9.2)* i `docs/MCP_ACTIONS.md`. Nytt prov
-  `server/test/uppdragsytan-godkannare.test.ts`, 27 fall: M1–M7 och G1
+  `server/test/uppdragsytan-godkannare.test.ts`, 31 fall: M1–M7 och G1
   (katalogen, idempotensen, villkoren, händelsetabellens trigger som ägare och
   app, bokföringsgränsen, avslutsspärren, radering i ett avslutat uppdrag och
   GDPR genom kön), K1–K9 (koppling, styrgruppen, eskaleringens roller,
   rollregeln med ordagranna texter, schemat, människospärren, tenant-isolering
   också rakt mot tabellen som app, negativ kontroll med planterat godtagande,
-  avslutat uppdrag), I1–I2 (importen), H1–H3 (de tre skrivvägarna för
-  händelsen), R1–R4 (svaret) och D1 (dokumentet). Grannprov ändrade i samma
+  avslutat uppdrag), K10–K11 (id med versaler, ett avslut som pågår), I1–I3
+  (importen, också mot en samtidig import), H1–H4 (de tre skrivvägarna för
+  händelsen, också mot en samtidig radering), R1–R4 (svaret) och D1
+  (dokumentet). Omtag efter code-review (6 punkter, klassen lagad): pekarna har
+  en enda sats (`skrivPekare`) som fäller varje skrivning i ett avslutat
+  uppdrag med 409, också en ren nollning; steg (g) jämför mot partsfälten under
+  radlåset; `mottagarpekare` låser personen `FOR KEY SHARE SKIP LOCKED`, så en
+  samtidig radering ger tom pekare i stället för ett FK-fel eller dödläge; id
+  följer databasens form. Samtidigheten provas med verkliga transaktioner.
+  Grannprov ändrade i samma
   ändring: B8, nyckellistan och 4.1-R4 i `uppdragsytan-register`, 4.1-B2 i
   `uppdragsytan-leveranserna`, LV8 b i `uppdragsytan-lasvarde` och P16:s
   importlistor i `uppdragsytan-undantag` (de två sista förutsåg berättelsen
   inte; samma form som LV8 b respektive filens mönster för nya grannar). Körda i
   sessionen mot testdatabasen: rött före och grönt efter per uppgift och
-  typkontrollen ren (berättelsens Debug Log); hela sviten efter sista ändringen:
-  se nästa stycke. Inte kört: `npm run build`, migrationen mot drift och allt
-  skarpt. Ingen ny rutt, och adresskontraktet är oförändrat. Nästa steg är 9.3:
+  typkontrollen ren (berättelsens Debug Log); hela sviten efter omtagets
+  kodändringar: `Test Files 239 passed | 1 skipped (240)`, `Tests 5040 passed |
+  1 skipped (5041)` (den överhoppade är 9.1:s tillfälliga granskningsfil). Inte
+  kört: `npm run build`, migrationen mot drift och allt skarpt. Ingen ny rutt, och adresskontraktet är oförändrat. Nästa steg är 9.3:
   kontroll (d) i Hermes dataprov.
 
 - **2026-11-30 — Story 5.3 (crm): ärendelöftenas löftestid enligt Davids besked (FR-2):**

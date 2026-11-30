@@ -3758,25 +3758,31 @@ eller `steering_group`. Rollerna kopplas först med `link_crm_person_contract`
 (crm 9.1). Ett brott ger 400 `rollregeln` med regeln `godkannare_saknar_roll`,
 `styrgruppen_saknas` eller `eskalering_saknar_roll` i `details`, och ingenting
 sparas. Varje anrop sätter avtalets hela läge, så en utelämnad eskalering nollar
-den gamla. Ett avslutat uppdrag ger 409 `rule_violation`, och en person eller
-ett avtal utanför bolaget ger 404. Svaret bär avtalets nya läge: `contract_id`,
-`godkannare_person_id`, `godkannare_eskalering_person_id` och
-`godkannare_ar_styrgruppen`. Auditraderna heter `uppdrag.godkannare_kopplad`
-och `uppdrag.godkannare_nollstalld`; de bär bara id och sanningsvärden, aldrig
+den gamla. Ett avslutat uppdrag ger 409 `rule_violation` för varje anrop, också
+ett som bara hade nollat en pekare, och en person eller ett avtal utanför
+bolaget ger 404. Ett id med versaler känns igen. Svaret bär avtalets nya läge
+med id i databasens form: `contract_id`, `godkannare_person_id`,
+`godkannare_eskalering_person_id` och `godkannare_ar_styrgruppen`.
+Auditraderna heter `uppdrag.godkannare_kopplad` och
+`uppdrag.godkannare_nollstalld`; de bär bara id och sanningsvärden, aldrig
 namn.
 
 `importera_leveranskontrakt` och `satt_baseline` skriver bara godkännarens text
 och har inga pekarfält. När godkännar- eller eskaleringstexten ändras vid
 godkännandet nollas pekarna och styrgruppsmarkeringen i samma transaktion, så
-att en gammal pekare aldrig står bredvid en ny text. Textfälten står kvar som
-historik.
+att en gammal pekare aldrig står bredvid en ny text. Jämförelsen görs mot
+avtalets lagrade text under radlåset, så en text som en annan import eller en
+koppling ändrat medan godkännandet pågick räknas också. Textfälten står kvar
+som historik.
 
 `bekrafta_statusbyte`, `godkann_leverabel` och rutinvägen
 (`registrera_rutinstatus`) skriver `mottagare_person_id` och
 `mottagare_ar_styrgruppen` på händelsen ur avtalets pekare när händelsens
 mottagartext är avtalets godkännartext. Anges en annan mottagare, eller saknar
 avtalet pekare, blir pekaren tom och texten skrivs som förut; överlämningen
-stoppas aldrig av en saknad pekare.
+stoppas aldrig av en saknad pekare. Raderas personen samtidigt, eller håller en
+annan ändring personen låst, blir pekaren också tom, och varken överlämningen
+eller raderingen stoppas.
 
 `las_leverabelregister` bär fältet `godkannare` på varje rad, utanför radens
 `varde`. Ett kopplat avtal ger `{ kopplad: true, form, personer, eskalering }`,

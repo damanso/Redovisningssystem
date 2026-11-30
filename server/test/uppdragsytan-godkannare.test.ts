@@ -15,12 +15,18 @@
 // supertest och ett agent-token. Facit står som literaler i fallen och
 // importeras aldrig ur koden som prövas. Varje negativ kontroll är en ren
 // funktion här i filen som får ett planterat fel.
+//
+// Samtidigheten prövas med verkliga transaktioner: en ägaranslutning håller
+// en öppen ändring medan åtgärden körs, och låsväntan läses ur katalogen,
+// aldrig ur en sovtid (samma grepp som registerkopians prov).
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { executeAction } from '../src/actions/execute.js';
 import { migrate } from '../src/db/migrate.js';
 import { withTenantTransaction } from '../src/db/tx.js';
+import { nollstallGodkannarpekare } from '../src/services/uppdragGodkannare.js';
 import { upsertSvepvarden } from '../src/services/uppdragSvep.js';
 import { api, createCompany, registerUser, withAdmin, type TestUser } from './helpers.js';
 import { importeraOchGodkann } from './uppdragImportHelper.js';
@@ -270,6 +276,65 @@ async function rollregelfel(b: Bolag, contractId: string, indata: Record<string,
     const e = err as { code?: string; message?: string; details?: unknown };
     return { code: e.code, message: e.message, details: e.details };
   }
+}
+
+/** En egen ägaranslutning med en öppen transaktion, som provet håller tills det avslutar den. */
+interface Oppen { db: pg.Client; pid: number; avsluta: (sats: 'COMMIT' | 'ROLLBACK') => Promise<void> }
+
+async function oppen(): Promise<Oppen> {
+  const db = new pg.Client({ connectionString: process.env.DATABASE_ADMIN_URL });
+  await db.connect();
+  const pid = (await db.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+  await db.query('BEGIN');
+  let avslutad = false;
+  return {
+    db, pid,
+    avsluta: async (sats) => {
+      if (avslutad) return;
+      avslutad = true;
+      try { await db.query(sats); } finally { await db.end(); }
+    },
+  };
+}
+
+/**
+ * Väntar tills en anslutning står i låsväntan, eller tills `klar` säger att
+ * anropet redan är avgjort. `vem` är antingen en bestämd anslutning eller vilken
+ * som helst utom de uteslutna. Svarar om en låsväntan sågs.
+ */
+async function lasvantan(vem: { pid: number } | { utom: readonly number[] }, klar: () => boolean): Promise<boolean> {
+  return withAdmin(async (db) => {
+    const egen = (await db.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+    const slut = Date.now() + 10_000;
+    while (!klar() && Date.now() < slut) {
+      const r = 'pid' in vem
+        ? await db.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid = $1",
+          [vem.pid])
+        : await db.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> ALL($1::int[])",
+          [[...vem.utom, egen]]);
+      if ((r.rowCount ?? 0) > 0) return true;
+      await new Promise((res) => setTimeout(res, 10));
+    }
+    return false;
+  });
+}
+
+/**
+ * Ett anrop som startas medan `hallare` hålls öppen. Anropet får nå sin
+ * låsväntan (eller bli klart), och sedan checkas hållaren in.
+ */
+async function medanOppen(hallare: Oppen, anrop: () => PromiseLike<Svar>): Promise<{ svar: Svar; vantade: boolean }> {
+  let klar = false;
+  const pagaende = Promise.resolve(anrop()).finally(() => { klar = true; });
+  let vantade = false;
+  try {
+    vantade = await lasvantan({ utom: [hallare.pid] }, () => klar);
+  } finally {
+    await hallare.avsluta('COMMIT');
+  }
+  return { svar: await pagaende, vantade };
 }
 
 describe('migrationen och raderingen (9.2 M)', () => {
@@ -745,15 +810,108 @@ describe('koppla_godkannare (9.2 K)', () => {
     expect(brister.some((b) => b.includes('pekare')), JSON.stringify(brister)).toBe(true);
   });
 
-  it('K9 ett avslutat uppdrag ger 409 rule_violation, och ingenting skrivs', async () => {
+  it('K9 ett avslutat uppdrag ger 409 rule_violation för varje skrivning av pekarna, också en ren nollning, och ingenting skrivs', async () => {
     const k9 = await avtal(vart, 'Projekt K9 avslutat');
     await roll(vart, anna, k9.contractId, 'approver');
+    // Ett avtal vars pekare kopplades medan uppdraget var öppet. Databasen släpper
+    // en nollning i ett avslutat uppdrag för personraderingens skull (M6, M7);
+    // tjänsten gör det aldrig.
+    const k9b = await avtal(vart, 'Projekt K9 avslutat med pekare');
+    await roll(vart, anna, k9b.contractId, 'approver');
+    await roll(vart, sven, k9b.contractId, 'steering_group');
+    await roll(vart, tea, k9b.contractId, 'steering_group');
+    await ok(vart, 'koppla_godkannare', { contract_id: k9b.contractId, godkannare_person_id: anna, godkannare_eskalering_person_id: sven });
     await stang(vart.id, k9.projectId);
-    const fore = await matt(vart.id, k9.contractId);
-    const svar = await act(vart.user.token, vart.id, 'koppla_godkannare', { contract_id: k9.contractId, godkannare_person_id: anna });
+    await stang(vart.id, k9b.projectId);
+
+    for (const [a, indata] of [
+      [k9, { godkannare_person_id: anna }],
+      // Samma godkännare och utelämnad eskalering: bara eskaleringen hade nollats.
+      [k9b, { godkannare_person_id: anna }],
+      [k9b, { godkannare_person_id: anna, godkannare_eskalering_person_id: sven }],
+      [k9b, { godkannare_person_id: anna, godkannare_eskalering_person_id: tea }],
+      [k9b, { godkannare_ar_styrgruppen: true }],
+    ] as const) {
+      const fore = await matt(vart.id, a.contractId);
+      const svar = await act(vart.user.token, vart.id, 'koppla_godkannare', { contract_id: a.contractId, ...indata });
+      expect(svar.status, JSON.stringify([indata, svar.body])).toBe(409);
+      expect(svar.body.error, JSON.stringify(indata)).toBe('rule_violation');
+      expect(await matt(vart.id, a.contractId), JSON.stringify(indata)).toEqual(fore);
+    }
+
+    // Importens nollning, tjänstens andra skrivväg till pekarna, har samma spärr.
+    const fore = await matt(vart.id, k9b.contractId);
+    expect(fore.pekare).toEqual({ godkannare_person_id: anna, godkannare_eskalering_person_id: sven, godkannare_ar_styrgruppen: false });
+    const nollning = await withTenantTransaction(vart.user.userId, vart.id,
+      (c) => nollstallGodkannarpekare(c, vart.id, vart.user.userId, k9b.contractId))
+      .then(() => 'gick igenom', (err: { status?: number; code?: string }) => ({ status: err.status, code: err.code }));
+    expect(nollning).toEqual({ status: 409, code: 'rule_violation' });
+    expect(await matt(vart.id, k9b.contractId)).toEqual(fore);
+  });
+
+  it('K10 id med versaler: personerna och avtalet känns igen, och svaret, pekarna och auditraden bär databasens form', async () => {
+    const k10 = await avtal(vart, 'Projekt K10 versaler');
+    await roll(vart, anna, k10.contractId, 'approver');
+    await roll(vart, sven, k10.contractId, 'steering_group');
+    const STOR = (id: string) => id.toUpperCase();
+    expect(STOR(anna)).not.toBe(anna);
+
+    const forsok = [
+      { indata: { contract_id: k10.contractId, godkannare_person_id: STOR(anna) },
+        pekare: { ...TOMMA_PEKARE, godkannare_person_id: anna } },
+      { indata: { contract_id: k10.contractId, godkannare_person_id: anna, godkannare_eskalering_person_id: STOR(sven) },
+        pekare: { godkannare_person_id: anna, godkannare_eskalering_person_id: sven, godkannare_ar_styrgruppen: false } },
+      { indata: { contract_id: STOR(k10.contractId), godkannare_ar_styrgruppen: true },
+        pekare: { ...TOMMA_PEKARE, godkannare_ar_styrgruppen: true } },
+      { indata: { contract_id: STOR(k10.contractId), godkannare_person_id: STOR(anna), godkannare_eskalering_person_id: STOR(sven) },
+        pekare: { godkannare_person_id: anna, godkannare_eskalering_person_id: sven, godkannare_ar_styrgruppen: false } },
+    ];
+    for (const f of forsok) {
+      const svar = await ok(vart, 'koppla_godkannare', f.indata);
+      expect(svar, JSON.stringify(f.indata)).toEqual({ contract_id: k10.contractId, ...f.pekare });
+      expect(await pekare(vart.id, k10.contractId), JSON.stringify(f.indata)).toEqual(f.pekare);
+    }
+    // Auditraderna: avtalets id och varje person-id i databasens form, i anropens ordning.
+    const rader = await withAdmin(async (db) => (await db.query<{ entity_id: string; details: { fore: Pekare } & Pekare }>(
+      `SELECT entity_id, details FROM audit_log
+       WHERE company_id = $1 AND action = 'uppdrag.godkannare_kopplad' AND lower(entity_id) = $2 ORDER BY id`,
+      [vart.id, k10.contractId])).rows);
+    expect(rader.map((r) => r.entity_id)).toEqual(forsok.map(() => k10.contractId));
+    expect(rader.map(({ details: { fore: _f, ...nya } }) => nya)).toEqual(forsok.map((f) => f.pekare));
+    expect(rader.map((r) => r.details.fore)).toEqual([TOMMA_PEKARE, ...forsok.slice(0, -1).map((f) => f.pekare)]);
+    // Läsningen med versaler ger samma svar som med databasens form.
+    const lasning = await ok(vart, 'las_leverabelregister', { contract_id: STOR(k10.contractId) }) as unknown as Array<Record<string, any>>;
+    expect(lasning.length).toBeGreaterThan(0);
+    expect(lasning[0]!.godkannare).toMatchObject({ kopplad: true, form: 'person', personer: [{ person_id: anna, roll: 'approver' }] });
+
+    // Formen öppnar aldrig rollregeln: Rolf utan roll i uppdraget fälls också med versaler.
+    const fore = await matt(vart.id, k10.contractId);
+    for (const indata of [{ godkannare_person_id: STOR(rolf) }, { godkannare_person_id: anna, godkannare_eskalering_person_id: STOR(rolf) }]) {
+      const svar = await act(vart.user.token, vart.id, 'koppla_godkannare', { contract_id: k10.contractId, ...indata });
+      expect(svar.status, JSON.stringify([indata, svar.body])).toBe(400);
+      expect(svar.body.error).toBe('rollregeln');
+    }
+    expect(await matt(vart.id, k10.contractId)).toEqual(fore);
+  });
+
+  it('K11 samtidigt: ett avslut som pågår väntas ut, och kopplingen fälls mot läget efter, också en ren nollning', async () => {
+    // Ett avslut i gång, i uppdragAvslut:s form: avtalets rad skriven och
+    // projektet stängt, ännu inte incheckat. Kopplingen väntar och fälls sedan,
+    // också när den bara hade nollat eskaleringen.
+    const a = await avtal(vart, 'Projekt K11 avslut');
+    await roll(vart, anna, a.contractId, 'approver');
+    await roll(vart, sven, a.contractId, 'steering_group');
+    await ok(vart, 'koppla_godkannare', { contract_id: a.contractId, godkannare_person_id: anna, godkannare_eskalering_person_id: sven });
+    const fore = await matt(vart.id, a.contractId);
+    const avslut = await oppen();
+    await avslut.db.query("UPDATE contracts SET avslutat_med_oppna = '{}' WHERE company_id = $1 AND id = $2", [vart.id, a.contractId]);
+    await avslut.db.query("UPDATE projects SET status = 'closed' WHERE company_id = $1 AND id = $2", [vart.id, a.projectId]);
+    const { svar, vantade } = await medanOppen(avslut,
+      () => act(vart.user.token, vart.id, 'koppla_godkannare', { contract_id: a.contractId, godkannare_person_id: anna }));
     expect(svar.status, JSON.stringify(svar.body)).toBe(409);
     expect(svar.body.error).toBe('rule_violation');
-    expect(await matt(vart.id, k9.contractId)).toEqual(fore);
+    expect(vantade, 'kopplingen ska vänta på avslutets lås på avtalet').toBe(true);
+    expect(await matt(vart.id, a.contractId)).toEqual(fore);
   });
 });
 
@@ -829,10 +987,45 @@ describe('importen och pekarna (9.2 I)', () => {
     expect(await pekare(vart.id, i2.contractId)).toEqual(TOMMA_PEKARE);
     expect(await nollstallda(i2.contractId)).toEqual([{ details: { fore: { ...TOMMA_PEKARE, godkannare_ar_styrgruppen: true } } }]);
   });
+
+  it('I3 samtidigt: steg g jämför med avtalets lagrade parter under låset, så en text som ändrats sedan importen lästes nollar pekarna', async () => {
+    const kopplad: Pekare = { ...TOMMA_PEKARE, godkannare_person_id: anna };
+    for (const f of [
+      { namn: 'godkännartexten', kolumn: 'godkannare', varde: 'Styrgruppen B', nollas: true },
+      { namn: 'eskaleringstexten', kolumn: 'godkannare_eskalering', varde: 'Eva Larsson', nollas: true },
+      // Positiv kontroll: bara formen ändrades, och texterna står kvar som Anna kopplades mot.
+      { namn: 'formen', kolumn: 'godkannandeform', varde: 'Mejl från B räcker', nollas: false },
+    ] as const) {
+      const a = await avtal(vart, `Projekt Import I3 ${f.namn}`);
+      await roll(vart, anna, a.contractId, 'approver');
+      // Import A köas med avtalets nuvarande texter och en egen form.
+      const forslag = await act(vart.user.token, vart.id, 'importera_leveranskontrakt', {
+        contract_id: a.contractId, kontraktstext: LEVERANSKONTRAKT_NVR001,
+        manifest: { kalla: 'projekt.yaml', godkannare: PARTER.godkannare, godkannare_eskalering: PARTER.godkannare_eskalering,
+          godkannandeform: 'Mejl från A räcker' },
+      });
+      expect(forslag.status, JSON.stringify(forslag.body)).toBe(200);
+      // B: en annan import har skrivit sin text och David har kopplat Anna mot
+      // den, ännu inte incheckat. A:s godkännande läser avtalet före B:s incheckning.
+      const b = await oppen();
+      await b.db.query(`UPDATE contracts SET ${f.kolumn} = $1, godkannare_person_id = $2 WHERE company_id = $3 AND id = $4`,
+        [f.varde, anna, vart.id, a.contractId]);
+      const { svar, vantade } = await medanOppen(b, () => api.post(
+        `/api/companies/${vart.id}/approvals/${forslag.body.result.approval_id}/approve`).set(auth()).send({}) as unknown as Promise<Svar>);
+      expect(svar.status, JSON.stringify([f.namn, svar.body])).toBe(200);
+      expect(svar.body.approval.status, f.namn).toBe('executed');
+      expect(vantade, `${f.namn}: A ska vänta på B:s lås`).toBe(true);
+      expect(await texter(vart.id, a.contractId), f.namn)
+        .toEqual({ godkannare: PARTER.godkannare, godkannare_eskalering: PARTER.godkannare_eskalering });
+      expect(await pekare(vart.id, a.contractId), f.namn).toEqual(f.nollas ? TOMMA_PEKARE : kopplad);
+      expect(await nollstallda(a.contractId), f.namn).toEqual(f.nollas ? [{ details: { fore: kopplad } }] : []);
+    }
+  });
 });
 
 describe('överlämningen bär pekaren (9.2 H)', () => {
   let vart: Bolag;
+  let org: string;
   let anna: string;
   let sven: string;
   let tea: string;
@@ -848,7 +1041,7 @@ describe('överlämningen bär pekaren (9.2 H)', () => {
 
   beforeAll(async () => {
     vart = await bolag('godk-h');
-    const org = await relation(vart, 'Överlämningsrelationen AB');
+    org = await relation(vart, 'Överlämningsrelationen AB');
     anna = await person(vart, org, 'Anna Överlämning', 'anna@overlamning.example');
     sven = await person(vart, org, 'Sven Överlämning', 'sven@overlamning.example');
     tea = await person(vart, org, 'Tea Överlämning', 'tea@overlamning.example');
@@ -923,6 +1116,94 @@ describe('överlämningen bär pekaren (9.2 H)', () => {
     expect(await senaste(aD, 'L1')).toMatchObject({
       till: 'levererad', registrerad_av: 'system', mottagare: 'Styrgruppen', mottagare_person_id: anna, mottagare_ar_styrgruppen: false,
     });
+  });
+
+  it('H4 samtidigt: en person som raderas medan överlämningen skrivs ger händelsen tom pekare, och varken överlämningen eller raderingen stoppas', async () => {
+    interface Vag { namn: string; handling: boolean; till: string; forbered: (a: Avtal) => Promise<void>; anrop: (a: Avtal) => Promise<Svar> }
+    const vagar: Vag[] = [
+      { namn: 'bekrafta_statusbyte', handling: true, till: 'levererad',
+        forbered: async (a) => { await paborja(a, 'L1'); },
+        anrop: (a) => act(vart.user.token, vart.id, 'bekrafta_statusbyte',
+          { contract_id: a.contractId, leverabel_kod: 'L1', utfall: 'bekraftad', handling: mejl('L1') }) },
+      { namn: 'godkann_leverabel', handling: false, till: 'godkand',
+        forbered: async (a) => { await paborja(a, 'L1'); await overlamna(a, 'L1'); },
+        anrop: (a) => act(vart.user.token, vart.id, 'godkann_leverabel', { contract_id: a.contractId, leverabel_kod: 'L1', kanal: 'mejl' }) },
+      { namn: 'registrera_rutinstatus', handling: true, till: 'levererad',
+        forbered: async (a) => {
+          await withTenantTransaction(vart.user.userId, vart.id, (c) => upsertSvepvarden(c, vart.id, a.contractId, [{
+            nyckel: 'troskellarm', kalla: 'redovisning',
+            varde: { trosklar: { procent: 5, golv_ore: 0, golv_timmar: 0, dagar: 5 }, larm: [], utan_egen_ram: [] },
+          }]));
+          await paborja(a, 'L1');
+        },
+        anrop: (a) => act(vart.agent, vart.id, 'registrera_rutinstatus', {
+          contract_id: a.contractId, leverabel_kod: 'L1',
+          kallhandelse: { typ: 'transmittal', handling: mejl('L1'), handelse_datum: '2026-09-12' },
+        }) },
+    ];
+    /** Ett eget avtal vars godkännare är en egen person, kopplad, med leverabeln redo för vägen. */
+    const uppstallning = async (vag: Vag, fall: string): Promise<{ a: Avtal; hedda: string }> => {
+      const hedda = await person(vart, org, `Hedda ${vag.namn} ${fall}`, `hedda.${fall}.${vag.namn}@overlamning.example`);
+      const a = await avtal(vart, `Projekt H4${fall} ${vag.namn}`);
+      await roll(vart, hedda, a.contractId, 'approver');
+      await ok(vart, 'koppla_godkannare', { contract_id: a.contractId, godkannare_person_id: hedda });
+      await vag.forbered(a);
+      return { a, hedda };
+    };
+    const granska = async (vag: Vag, fall: string, a: Avtal, hedda: string, svar: Svar): Promise<void> => {
+      const etikett = `${vag.namn} (${fall})`;
+      expect(svar.status, `${etikett}: ${JSON.stringify(svar.body)}`).toBe(200);
+      expect(await status(a, 'L1'), etikett).toBe(vag.till);
+      expect(await senaste(a, 'L1'), etikett).toMatchObject({
+        till: vag.till, mottagare: 'Styrgruppen', mottagare_person_id: null, mottagare_ar_styrgruppen: false,
+      });
+      expect(await pekare(vart.id, a.contractId), etikett).toEqual(TOMMA_PEKARE);
+      expect(await withAdmin(async (db) => (await db.query(
+        'SELECT id FROM crm.people WHERE company_id = $1 AND id = $2', [vart.id, hedda])).rows), etikett).toEqual([]);
+    };
+    const radera = (db: pg.Client, hedda: string) =>
+      db.query('DELETE FROM crm.people WHERE company_id = $1 AND id = $2', [vart.id, hedda]);
+
+    for (const vag of vagar) {
+      // (a) Raderingen först: den håller personen och avtalets rad när överlämningen kommer.
+      {
+        const { a, hedda } = await uppstallning(vag, 'a');
+        const radering = await oppen();
+        await radera(radering.db, hedda);
+        const { svar } = await medanOppen(radering, () => vag.anrop(a));
+        await granska(vag, 'a', a, hedda, svar);
+      }
+      // (b) Överlämningen först: den håller avtalets rad när raderingen kommer, och
+      // raderingen väntar på den raden (nyckelns ON DELETE SET NULL). En handling med
+      // samma nyckel, inlagd men inte incheckad, håller överlämningen kvar efter
+      // avtalslåset (uppdrag_referens_uk) tills provet släpper den.
+      if (vag.handling) {
+        const { a, hedda } = await uppstallning(vag, 'b');
+        const handling = await oppen();
+        await handling.db.query(
+          `INSERT INTO uppdrag_referens (company_id, contract_id, sort, extern_id, extern_nyckel, extern_kalla)
+           VALUES ($1, $2, 'mejl', 'overlamning-L1@nvr.se', 'rfc822#message-id', 'gmail:locollabs')`, [vart.id, a.contractId]);
+        const radering = await oppen();
+        let klar = false;
+        let raderingsfel: unknown = null;
+        try {
+          const pagaende = Promise.resolve(vag.anrop(a)).finally(() => { klar = true; });
+          expect(await lasvantan({ utom: [handling.pid, radering.pid] }, () => klar), `${vag.namn}: överlämningen ska vänta på handlingen`)
+            .toBe(true);
+          const raderad = radera(radering.db, hedda).then(() => undefined, (err: unknown) => { raderingsfel = err; });
+          expect(await lasvantan({ pid: radering.pid }, () => false), `${vag.namn}: raderingen ska vänta på avtalets rad`).toBe(true);
+          await handling.avsluta('ROLLBACK');
+          const svar = await pagaende;
+          await raderad;
+          await radering.avsluta('COMMIT');
+          expect(raderingsfel, `${vag.namn}: raderingen`).toBeNull();
+          await granska(vag, 'b', a, hedda, svar);
+        } finally {
+          await handling.avsluta('ROLLBACK');
+          await radering.avsluta('ROLLBACK');
+        }
+      }
+    }
   });
 });
 
