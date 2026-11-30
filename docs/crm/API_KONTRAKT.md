@@ -179,6 +179,20 @@ inte över och redovisas i `kept_human_fields`. En status `done` eller
 inte skrev status före den här regeln. Övriga fält följer källan, och
 ingenting fryser hela löftet.
 
+**10. Ett ärendelöftes löftestid är ärendets skapad-datum.**
+
+För ett löfte ur ärendeplattformen (`source_system` `linear`) skickar
+avsändaren ärendets skapad-datum, annars dess uppdaterad-datum, med
+klockslaget 09:00 UTC som `occurred_at`; ärendet bär ingen egen tid för när
+löftet gavs. David godtog 2026-10-16 skapad-datumet som löftestid, märkt
+«ärendet skapat» (FR-2, PRD fråga 9; crm 5.3). Vyn visar därför dagen under
+Lovat med märket «ärendet skapat» i åtagandevyn, i tråden och på Idag, så
+länge löftesdagens ursprung är synken eller dagen saknar ursprungsrad. En
+löftesdag som en människa rättat eller som AI:t skrivit visas utan märket, och
+en dag som en människa rättat skriver synken inte över (*Människan vinner*).
+Registreringstiden är `created_at` och blandas inte in. Kontraktets form
+ändras inte: samma fält, samma svar.
+
 ## Svaret
 
 ```jsonc

@@ -153,6 +153,38 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-30 — Story 5.3 (crm): ärendelöftenas löftestid enligt Davids besked (FR-2):**
+  David svarade *Ja* 2026-10-16 (PRD fråga 9): ärendets skapad-datum godtas
+  som löftestid, märkt «ärendet skapat». Idags löfteskort visar nu märket
+  genom samma `lovatVarde` som åtagandevyn och tråden, med löftesdagens eget
+  ursprung ur den `getEventFields`-läsning som Idag redan gjorde
+  (`server/src/http/view/routes.ts`: ett uttryck i löfteskortets rad och två
+  kommentarer). Funktionen har nu exakt tre anrop, ett per yta, och märkets
+  markup står bara i dess return-rad. Ingen migration, ingen ny åtgärd, ingen
+  ny rutt, ingen ny CSS-klass och ingen ny läsning mot databasen. Beslutet
+  står som regel 10 under *De fyra reglerna* i `docs/crm/API_KONTRAKT.md`
+  (kontraktets form oförändrad: samma fält, samma svar), och stycket om märket
+  i `docs/MCP_ACTIONS.md` (*Löftets tre tider*) nämner nu Idag och beskedet.
+  Regel 10 säger att synken inte skriver över en dag som en människa rättat,
+  inte en dag som AI:t skrivit, eftersom `guardHumanFields` bara skyddar
+  ursprunget `human`. Grenen «Lovat okänd» (kriterium 2) byggs inte, eftersom
+  David svarade ja. Idags ankarrad i `kl42Kallrader`
+  (`server/test/crm-views.test.ts`) godtar märket efter dagen; facitlistorna
+  är oförändrade. Nytt prov `server/test/crm-issue-commitment-time.test.ts`,
+  fjorton fall: I1–I7 (Idags löfteskort: synkens dag och en dag utan
+  ursprungsrad bär märket; Davids rättade dag, AI:ts dag, mailet, handvägen
+  och kalendern bär det inte; avsnittets helhet), Y1–Y3 (samma utfall i
+  åtagandevyn, tråden och på Idag), H1 (källsystemen ur CHECK-villkoret, vart
+  och ett med en fixtur), N1 (negativ kontroll med tre planteringar) och
+  D1–D2 (regeln i kontraktet och stycket i åtgärdsdokumentet). Körda i
+  sessionen mot testdatabasen: rött före och grönt efter per uppgift
+  (berättelsens Debug Log), typkontrollen ren, och hela sviten efter sista
+  ändringen, i sex delkörningar efter filnamnens begynnelsebokstav eftersom en
+  körning högst får ta tio minuter: 239 filer, 238 gröna och 1 överhoppad
+  (`zz-tillfallig-rollvy.test.ts` ur 9.1), 5009 gröna fall och 1 överhoppat.
+  Inte kört: `npm run build` (ligger utanför byggarens kommandon; kedjan
+  bygger), drift och allt skarpt. Inget nytt står rött utanför repot: ingen
+  ny rutt, och adresskontraktet är oförändrat.
 - **2026-11-30 — Story 9.1 (crm): en person kopplas till ett uppdrag med en roll (FR-42, A-6:s CRM-halva):**
   Migration `0103_crm_contract_roles.sql` (additiv): tabellen
   `crm.contract_roles` (ÄGD; primärnyckel på bolag, person, uppdrag och roll;

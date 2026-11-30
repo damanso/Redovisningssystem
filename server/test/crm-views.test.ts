@@ -2327,7 +2327,8 @@ describe('4.2 källan på varje rad (story 4.2)', () => {
     // Husets tabellrendering lägger till roll och etikett i cellens öppningstagg.
     const omgivning = yta === 'traden' ? /<div class="thread__src">([\s\S]*?)<\/div>/g
       : yta === 'atagandevyn' ? /<td class="muted"[^>]*>([\s\S]*?)<\/td>/g
-        : / · Lovat 2026-09-02 via ([\s\S]*?)<\/span><\/p>/g;
+        // Ärendelöftet C3 bär märket «ärendet skapat» på Idag sedan 5.3; källraden efter «via» är densamma.
+        : / · Lovat 2026-09-02(?: <span class="muted">ärendet skapat<\/span>)? via ([\s\S]*?)<\/span><\/p>/g;
     return [...sida.matchAll(omgivning)].map((m) => m[1]!);
   }
   const kl42Antal = (sida: string, yta: Kl42Yta, facit: string) =>
