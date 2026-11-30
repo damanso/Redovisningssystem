@@ -117,7 +117,8 @@ describe('link_voucher — baklänkning utan ny bokföring', () => {
 
   it('lönebesked kan baklänkas och får utbetalningsdatum från verifikatet', async () => {
     const emp = await api.post(`${co()}/actions/create_employee`).set(auth()).send({ name: 'David', monthly_salary_ore: 5_650_000, tax_rate: 23 });
-    const slip = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2025-06', payment_date: '2025-06-25' });
+    // Story 4.1: 2025 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+    const slip = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2025-06', payment_date: '2025-06-25', tax_ore: 1_299_500 });
     const voucherId = await postManualVoucher('2025-06-25', '[SIE A300] Lön juni', [
       { account_number: 7010, debit_ore: Number(slip.body.result.net_ore) },
       { account_number: 1930, credit_ore: Number(slip.body.result.net_ore) },

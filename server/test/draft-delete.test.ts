@@ -77,7 +77,8 @@ async function createDraft(kind: Kind): Promise<string> {
     // En ny anställd per lönebesked: payslips_period_uk (0023) gäller per anställd och period.
     const emp = await api.post(`${co()}/actions/create_employee`).set(auth()).send({ name: 'Anna', monthly_salary_ore: 3_000_000 });
     expect(emp.status, JSON.stringify(emp.body)).toBe(200);
-    res = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2025-05' });
+    // Story 4.1: 2025 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+    res = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2025-05', tax_ore: 900_000 });
   }
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   return res.body.result.id;
@@ -163,7 +164,8 @@ describe('delete_draft_invoice', () => {
     expect(delSupp.status, JSON.stringify(delSupp.body)).toBe(200);
 
     const emp = await api.post(`${co()}/actions/create_employee`).set(auth()).send({ name: 'Anna', monthly_salary_ore: 3_000_000 });
-    const slip = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2025-05' });
+    // Story 4.1: 2025 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+    const slip = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2025-05', tax_ore: 900_000 });
     const delSlip = await api.post(`${co()}/actions/delete_draft_payslip`).set(auth()).send({ payslip_id: slip.body.result.id });
     expect(delSlip.status, JSON.stringify(delSlip.body)).toBe(200);
   });

@@ -2702,7 +2702,7 @@ export const ACTIONS: readonly ActionDef<never>[] = [
     title: 'Skapa lönebesked (utkast)',
     sensitivity: 'write',
     // tax_ore = manuell jämkning; utelämnad slås skatten upp i tabell 30 för
-    // utbetalningsårets tabell (platt tax_rate som fallback utanför intervallet).
+    // utbetalningsårets tabell, och ett år utan tabell ger 400 tax_table_missing (Story 4.1).
     // payment_date default: den 25:e i perioden med svensk bankdagsregel.
     // Semesterersättning: include_vacation_pay → 12 %, vacation_pay_ore → eget belopp.
     inputSchema: z.object({

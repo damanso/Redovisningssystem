@@ -1,11 +1,11 @@
 // Fas A14 + K1: lön & HR. Anställda + lönebesked. En lönekörning beräknar
 // brutto, preliminärskatt och arbetsgivaravgifter, och bokför. Skatten slås
-// primärt upp i Skatteverkets tabell 30 (årsversionerad, se domain/taxTable30);
-// den anställdas platta tax_rate är fallback utanför tabellintervallet, och en
+// upp i Skatteverkets tabell 30 (årsversionerad, se domain/taxTable30); ett år
+// utan tabell ger ett fel i stället för en reservberäkning (Story 4.1), och en
 // manuell jämkning per lönebesked går alltid före. Belopp i heltal ören.
 import type { PoolClient } from 'pg';
 import { bankDayOnOrBefore, defaultPaymentDate } from '../domain/bankdays.js';
-import { historicalTaxOre, table30TaxOre } from '../domain/taxTable30.js';
+import { hasTaxTable, historicalTaxOre, table30TaxOre } from '../domain/taxTable30.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
 import { resolveFiscalYearForDate } from './accounting/fiscalYears.js';
 import { postVoucher, type VoucherLineInput } from './accounting/vouchers.js';
@@ -86,26 +86,44 @@ export function computePayroll(grossOre: number, taxRatePercent: number): {
   return { gross_ore: grossOre, tax_ore: tax, net_ore: net, employer_contribution_ore: employer };
 }
 
-export type TaxSource = 'flat_rate' | 'table30' | 'manual' | 'historical';
+export type TaxSource = 'table30' | 'manual' | 'historical';
 
 /**
- * Preliminärskatt för ett lönebesked, i prioritetsordning:
+ * Preliminärskatt för ett lönebesked utan manuell jämkning. Exakt tre utgångar:
  *   1. Historiskt faktiskt avdrag för perioden (Tillägg 1: perioder som
  *      betalades med ett äldre års tabellvärde ska spegla vad som hände —
  *      bank + huvudbok — och aldrig räknas om retroaktivt).
  *   2. Tabell 30 för utbetalningsårets tabell.
- *   3. Den anställdas platta sats (fallback utanför tabellintervallet).
+ *   3. Ett BadRequestError: tax_table_missing när året saknar tabell och
+ *      tax_table_no_row när beloppet saknar rad i årets tabell.
+ * Ett år utan tabell får aldrig en reservberäkning (FR-16, Story 4.1); vägen
+ * för det året är jämkningen (tax_ore), som anroparen prövar före funktionen.
  */
 export function computePayslipTax(
-  grossOre: number, year: number, fallbackRatePercent: number, period?: string,
+  grossOre: number, year: number, period?: string,
 ): { tax_ore: number; tax_source: TaxSource } {
   if (period !== undefined) {
     const historical = historicalTaxOre(period, grossOre);
     if (historical !== null) return { tax_ore: historical, tax_source: 'historical' };
   }
+  if (!hasTaxTable(year)) {
+    throw new BadRequestError(
+      'tax_table_missing',
+      `Skattetabell 30 för ${year} finns inte i systemet. Ange skatten som jämkning (tax_ore) eller lägg in årets tabell.`,
+      { year, table: 30 },
+    );
+  }
   const tableTax = table30TaxOre(year, grossOre);
-  if (tableTax !== null) return { tax_ore: tableTax, tax_source: 'table30' };
-  return { tax_ore: Math.round((grossOre * fallbackRatePercent) / 100), tax_source: 'flat_rate' };
+  if (tableTax === null) {
+    // Samma avrundning till hela kronor som tabellen gör.
+    const grossKr = Math.round(grossOre / 100);
+    throw new BadRequestError(
+      'tax_table_no_row',
+      `Skattetabell 30 för ${year} har ingen rad för ${grossKr} kr.`,
+      { year, gross_kr: grossKr },
+    );
+  }
+  return { tax_ore: tableTax, tax_source: 'table30' };
 }
 
 export async function createEmployee(
@@ -160,8 +178,8 @@ export async function setEmployeeActive(
  *   eller ett eget kronbelopp via vacation_pay_ore. Skattepliktig — höjer
  *   underlaget för både skatt och arbetsgivaravgift.
  * - Skatten: manuell jämkning (tax_ore) > tabell 30 för utbetalningsårets
- *   tabell > platt sats. Pension är förberedd i datamodellen men avstängd
- *   (beslut 2026-06-30) — ingen beräkning görs.
+ *   tabell > fel om året saknar tabell. Pension är förberedd i datamodellen
+ *   men avstängd (beslut 2026-06-30) — ingen beräkning görs.
  */
 export async function createPayslip(
   client: PoolClient, companyId: string, userId: string,
@@ -188,7 +206,7 @@ export async function createPayslip(
     taxOre = input.tax_ore;
     taxSource = 'manual';
   } else {
-    ({ tax_ore: taxOre, tax_source: taxSource } = computePayslipTax(gross, year, emp.rows[0].tax_rate, input.period));
+    ({ tax_ore: taxOre, tax_source: taxSource } = computePayslipTax(gross, year, input.period));
   }
   if (taxOre > gross) throw new BadRequestError('invalid_tax', 'skatten kan inte överstiga bruttolönen');
   const net = gross - taxOre;
@@ -213,9 +231,11 @@ export async function createPayslip(
  * K1-migrering (inkl. Tillägg 1): räknar om preliminärskatten på OBOKADE
  * utkast. Två regler: perioder med dokumenterat historiskt avdrag (2026-03…06:
  * 13 360 på 56 500 — vad som faktiskt betalades enligt bank + huvudbok) sätts
- * till de värdena; övriga får tabell 30 för utbetalningsåret (platt sats som
- * fallback). Idempotent — säker att köra flera gånger. Bokförda/annullerade
- * poster och manuella jämkningar rörs aldrig. Returnerar ändrade rader.
+ * till de värdena; övriga får tabell 30 för utbetalningsåret. Ett utkast vars
+ * år saknar tabell fäller hela körningen med tax_table_missing och
+ * transaktionen rullas tillbaka — ingen rad hoppas över tyst (Story 4.1).
+ * Idempotent — säker att köra flera gånger. Bokförda/annullerade poster och
+ * manuella jämkningar rörs aldrig. Returnerar ändrade rader.
  */
 export async function recalculateDraftPayslips(
   client: PoolClient, companyId: string, userId: string,
@@ -237,7 +257,7 @@ export async function recalculateDraftPayslips(
     const gross = Number(row.gross_ore);
     const oldTax = Number(row.tax_ore);
     const year = Number((row.payment_date ?? row.period).slice(0, 4));
-    const c = computePayslipTax(gross, year, row.tax_rate, row.period);
+    const c = computePayslipTax(gross, year, row.period);
     if (c.tax_ore === oldTax && c.tax_source === row.tax_source) continue;
     await client.query(
       'UPDATE payslips SET tax_ore = $3, net_ore = $4, tax_source = $5 WHERE id = $1 AND company_id = $2',

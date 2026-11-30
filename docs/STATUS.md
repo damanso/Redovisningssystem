@@ -153,6 +153,36 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-30 (Story 4.1, hela tabell 30 kolumn 1 för tabellåret 2026, FR-16):**
+  - **Ändrat:** hela kolumn 1 ur Skatteverkets källfil som data i
+    `server/src/domain/taxTable30.ts`, med `taxTable` för proven.
+    `computePayslipTax` ger `tax_table_missing` för ett år utan tabell och
+    `tax_table_no_row` för ett belopp utan rad. Den platta satsen är borttagen
+    ur funktionen och dess signatur. Åtgärdens kommentar, MCP-dokumentationen
+    och K1-raderna i ACCEPTANS och README beskriver beteendet.
+  - **Prov:** F1–F6 och M1–M5 i `server/test/payroll-tax.test.ts`.
+    Historikens anrop följer signaturen; de åtta fixturfilerna anger skatten
+    som jämkning för år utan tabell, med samma belopp som tidigare.
+  - **Körning:** typkontroll mot signaturen före ändringen gav väntade
+    TS2345/TS2554; med den nya signaturen gick `npm run typecheck` igenom
+    med exit 0. Testkörningarna kunde inte nå den stående testdatabasen:
+    sandlådan gav `connect EPERM 127.0.0.1:5433` i globalSetup före testfallen.
+    Grönt för testfallen är därför inte verifierat i denna session;
+    kedjan kör typkontroll och hela sviten efter bygget. Körningsbeläggen
+    står i berättelsens Dev Agent Record.
+  - **Baslinjen:** enligt provvaktens körning `f76729e493ac` (2026-10-21)
+    stod continuityvakt på KUNDE_INTE och portfoljenheter och crmintag på RÖD.
+    Bygget ändrar inget som de mäter; deras nuvarande läge har inte lästs.
+  - **Driftnot:** ett obokat utkast för ett år utan tabell som inte är
+    jämkat fäller `recalculate_draft_payslips` med `tax_table_missing`.
+    Det ska då jämkas eller makuleras. Bokförda lönebesked rörs inte.
+  - **Källfil:** oförändrad i `server/test/fixtures/skatteverket/`, med
+    adress och sha256 i `KALLA.md`. Ingen hämtning görs av bygget.
+  - **Formspråk:** den befintliga lönevyn har lästs tillsammans med husets
+    tokens, Public Sans, IBM Plex Mono och synlig fokusmarkering. Berättelsen
+    ändrar beräkningen genom samma åtgärdslager; vyns befintliga tabeller,
+    tomma lägen och felnotiser bär resultatet.
+
 - **2026-11-30 — Story 5.3 (crm): ärendelöftenas löftestid enligt Davids besked (FR-2):**
   David svarade *Ja* 2026-10-16 (PRD fråga 9): ärendets skapad-datum godtas
   som löftestid, märkt «ärendet skapat». Idags löfteskort visar nu märket

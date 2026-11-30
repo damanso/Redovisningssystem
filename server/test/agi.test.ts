@@ -11,8 +11,9 @@ let companyId: string;
 const auth = () => ({ Authorization: `Bearer ${user.token}` });
 const co = () => `/api/companies/${companyId}`;
 
-async function payslip(employeeId: string, period: string) {
-  const res = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: employeeId, period });
+// Story 4.1: 2024 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+async function payslip(employeeId: string, period: string, taxOre: number) {
+  const res = await api.post(`${co()}/actions/create_payslip`).set(auth()).send({ employee_id: employeeId, period, tax_ore: taxOre });
   expect(res.status, JSON.stringify(res.body)).toBe(200);
 }
 
@@ -26,8 +27,8 @@ beforeAll(async () => {
   const b = await api.post(`${co()}/actions/create_employee`).set(auth()).send({
     name: 'Bertil Bagare', personnummer: '19750101-1234', monthly_salary_ore: 2000000, tax_rate: 30,
   });
-  await payslip(a.body.result.id, '2024-01');
-  await payslip(b.body.result.id, '2024-01');
+  await payslip(a.body.result.id, '2024-01', 900000);
+  await payslip(b.body.result.id, '2024-01', 600000);
 });
 
 async function agi(period = '2024-01') {
@@ -86,7 +87,8 @@ describe('AGI-XML', () => {
     const emp = await api.post(`/api/companies/${noorg}/actions/create_employee`).set(auth()).send({
       name: 'X', personnummer: '198202252386', monthly_salary_ore: 1000000, tax_rate: 30,
     });
-    await api.post(`/api/companies/${noorg}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2024-01' });
+    // Story 4.1: 2024 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+    await api.post(`/api/companies/${noorg}/actions/create_payslip`).set(auth()).send({ employee_id: emp.body.result.id, period: '2024-01', tax_ore: 300000 });
     const r1 = await api.post(`/api/companies/${noorg}/actions/generate_agi_file`).set(auth()).send({ period: '2024-01' });
     expect(r1.status).toBe(400);
     expect(JSON.stringify(r1.body)).toContain('missing_org_number');
@@ -95,7 +97,8 @@ describe('AGI-XML', () => {
     const c2 = await createCompany(user.token, 'AGI2 AB');
     await api.patch(`/api/companies/${c2}`).set(auth()).send({ org_number: '5560269986' });
     const emp2 = await api.post(`/api/companies/${c2}/actions/create_employee`).set(auth()).send({ name: 'Utan pnr', monthly_salary_ore: 1000000, tax_rate: 30 });
-    await api.post(`/api/companies/${c2}/actions/create_payslip`).set(auth()).send({ employee_id: emp2.body.result.id, period: '2024-01' });
+    // Story 4.1: 2024 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+    await api.post(`/api/companies/${c2}/actions/create_payslip`).set(auth()).send({ employee_id: emp2.body.result.id, period: '2024-01', tax_ore: 300000 });
     const r2 = await api.post(`/api/companies/${c2}/actions/generate_agi_file`).set(auth()).send({ period: '2024-01' });
     expect(r2.status).toBe(400);
     expect(JSON.stringify(r2.body)).toContain('missing_personnummer');
@@ -120,7 +123,8 @@ describe('AGI-avrundning: HU stämmer mot summan av IU (grindfynd)', () => {
       const e = await api.post(`${c()}/actions/create_employee`).set(a()).send({
         name: namn, personnummer: '198202252386', monthly_salary_ore: 41833, tax_rate: 30,
       });
-      await api.post(`${c()}/actions/create_payslip`).set(a()).send({ employee_id: e.body.result.id, period: '2024-03' });
+      // Story 4.1: 2024 har ingen tabell 30 i koden, så skatten anges som jämkning (samma belopp som den platta satsen gav)
+      await api.post(`${c()}/actions/create_payslip`).set(a()).send({ employee_id: e.body.result.id, period: '2024-03', tax_ore: 12550 });
     }
   });
 
