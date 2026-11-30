@@ -23,6 +23,7 @@ import {
 } from '../lib/rutinregel.js';
 import { createApproval } from './approvals.js';
 import { writeAudit } from './auditService.js';
+import { mottagarpekare } from './uppdragGodkannare.js';
 import type { Actor } from '../http/middleware/authenticate.js';
 
 /** De två registrerade utfallen. Ett fritt statusfält vore en andra skrivväg. */
@@ -182,12 +183,16 @@ export async function bekraftaStatusbyte(
   // `withTenantTransaction`). Tabellen har SELECT + INSERT för rollen `app` och
   // ingenting annat (0068): raden går inte att skriva om i efterhand.
   const till = TILL_STATUS[input.utfall];
+  // Story 9.2 (FR-42): mottagarens person ur avtalets pekare, en härledning för alla tre vägar.
+  const pekare = await mottagarpekare(client, companyId, input.contract_id, mottagare);
   const handelse = await client.query<Handelserad>(
     `INSERT INTO uppdrag_leverabel_handelse
-       (company_id, contract_id, leverabel_id, fran, till, bekraftat_av, bekraftat_nar, revision, mottagare, referens_id)
-     VALUES ($1, $2, $3, $4, $5, $6, now(), $7, $8, $9)
+       (company_id, contract_id, leverabel_id, fran, till, bekraftat_av, bekraftat_nar, revision, mottagare, referens_id,
+        mottagare_person_id, mottagare_ar_styrgruppen)
+     VALUES ($1, $2, $3, $4, $5, $6, now(), $7, $8, $9, $10, $11)
      RETURNING id, revision, mottagare, referens_id, bekraftat_av, bekraftat_nar::text`,
-    [companyId, input.contract_id, leverabel.id, FRAN_STATUS, till, userId, revision, mottagare, referensId],
+    [companyId, input.contract_id, leverabel.id, FRAN_STATUS, till, userId, revision, mottagare, referensId,
+      pekare.mottagare_person_id, pekare.mottagare_ar_styrgruppen],
   );
 
   await client.query(
@@ -356,16 +361,17 @@ async function flyttaLeverabel(
   // ingenting annat (0068): raden går inte att skriva om i efterhand. Är
   // uppdraget avslutat fäller 0068:s `vagrar_skrivning_pa_avslutat()` redan den
   // här INSERT:en (409 `rule_violation`) — regeln kopieras inte hit.
+  const pekare = await mottagarpekare(client, companyId, input.contract_id, mottagare);
   const handelse = await client.query<Handelserad & { kanal: string | null; notering: string | null }>(
     `INSERT INTO uppdrag_leverabel_handelse
        (company_id, contract_id, leverabel_id, fran, till, bekraftat_av, bekraftat_nar,
-        revision, mottagare, kanal, notering)
-     VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::date::timestamptz, now()), NULL, $8, $9, $10)
+        revision, mottagare, kanal, notering, mottagare_person_id, mottagare_ar_styrgruppen)
+     VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::date::timestamptz, now()), NULL, $8, $9, $10, $11, $12)
      RETURNING id, revision, mottagare, referens_id, bekraftat_av, bekraftat_nar::text, kanal, notering`,
     [
       companyId, input.contract_id, leverabel.id, steg.fran, steg.till, userId,
       input.nar ?? null, mottagare, steg.arOverlamning ? input.kanal ?? null : null,
-      input.notering ?? null,
+      input.notering ?? null, pekare.mottagare_person_id, pekare.mottagare_ar_styrgruppen,
     ],
   );
 
@@ -715,6 +721,7 @@ async function skrivKallhandelse(
     revision = Number(nasta.rows[0]!.nasta);
   }
   const arGodkannande = kallhandelse.typ === 'godkannande';
+  const pekare = await mottagarpekare(client, companyId, contractId, steg.mottagare);
 
   // (3) Händelsen. `bekraftat_nar` är källhändelsens dag — faktureringsflödet
   // läser godkännandets dag där — och registreringens tid står i `created_at`.
@@ -724,14 +731,16 @@ async function skrivKallhandelse(
   }>(
     `INSERT INTO uppdrag_leverabel_handelse
        (company_id, contract_id, leverabel_id, fran, till, registrerad_av, bekraftat_av, bekraftat_nar,
-        revision, mottagare, kanal, notering, referens_id, kallhandelse_typ, kallhandelse_ref, kallhandelse_aktor)
-     VALUES ($1, $2, $3, $4, $5, $14, $15, $6::date::timestamptz, $7, $8, $9, NULL, $10, $11, $12, $13)
+        revision, mottagare, kanal, notering, referens_id, kallhandelse_typ, kallhandelse_ref, kallhandelse_aktor,
+        mottagare_person_id, mottagare_ar_styrgruppen)
+     VALUES ($1, $2, $3, $4, $5, $14, $15, $6::date::timestamptz, $7, $8, $9, NULL, $10, $11, $12, $13, $16, $17)
      RETURNING id, revision, mottagare, referens_id, kallhandelse_aktor`,
     [
       companyId, contractId, leverabel.id, steg.fran, steg.till, kallhandelse.handelse_datum, revision, steg.mottagare,
       arGodkannande ? kallhandelse.kanal : null, referensId, kallhandelse.typ, kallhandelsensNyckel(kallhandelse.handling),
       arGodkannande ? kallhandelse.godkand_av.trim() : null,
       registrering.av, registrering.av === 'manniska' ? registrering.userId : null,
+      pekare.mottagare_person_id, pekare.mottagare_ar_styrgruppen,
     ],
   );
 

@@ -732,8 +732,9 @@ describe('LV8 registret genom MCP och tjänsten', () => {
   });
 
   it('LV8 b åtgärdens svar är tjänstens, utom lästiden', async () => {
+    // Åtgärden lägger godkännaren ovanpå tjänstens rad (crm 9.2); resten av raden är tjänstens.
     const utanLastid = (rader: readonly object[]) => rader.map((rad) => {
-      const { last_nar: _t, ...r } = rad as { last_nar?: unknown };
+      const { last_nar: _t, godkannare: _g, ...r } = rad as { last_nar?: unknown; godkannare?: unknown };
       return r;
     });
     const agent = await ok('las_leverabelregister', { contract_id: R.avtal }, companyId, R.agent) as unknown as Registerrad[];

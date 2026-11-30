@@ -59,7 +59,7 @@ import {
 } from '../services/contractExtraction.js';
 import { KontraktsdokumentindataSchema, importeraLeveranskontrakt, sattBaseline, skapaUppdrag } from '../services/uppdragImport.js';
 import { begarNyBedomning, sattBedomning, sattBedomningsankare, BEDOMNINGSLAGEN } from '../services/uppdragBedomning.js';
-import { lasLeverabelregister } from '../services/uppdragRegister.js';
+import { kopplaGodkannare, lasLeverabelregisterMedGodkannare } from '../services/uppdragGodkannare.js';
 import { lasKontraktsyta } from '../services/uppdragKontrakt.js';
 import { lasUppdragslage } from '../services/uppdragLage.js';
 import { registreraJa, registreraNej, avbojForslag, kompletteraForslag } from '../services/uppdragBeslut.js';
@@ -246,6 +246,29 @@ const RutinhandlingSchema = z
   .superRefine((h, ctx) => {
     const fel = referensFormFel(h.sort, kanonisktReferensId(h.sort, h.extern_id));
     if (fel) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['extern_id'], message: fel });
+  });
+
+/**
+ * Story 9.2 (FR-42): avtalets godkännare är en person eller styrgruppen, aldrig
+ * båda och aldrig ingen. MCP kräver type:"object" på toppnivån, därför ETT
+ * objekt med superRefine i stället för z.union (samma form som confirm_crm_value).
+ */
+const KopplaGodkannareSchema = z
+  .object({
+    contract_id: UuidSchema,
+    godkannare_person_id: UuidSchema.optional(),
+    godkannare_ar_styrgruppen: z.literal(true).optional(),
+    godkannare_eskalering_person_id: UuidSchema.optional(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if ([v.godkannare_person_id !== undefined, v.godkannare_ar_styrgruppen === true].filter(Boolean).length !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'ange exakt ett av godkannare_person_id och godkannare_ar_styrgruppen: true',
+        path: ['godkannare_person_id'],
+      });
+    }
   });
 
 // Registret. Varje action är en väldefinierad, schemavaliderad ingång mot
@@ -1919,7 +1942,9 @@ export const ACTIONS: readonly ActionDef<never>[] = [
   }),
   // -------------------------------------------------------------------------
   // Uppdragsytan S3.1: leverabelregistret läses. Importen (S1.2) fyllde
-  // `uppdrag_leverabel`, men ingen ingång kunde läsa den.
+  // `uppdrag_leverabel`, men ingen ingång kunde läsa den. Läsningen bär också
+  // godkännaren ur pekarna (crm 9.2), så att «vem godkänner leverabel X»
+  // besvaras ur systemet; vyn och registerkopian läser tjänsten utan den.
   // -------------------------------------------------------------------------
   def({
     name: 'las_leverabelregister',
@@ -1928,7 +1953,20 @@ export const ACTIONS: readonly ActionDef<never>[] = [
     // text tillbakaläst, ingenting flyttas och ingenting beslutas.
     sensitivity: 'read',
     inputSchema: z.object({ contract_id: UuidSchema }).strict(),
-    handler: (ctx, i) => lasLeverabelregister(ctx.client, ctx.companyId, i as never),
+    handler: (ctx, i) => lasLeverabelregisterMedGodkannare(ctx.client, ctx.companyId, i as never),
+  }),
+  // Story 9.2 (FR-42, A-6): vem som godkänner är ett omdöme om avtalet, därför
+  // kravManniska och inte sensitive. En kö hade låtit en agent föreslå omdömet;
+  // spärren sitter i executeAction, så REST, MCP och vyn omfattas alla tre.
+  // Rollregeln prövas i tjänsten. Importen skriver bara texten och nollar
+  // pekarna när texten ändras.
+  def({
+    name: 'koppla_godkannare',
+    title: 'Koppla uppdragets godkännare till personer med en roll i uppdraget',
+    sensitivity: 'write',
+    kravManniska: true,
+    inputSchema: KopplaGodkannareSchema,
+    handler: (ctx, i) => kopplaGodkannare(ctx.client, ctx.companyId, ctx.userId, i as never),
   }),
   // -------------------------------------------------------------------------
   // Uppdragsytan S5.1: scopesignalen. Kontraktets egna fraser lyssnade efter i

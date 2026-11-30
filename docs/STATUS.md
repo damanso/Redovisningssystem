@@ -7,7 +7,7 @@
 
 ## Vad projektet är
 
-Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (223
+Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (224
 actions) som drivs av antingen **Claude Desktop via MCP** eller **REST-API:t**
 eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärder
 (bokföra, betala, låsa period) kräver alltid mänskligt godkännande i **Att göra**
@@ -152,6 +152,48 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
   i roten först — binärerna hamnar i ROT-`node_modules/.bin/`.
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
+
+- **2026-11-30 — Story 9.2 (crm): leverabelregistrets godkännare och mottagare pekar på personer (FR-42, A-6:s uppdragshalva):**
+  Migration `0104_uppdrag_personpekare.sql` (additiv): `contracts.godkannare_person_id`,
+  `godkannare_eskalering_person_id` och `godkannare_ar_styrgruppen` samt
+  `uppdrag_leverabel_handelse.mottagare_person_id` och `mottagare_ar_styrgruppen`,
+  med sammansatta nycklar mot `crm.people` och `ON DELETE SET NULL (<kolumnen>)`
+  och två CHECK-villkor (aldrig både person och styrgrupp). Textfälten står kvar
+  som historik. Händelsetabellen tillåter nu bara den UPDATE som nollar
+  `mottagare_person_id` (ny trigger, också för ägaren); 0068:s avslutstrigger
+  har bara INSERT och DELETE kvar. Skälet: `anonymizeParty` stänger kundens
+  projekt innan personerna raderas, och utan ändringen hade varje GDPR-radering
+  av en mottagare fällts. Avtalets pekare har en egen avslutsspärr som släpper
+  nollningen. Bokföringsgränsen täcker pekarna med en egen funktion och tre
+  triggrar (ett uppdrag pekar aldrig på en privat person), och B8 i
+  `crm-sfar.test.ts` räknar nu tre nycklar ut ur bokföringen och elva spärrar.
+  Ny tjänst `server/src/services/uppdragGodkannare.ts`: avtalets pekares enda
+  skrivväg (`kopplaGodkannare` med rollregeln, `nollstallGodkannarpekare`),
+  händelsens enda härledning (`mottagarpekare`, i de tre INSERT-satserna i
+  `uppdragStatus.ts`) och svaret (`godkannarsvar`). Ny åtgärd `koppla_godkannare`
+  (`write`, `kravManniska`); rubrikstyckets tal höjdes med ett till 224.
+  `sattBaseline` steg (g) nollar pekarna när godkännar- eller eskaleringstexten
+  ändras. `las_leverabelregister` bär `godkannare` på varje rad (kopplad med
+  personer och *sista ordet*, annars *ej kopplad till personer*); vyn och
+  registerkopian är oförändrade. Nytt avsnitt *Godkännaren och mottagaren pekar
+  på personer (crm 9.2)* i `docs/MCP_ACTIONS.md`. Nytt prov
+  `server/test/uppdragsytan-godkannare.test.ts`, 27 fall: M1–M7 och G1
+  (katalogen, idempotensen, villkoren, händelsetabellens trigger som ägare och
+  app, bokföringsgränsen, avslutsspärren, radering i ett avslutat uppdrag och
+  GDPR genom kön), K1–K9 (koppling, styrgruppen, eskaleringens roller,
+  rollregeln med ordagranna texter, schemat, människospärren, tenant-isolering
+  också rakt mot tabellen som app, negativ kontroll med planterat godtagande,
+  avslutat uppdrag), I1–I2 (importen), H1–H3 (de tre skrivvägarna för
+  händelsen), R1–R4 (svaret) och D1 (dokumentet). Grannprov ändrade i samma
+  ändring: B8, nyckellistan och 4.1-R4 i `uppdragsytan-register`, 4.1-B2 i
+  `uppdragsytan-leveranserna`, LV8 b i `uppdragsytan-lasvarde` och P16:s
+  importlistor i `uppdragsytan-undantag` (de två sista förutsåg berättelsen
+  inte; samma form som LV8 b respektive filens mönster för nya grannar). Körda i
+  sessionen mot testdatabasen: rött före och grönt efter per uppgift och
+  typkontrollen ren (berättelsens Debug Log); hela sviten efter sista ändringen:
+  se nästa stycke. Inte kört: `npm run build`, migrationen mot drift och allt
+  skarpt. Ingen ny rutt, och adresskontraktet är oförändrat. Nästa steg är 9.3:
+  kontroll (d) i Hermes dataprov.
 
 - **2026-11-30 — Story 5.3 (crm): ärendelöftenas löftestid enligt Davids besked (FR-2):**
   David svarade *Ja* 2026-10-16 (PRD fråga 9): ärendets skapad-datum godtas

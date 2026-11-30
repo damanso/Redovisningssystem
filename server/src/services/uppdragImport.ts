@@ -39,6 +39,7 @@ import { forslagsunderlag } from '../lib/forslagsunderlag.js';
 import { writeAudit } from './auditService.js';
 import { createApproval } from './approvals.js';
 import { createContract, getContractUsage, skrivBaselineversion } from './contracts.js';
+import { nollstallGodkannarpekare } from './uppdragGodkannare.js';
 import { koaRegisterkopia, skapaReferens } from './uppdragReferens.js';
 // Importcykeln uppdragImport → uppdragSvep → uppdragUndantag → approvalSummary →
 // uppdragImport är ofarlig i ESM så länge inget importerat namn läses på modulnivå.
@@ -670,6 +671,12 @@ export async function sattBaseline(
         WHERE id = $${update.values.length + 1} AND company_id = $${update.values.length + 2}`,
       [...update.values, input.contract_id, companyId],
     );
+    // Story 9.2 (FR-42): en ny godkännar- eller eskaleringstext nollar
+    // avtalets pekare i samma transaktion, så att en gammal pekare aldrig står
+    // bredvid en ny text. Det här är textens enda skrivväg.
+    if (avtal.godkannare !== partsfalt.godkannare || avtal.godkannare_eskalering !== partsfalt.godkannare_eskalering) {
+      await nollstallGodkannarpekare(client, companyId, userId, avtal.id);
+    }
   }
 
   // (h) Uppföljningsmåtten ur del 3 (Story 2.3, FR-19), i textens ordning.

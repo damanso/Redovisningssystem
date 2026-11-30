@@ -151,7 +151,7 @@ describe('leverabelregistret för det importerade kontraktet', () => {
     expect(rader.every((r) => r.contract_id === contractId)).toBe(true);
     for (const rad of rader) {
       expect(Object.keys(rad).sort()).toEqual([
-        'acceptanskriterium', 'contract_id', 'dagar_i_laget', 'kalla', 'klausul', 'kod', 'lage', 'last_nar',
+        'acceptanskriterium', 'contract_id', 'dagar_i_laget', 'godkannare', 'kalla', 'klausul', 'kod', 'lage', 'last_nar',
         'matt_lasvag', 'mottagare', 'namn', 'overlamnad', 'revision', 'status', 'uppfoljningsmatt', 'varde',
       ]);
     }
@@ -379,9 +379,10 @@ describe('Story 4.1: transmittalfälten i samma registerläsning', () => {
     const agent = await api.post(`${co()}/actions/las_leverabelregister`).set({ Authorization: `Bearer ${tok.body.token}` }).send({ contract_id: contractId });
     expect(agent.status, JSON.stringify(agent.body)).toBe(200);
     const direkt = await withTenantTransaction(user.userId, companyId, (c) => lasLeverabelregister(c, companyId, { contract_id: contractId }));
-    // Story 6.1: varje anrop har sin egen lästid, så den jämförs inte.
+    // Story 6.1: varje anrop har sin egen lästid, så den jämförs inte. Åtgärden
+    // lägger godkännaren ovanpå tjänstens rad (crm 9.2); resten av raden är tjänstens.
     const utanLastid = (rader: readonly object[]) => rader.map((rad) => {
-      const { last_nar: _t, ...r } = rad as { last_nar?: unknown };
+      const { last_nar: _t, godkannare: _g, ...r } = rad as { last_nar?: unknown; godkannare?: unknown };
       return r;
     });
     expect(utanLastid(agent.body.result)).toEqual(utanLastid(direkt));

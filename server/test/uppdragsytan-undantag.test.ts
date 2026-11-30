@@ -547,7 +547,12 @@ it('P16: importsökningen fångar planterad nätverksimport, och läsvägen anro
     // listor, så att läsvägens nätverksförbud följer med in i dem.
     '../src/lib/rutinregel.ts': [],
     '../src/services/uppdragStatus.ts': ['pg', 'zod', '../lib/errors.js', '../lib/validation.js', './uppdragReferens.js', '../lib/referens.js',
-      '../lib/rutinregel.js', './approvals.js', './auditService.js', '../http/middleware/authenticate.js'],
+      '../lib/rutinregel.js', './approvals.js', './auditService.js', './uppdragGodkannare.js', '../http/middleware/authenticate.js'],
+    // Story 9.2: händelsens mottagarpekare härleds i uppdragGodkannare, som också
+    // läser registret för svaret om godkännaren. De nya grannarna får egna listor,
+    // så att läsvägens nätverksförbud följer med in i dem.
+    '../src/services/uppdragGodkannare.ts': ['pg', '../lib/errors.js', '../lib/updateBuilder.js', './auditService.js', './uppdragRegister.js'],
+    '../src/services/uppdragRegister.ts': ['pg', 'node:crypto', '../lib/errors.js', '../lib/lasvarde.js', '../lib/registertomhet.js'],
     // Story 2.1: `delandringar` visar datumet med `visaDatum`. Den nya grannen
     // får en egen lista, så att läsvägens nätverksförbud följer med in i den.
     '../src/lib/uppdragsplan.ts': ['./leveranskontrakt.js'],

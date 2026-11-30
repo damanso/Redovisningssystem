@@ -3739,3 +3739,58 @@ I vyn visar personhuvudet på relationssidan *Roller i uppdrag*: en rad per
 koppling, «uppdrag · roll», med *Ta bort*, och *Koppla till uppdrag* med
 bolagets uppdrag och de fem rollerna. Pekarna i leverabelregistret och svaret
 på «vem godkänner leverabeln» kommer med berättelse 9.2.
+
+## Godkännaren och mottagaren pekar på personer (crm 9.2)
+
+`koppla_godkannare` kopplar uppdragets godkännare till verkliga personer med en
+roll i uppdraget (FR-42). Den tar `contract_id` och antingen
+`godkannare_person_id` eller `godkannare_ar_styrgruppen: true`, och valfritt
+`godkannare_eskalering_person_id`, med `.strict()`. Båda formerna samtidigt,
+ingen av dem, `godkannare_ar_styrgruppen: false`, en extra nyckel eller ett id
+som inte är en uuid ger 400 `validation_error`. Åtgärden är `write` med
+`kravManniska`: vem som godkänner är en människas omdöme om avtalet, så ett
+agent-token får 403 `human_required` och ingenting skrivs.
+
+Rollregeln gäller. Godkännaren är en person med rollen `approver` i uppdraget,
+eller styrgruppen som helhet, och då måste minst en person ha rollen
+`steering_group`. Eskaleringsgodkännaren, den med sista ordet, har `approver`
+eller `steering_group`. Rollerna kopplas först med `link_crm_person_contract`
+(crm 9.1). Ett brott ger 400 `rollregeln` med regeln `godkannare_saknar_roll`,
+`styrgruppen_saknas` eller `eskalering_saknar_roll` i `details`, och ingenting
+sparas. Varje anrop sätter avtalets hela läge, så en utelämnad eskalering nollar
+den gamla. Ett avslutat uppdrag ger 409 `rule_violation`, och en person eller
+ett avtal utanför bolaget ger 404. Svaret bär avtalets nya läge: `contract_id`,
+`godkannare_person_id`, `godkannare_eskalering_person_id` och
+`godkannare_ar_styrgruppen`. Auditraderna heter `uppdrag.godkannare_kopplad`
+och `uppdrag.godkannare_nollstalld`; de bär bara id och sanningsvärden, aldrig
+namn.
+
+`importera_leveranskontrakt` och `satt_baseline` skriver bara godkännarens text
+och har inga pekarfält. När godkännar- eller eskaleringstexten ändras vid
+godkännandet nollas pekarna och styrgruppsmarkeringen i samma transaktion, så
+att en gammal pekare aldrig står bredvid en ny text. Textfälten står kvar som
+historik.
+
+`bekrafta_statusbyte`, `godkann_leverabel` och rutinvägen
+(`registrera_rutinstatus`) skriver `mottagare_person_id` och
+`mottagare_ar_styrgruppen` på händelsen ur avtalets pekare när händelsens
+mottagartext är avtalets godkännartext. Anges en annan mottagare, eller saknar
+avtalet pekare, blir pekaren tom och texten skrivs som förut; överlämningen
+stoppas aldrig av en saknad pekare.
+
+`las_leverabelregister` bär fältet `godkannare` på varje rad, utanför radens
+`varde`. Ett kopplat avtal ger `{ kopplad: true, form, personer, eskalering }`,
+där `form` är `person` eller `styrgruppen`, `personer` har namn, roll och
+e-post (styrgruppens personer i namnordning) och eskaleringen är märkt *sista
+ordet*. En person som förlorat sin roll efter kopplingen står kvar med `roll:
+null`. Ett avtal utan pekare ger `{ kopplad: false, text, eskalering_text }`
+märkt *ej kopplad till personer*. Vyn och registerkopian läser registret som
+förut.
+
+GDPR-raderingen (`anonymize_party`) och varje annan radering av en person
+nollar pekarna genom nyckeln, också i ett avslutat uppdrag; rollkopplingen går
+genom kaskaden. Händelsetabellen förblir append-only och tillåter bara den
+uppdateringen. Ett uppdrag pekar aldrig på en privat person, och en utpekad
+person kan inte bli privat; databasens triggrar är spärren. Kontrollen (d) i
+dataprovet, som blir röd för en mottagare utan rollkoppling, kommer med
+berättelse 9.3.

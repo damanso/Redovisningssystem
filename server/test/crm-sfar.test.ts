@@ -531,7 +531,7 @@ describe('B bokföringsgränsen: en privat post når aldrig bokföringen', () =>
     expect(rad.rows[0]).toEqual({ sfar: 'privat', customer_id: null, status: 'prospect' });
   });
 
-  it('B8 strukturen: kundkopplingen och rollkopplingen är relationsdatans enda vägar in i bokföringen, båda bakom gränsen, och inget i bokföringen pekar ut', async () => {
+  it('B8 strukturen: kundkopplingen och rollkopplingen är relationsdatans enda vägar in i bokföringen, uppdragets tre personpekare bokföringens enda vägar ut, alla bakom gränsen', async () => {
     const fk = await withAdmin((admin) => admin.query<{ fran: string; tabell: string; till: string; mal: string; namn: string }>(
       `SELECT cn.nspname AS fran, c.relname AS tabell, fn.nspname AS till, f.relname AS mal, con.conname AS namn
        FROM pg_constraint con
@@ -539,13 +539,23 @@ describe('B bokföringsgränsen: en privat post når aldrig bokföringen', () =>
        JOIN pg_class f ON f.oid = con.confrelid JOIN pg_namespace fn ON fn.oid = f.relnamespace
        WHERE con.contype = 'f' AND cn.nspname <> fn.nspname
        ORDER BY 1, 2, 5`));
-    // Ingen tabell i bokföringen pekar in i relationsdatan.
-    expect(fk.rows.filter((r) => r.fran === 'public' && r.till === 'crm')).toEqual([]);
+    // Ur bokföringen pekar bara uppdragets tre personpekare in i relationsdatan
+    // (0104): avtalets godkännare och eskalering och händelsens mottagare. Ett
+    // uppdrag pekar aldrig på en privat person. Läggs en nyckel till fäller
+    // provet tills bokföringsgränsen täcker den också.
+    expect(fk.rows
+      .filter((r) => r.fran === 'public' && r.till === 'crm')
+      .map((r) => `${r.tabell}.${r.namn} -> ${r.mal}`))
+      .toEqual([
+        'contracts.contracts_godkannare_eskalering_person_fk -> people',
+        'contracts.contracts_godkannare_person_fk -> people',
+        'uppdrag_leverabel_handelse.uppdrag_leverabel_handelse_mottagare_person_fk -> people',
+      ]);
     // Ur relationsdatan pekar bara TVÅ nycklar på något annat än bolaget och
     // användarna: kundkopplingen (0087–0089) och rollkopplingen mot uppdraget
-    // (0103, där en privat person aldrig har en roll). Läggs en till — ett
-    // åtagande mot en faktura, en organisation mot en leverantör — fäller provet
-    // tills bokföringsgränsen täcker den också.
+    // (0103, där en privat person aldrig har en roll); 0104 lägger ingen till.
+    // Läggs en till — ett åtagande mot en faktura, en organisation mot en
+    // leverantör — fäller provet tills bokföringsgränsen täcker den också.
     expect(fk.rows
       .filter((r) => r.fran === 'crm' && r.till === 'public' && !['companies', 'users'].includes(r.mal))
       .map((r) => `${r.tabell}.${r.namn} -> ${r.mal}`))
@@ -560,11 +570,14 @@ describe('B bokföringsgränsen: en privat post når aldrig bokföringen', () =>
       'check:organizations_privat_utanfor_bokforingen_ck',
       'trigger:commitments_privat_utanfor_bokforingen',
       'trigger:contract_roles_privat_utanfor_bokforingen',
+      'trigger:contracts_pekare_privat_utanfor_bokforingen',
       'trigger:interactions_privat_utanfor_bokforingen',
       'trigger:organizations_privat_utanfor_bokforingen',
+      'trigger:people_pekare_privat_utanfor_bokforingen',
       'trigger:people_privat_utanfor_bokforingen',
       'trigger:people_roller_privat_utanfor_bokforingen',
       'trigger:people_sfar_privat_utanfor_bokforingen',
+      'trigger:uppdrag_leverabel_handelse_pekare_privat_utanfor_bokforingen',
     ]);
   });
 
