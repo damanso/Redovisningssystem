@@ -42,7 +42,9 @@ export type PrivatGransRegel =
   /** Steg 3: organisationen har privata personer, eller poster med en privat person, och kopplas till kundregistret. */
   | 'privat_person_kundkoppling'
   /** Steg 3: en kontaktpunkt eller ett åtagande hos en kund med en privat person (migration 0089, P2). */
-  | 'privat_person_kundkopplad_post';
+  | 'privat_person_kundkopplad_post'
+  /** 9.1: en privat person och en roll i ett uppdrag, åt båda hållen (migration 0103). */
+  | 'privat_person_uppdragsroll';
 
 /**
  * Bokföringsgränsen: en privat post når aldrig Locollabs bokföring.
@@ -131,6 +133,8 @@ export const PRIVAT_PERSON_SKAL = {
   organisation: 'en privat person kan inte ligga på en organisation som är kopplad till kundregistret — lägg personen på en privat organisation eller utan organisation',
   blirPrivat: 'personen står på kontaktpunkter eller åtaganden hos en organisation som är kopplad till kundregistret och kan därför inte bli privat',
   post: 'en privat person kan inte stå på en kontaktpunkt eller ett åtagande hos en organisation som är kopplad till kundregistret',
+  uppdragsroll: 'en privat person kan inte ha en roll i ett uppdrag — uppdragen hör till bokföringen; byt personen till företag först',
+  blirPrivatMedRoll: 'personen har en roll i ett uppdrag och kan därför inte bli privat — ta bort rollen under Roller i uppdrag först',
 } as const;
 
 /**
@@ -149,5 +153,16 @@ export async function harPrivataPersoner(client: PoolClient, companyId: string, 
                          WHERE c.company_id = $1 AND c.organization_id = ANY($2::uuid[])))
      LIMIT 1`,
     [companyId, [...organizationIds]]);
+  return Boolean(r.rows[0]);
+}
+
+/**
+ * Har personen en roll i något uppdrag? Då blir hon inte privat (migration
+ * 0103): nyckeln mot uppdraget är relationsdatans andra väg in i bokföringen,
+ * och en privat person har aldrig en roll där.
+ */
+export async function harUppdragsroller(client: PoolClient, companyId: string, personId: string): Promise<boolean> {
+  const r = await client.query(
+    'SELECT 1 FROM crm.contract_roles WHERE company_id = $1 AND person_id = $2 LIMIT 1', [companyId, personId]);
   return Boolean(r.rows[0]);
 }

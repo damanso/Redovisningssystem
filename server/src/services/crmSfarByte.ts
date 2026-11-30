@@ -27,7 +27,7 @@ import { buildAllowlistedUpdate } from '../lib/updateBuilder.js';
 import { readProvenance, recordProvenance, sourceForActor, type ProvenanceSource, type ProvenanceTarget } from './crmProvenance.js';
 import { writeCrmAudit } from './crmRelations.js';
 import {
-  arKundkopplad, lasOrganisationer, nagonKundkopplad, personensPostOrganisationer, privatGransFel,
+  arKundkopplad, harUppdragsroller, lasOrganisationer, nagonKundkopplad, personensPostOrganisationer, privatGransFel,
   PRIVAT_PERSON_SKAL, type OrganizationRoll, type Sfar,
 } from './crmSfar.js';
 
@@ -207,6 +207,7 @@ export async function bytSfarPerson(
     if (await nagonKundkopplad(client, companyId, await personensPostOrganisationer(client, companyId, personId))) {
       throw privatGransFel('privat_person_kundkopplad_post', PRIVAT_PERSON_SKAL.blirPrivat);
     }
+    if (await harUppdragsroller(client, companyId, personId)) throw privatGransFel('privat_person_uppdragsroll', PRIVAT_PERSON_SKAL.blirPrivatMedRoll);
   }
   koaOmAgent(source);
   await uppdatera(client, 'crm.people', PERSON_SFARBYTE, { sfar }, companyId, [personId]);

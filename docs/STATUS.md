@@ -7,7 +7,7 @@
 
 ## Vad projektet är
 
-Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (221
+Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (223
 actions) som drivs av antingen **Claude Desktop via MCP** eller **REST-API:t**
 eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärder
 (bokföra, betala, låsa period) kräver alltid mänskligt godkännande i **Att göra**
@@ -153,6 +153,50 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-11-30 — Story 9.1 (crm): en person kopplas till ett uppdrag med en roll (FR-42, A-6:s CRM-halva):**
+  Migration `0103_crm_contract_roles.sql` (additiv): tabellen
+  `crm.contract_roles` (ÄGD; primärnyckel på bolag, person, uppdrag och roll;
+  sammansatta nycklar mot `crm.people` och `contracts` med `ON DELETE CASCADE`;
+  CHECK på de fem rollerna; RLS med FORCE; `SELECT, INSERT, DELETE` till app,
+  ingen UPDATE). Ny tjänst `server/src/services/crmContractRoles.ts`, enda
+  skrivvägen (`linkPersonContract`, `unlinkPersonContract`,
+  `moveContractRolesOnMerge`) plus vyns två läsningar. Två nya åtgärder,
+  `link_crm_person_contract` och `unlink_crm_person_contract` (`write`,
+  `kravManniska`); rubrikstyckets tal höjdes med två till 223 i samma ändring.
+  Rollernas svenska etiketter i `STATUS` och den nya `statusEtikett` i
+  `html.ts`. `mergePeople` flyttar kopplingarna före raderingen av den
+  inslagna personen och redovisar `contract_roles_moved` i svaret och i
+  `crm.people_merged`; GDPR-raderingen tar dem genom kaskaden (gdpr.ts
+  orörd). Personhuvudet visar *Roller i uppdrag* med *Ta bort* och *Koppla
+  till uppdrag* (husets klasser, inga nya CSS-klasser), via den befintliga
+  rutten `…/relations/:id/edit` med `?handgrepp=uppdragsroll` och
+  `uppdragsroll_bort`. Bokföringsgränsen täcker nu också rollkopplingen: en
+  egen funktion `crm.uppdragsroll_utanfor_privat()` med triggrarna
+  `contract_roles_privat_utanfor_bokforingen` och
+  `people_roller_privat_utanfor_bokforingen` (den delade gränsfunktionen ur
+  0087–0089 orörd), tjänstens begripliga 400 `privat_bokforingsgrans` med
+  regeln `privat_person_uppdragsroll` i `linkPersonContract` och
+  `bytSfarPerson` (`set_crm_sfar`), och B8 i `server/test/crm-sfar.test.ts`
+  med två nycklar och åtta spärrar (bara titeln, kommentaren och de två
+  listorna ändrade). Nytt avsnitt *Rollerna i uppdragen (crm 9.1)* i
+  `docs/MCP_ACTIONS.md`. Nytt prov `server/test/crm-contract-roles.test.ts`,
+  26 fall: M1–M8 (katalogen, idempotensen, etiketterna ur CHECK-villkoret med
+  negativ kontroll, RLS och villkoren, kaskaderna, GDPR, triggrarna), A1–A8
+  (koppla, dubblett, ta bort, människospärren före varje skrivning, schemat,
+  tenant-isolering, negativ kontroll med planterat agentutfall,
+  bokföringsgränsen genom åtgärderna), G1–G2 (sammanslagning av personer och
+  organisationer), V0–V6 (grenvalet, raderna, formuläret, felvägarna, bolag
+  utan uppdrag, privat person) och D1 (dokumentet). Körda i sessionen mot
+  testdatabasen: rött före och grönt efter per uppgift och typkontrollen ren
+  (berättelsens Debug Log), och hela sviten efter sista kodändringen:
+  `Test Files  237 passed | 1 skipped (238)`, `Tests  4995 passed | 1 skipped
+  (4996)` (det överhoppade är den tillfälliga filen nedan). Inte kört: `npm run build`
+  (krävde godkännande i sandlådan; kedjan bygger), migrationen mot drift och
+  allt skarpt. Inget nytt står rött utanför repot: ingen ny rutt, och
+  adresskontraktet är oförändrat. `server/test/zz-tillfallig-rollvy.test.ts`
+  är en tillfällig granskningsfil (överhoppad, `describe.skip`) som sandlådan
+  inte lät mig radera; den ska tas bort före merge. 9.2 (uppdragshalvan) är
+  fortfarande spärrad av uppdragsytans villkor i CLAUDE.md.
 - **2026-11-30 — Story 8.2 (crm): gallringen rensar bara pekare till det som faktiskt gallrats (FR-34, A-3):**
   `purgeCrmData` tar paren `(source_system, source_ref)` ur raderingarnas egna
   `DELETE … RETURNING source_system, source_ref` (kontaktpunkterna och de

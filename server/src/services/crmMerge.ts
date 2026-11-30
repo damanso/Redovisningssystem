@@ -17,6 +17,7 @@
 import type { PoolClient } from 'pg';
 import { BadRequestError, NotFoundError } from '../lib/errors.js';
 import { mergeStatusOutcome } from '../lib/crmRules.js';
+import { moveContractRolesOnMerge } from './crmContractRoles.js';
 import { readProvenance } from './crmProvenance.js';
 import { saveOrganizationDistinction, writeCrmAudit } from './crmRelations.js';
 import {
@@ -30,6 +31,8 @@ export interface MergeResult {
   filled_fields: string[];
   /** Organisationer sätter alltid listan; mergePeople har ingen status och utelämnar den. */
   kept_human_fields?: string[];
+  /** Bara mergePeople sätter det: rollerna i uppdragen som flyttades till den kvarvarande (story 9.1). */
+  contract_roles_moved?: number;
   /**
    * Antal namn som nu pekar hit i stället för att skapa en ny rad — det egna
    * plus dem den inslagna raden redan bar. Redovisas därför att omstyrningen
@@ -371,6 +374,9 @@ export async function mergePeople(
   const commitments = await client.query(
     'UPDATE crm.commitments SET person_id = $2 WHERE company_id = $1 AND person_id = $3',
     [companyId, keepId, mergeId]);
+  // Rollerna i uppdragen (story 9.1) flyttas FÖRE raderingen, annars tar
+  // kaskaden dem. En koppling som båda bar blir en rad genom primärnyckeln.
+  const contractRolesMoved = await moveContractRolesOnMerge(client, companyId, keepId, mergeId);
 
   await client.query('DELETE FROM crm.people WHERE id = $1 AND company_id = $2', [mergeId, companyId]);
 
@@ -380,9 +386,9 @@ export async function mergePeople(
   };
   await writeCrmAudit(client, {
     companyId, userId, action: 'crm.people_merged', entityType: 'person', entityId: keepId,
-    details: { merged_id: mergeId, moved, filled_fields: filled },
+    details: { merged_id: mergeId, moved, filled_fields: filled, contract_roles_moved: contractRolesMoved },
   });
-  return { kept_id: keepId, merged_id: mergeId, moved, filled_fields: filled };
+  return { kept_id: keepId, merged_id: mergeId, moved, filled_fields: filled, contract_roles_moved: contractRolesMoved };
 }
 
 /**

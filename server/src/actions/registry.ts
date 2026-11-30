@@ -14,6 +14,7 @@ import {
 } from '../services/crmRelations.js';
 import { sourceForActor } from '../services/crmProvenance.js';
 import { acceptNameVariant, rejectNameVariant, mergeOrganizations, mergePeople, removeOrganizationNameAlias, searchCrm } from '../services/crmMerge.js';
+import { CONTRACT_ROLES, linkPersonContract, unlinkPersonContract } from '../services/crmContractRoles.js';
 import { contactSuggestions, INCLUDE_UNCONFIRMED_AI_COMMITMENTS, relationState, silenceReport, todayView } from '../services/crmDerivations.js';
 import { ingestCrmEvents } from '../services/crmIngest.js';
 import { openDeals, syncDealSnapshot, DEAL_STAGES, type DealSnapshotInput } from '../services/crmDeals.js';
@@ -28,6 +29,11 @@ const PartyTypeSchema = z.enum(['customer', 'supplier']);
 const SfarSchema = z.enum(SFARER);
 const SfarFilterSchema = z.enum(SFARFILTER);
 const OrgRollSchema = z.enum(ORG_ROLLER);
+// Story 9.1 (FR-42): en persons roll i ett uppdrag. Samma indata för att koppla
+// och ta bort: kopplingen identifieras av sina tre värden.
+const ContractRoleInputSchema = z.object({
+  person_id: UuidSchema, contract_id: UuidSchema, role: z.enum(CONTRACT_ROLES),
+}).strict();
 import { createCustomer, createSupplier, getCustomer, getSupplier, listCustomers, listSuppliers, updateCustomer, updateSupplier } from '../services/parties.js';
 import { createInvoice, bookInvoice, getInvoice, listInvoices, recordInvoicePayment } from '../services/invoices.js';
 import { bookReceipt, createReceipt, listReceipts } from '../services/receipts.js';
@@ -3211,6 +3217,25 @@ export const ACTIONS: readonly ActionDef<never>[] = [
     inputSchema: z.object({ keep_id: UuidSchema, merge_id: UuidSchema }).strict(),
     handler: (ctx, i: { keep_id: string; merge_id: string }) =>
       mergePeople(ctx.client, ctx.companyId, ctx.userId, i.keep_id, i.merge_id),
+  }),
+  // Story 9.1 (FR-42, A-6): en roll i ett uppdrag är ett omdöme, därför
+  // kravManniska och inte sensitive. En kö hade låtit en agent föreslå omdömet;
+  // spärren sitter i executeAction, så REST, MCP och vyn omfattas alla tre.
+  def({
+    name: 'link_crm_person_contract',
+    title: 'Koppla en person till ett uppdrag med en roll',
+    sensitivity: 'write',
+    kravManniska: true,
+    inputSchema: ContractRoleInputSchema,
+    handler: (ctx, i) => linkPersonContract(ctx.client, ctx.companyId, ctx.userId, i),
+  }),
+  def({
+    name: 'unlink_crm_person_contract',
+    title: 'Ta bort en persons roll i ett uppdrag',
+    sensitivity: 'write',
+    kravManniska: true,
+    inputSchema: ContractRoleInputSchema,
+    handler: (ctx, i) => unlinkPersonContract(ctx.client, ctx.companyId, ctx.userId, i),
   }),
   def({
     name: 'search_crm',
