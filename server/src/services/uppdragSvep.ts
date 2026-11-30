@@ -984,25 +984,25 @@ export async function korUppdragssvep(
   // lämnar tillbaka kön som den ser ut efteråt — och så att en kopia som fått
   // sitt riktiga Drive-id går att verifiera redan i nästa varv.
   //
-  // Också här läses projektstatusen FÖRST. Kön delas bara ut för öppna uppdrag,
-  // men uppdraget kan ha stängts MELLAN två svep, och `rapporteraDriveKopia`
-  // gör en UPDATE på `uppdrag_referens` — samma tabell, samma 0068-trigger. En
-  // orapporterad rapport hade alltså fällt hela bolagets svep på ett uppdrag som
-  // avslutades i går, och gjort det om vid varje nytt svep så länge köposten
-  // stod kvar. Rapporten hoppas i stället och redovisas; köposten står orörd och
-  // kommer ändå aldrig med i arbetslistan (filtret på `oppna` nedan).
+  // Också här läses projektstatusen FÖRST. Kön delas ut för alla uppdrag, också
+  // stängda, eftersom slutkopian ska färdigställas efter avslutet (FR-8, B-17).
+  // En rapport mot ett stängt uppdrag tas emot för registerkopians köpost med
+  // version, som triggerns undantag i 0104 släpper igenom i köpostens fyra
+  // kolumner. Varje annan rapport mot ett stängt uppdrag hade fällt hela
+  // bolagets svep på triggern, och gjort det om vid varje nytt svep så länge
+  // köposten stod kvar; den hoppas i stället och redovisas, och raden står orörd.
   const rapporter = data.drive_kopior ?? [];
   const hoppadeKopior: Array<Hoppat & { referens_id: string }> = [];
   if (rapporter.length > 0) {
-    const rader = await client.query<{ id: string; contract_id: string }>(
-      'SELECT id, contract_id FROM uppdrag_referens WHERE company_id = $1 AND id = ANY($2::uuid[])',
+    const rader = await client.query<{ id: string; contract_id: string; registerkopia_id: string | null }>(
+      'SELECT id, contract_id, registerkopia_id FROM uppdrag_referens WHERE company_id = $1 AND id = ANY($2::uuid[])',
       [companyId, rapporter.map((r) => r.referens_id)],
     );
-    const kontrakt = new Map(rader.rows.map((r) => [r.id, r.contract_id]));
+    const referenser = new Map(rader.rows.map((r) => [r.id, r]));
     for (const rapport of rapporter) {
-      const contractId = kontrakt.get(rapport.referens_id);
-      const rad = contractId === undefined ? undefined : per.get(contractId);
-      if (rad !== undefined && rad.projektstatus !== 'active') {
+      const referens = referenser.get(rapport.referens_id);
+      const rad = referens === undefined ? undefined : per.get(referens.contract_id);
+      if (rad !== undefined && rad.projektstatus !== 'active' && referens?.registerkopia_id === null) {
         hoppadeKopior.push({ referens_id: rapport.referens_id, ...hoppat(rad) });
         continue;
       }
@@ -1044,9 +1044,11 @@ export async function korUppdragssvep(
     for (const kalla of MANDATKALLOR) tackning.push({ contract_id: contractId, kalla, ...varde[kalla] });
   }
 
-  // Nästa arbetslista. Oskrivna kopiors innehåll verifieras inte. Ett ärvt
-  // fil-id med spärrdom måste däremot läsas igen så att en återflytt kan häva
-  // spärren. Skrivvägen håller versionen overifierad tills den är skriven.
+  // Nästa arbetslista. Referenser verifieras bara för öppna uppdrag; kön delas
+  // ut för alla, också stängda, så att slutkopian skrivs utan handpåläggning
+  // efter avslutet (FR-8, B-17). Oskrivna kopiors innehåll verifieras inte. Ett
+  // ärvt fil-id med spärrdom måste däremot läsas igen så att en återflytt kan
+  // häva spärren. Skrivvägen håller versionen overifierad tills den är skriven.
   const attVerifiera = await client.query<Arbetsreferens>(
     `SELECT id AS referens_id, contract_id, sort, extern_id, extern_nyckel, extern_kalla,
             hash_vid_lankning, status, senast_verifierad::text, revision
@@ -1058,7 +1060,7 @@ export async function korUppdragssvep(
       ORDER BY contract_id, created_at, id`,
     [companyId, oppna],
   );
-  const ko = (await hamtaDriveKo(client, companyId)).filter((k) => oppna.includes(k.contract_id));
+  const ko = await hamtaDriveKo(client, companyId);
   // Story 1.19 (B-5): nej-utkasten läses efter att mottagna beslut verkställts, så
   // att ett nej som verkställts i den här körningen redan står med. Listan gäller
   // hela bolaget och inte bara öppna uppdrag: ett nej strax före stängningen ska med.

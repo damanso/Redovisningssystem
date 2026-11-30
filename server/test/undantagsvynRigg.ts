@@ -90,6 +90,15 @@ export async function plantera(b: Bolag, action: string, input: Record<string, u
     (await createApproval(db, b.id, b.user.userId, 'agent', action, input)).id);
 }
 /**
+ * Story 8.1: ett avslutsförslag som människan köade före regeln, på ett uppdrag
+ * vars leverabler inte är godkända. Förprövningen fäller ett sådant förslag i
+ * dag. Aktören är densamma som `koa` ger, så postkortets märkning står orörd.
+ */
+export async function planteraAvslut(b: Bolag, projektId: string): Promise<string> {
+  return withTenantTransaction(b.user.userId, b.id, async (db) =>
+    (await createApproval(db, b.id, b.user.userId, 'human', 'avsluta_uppdrag', { project_id: projektId })).id);
+}
+/**
  * Story 14.4: ett fällt rutinbyte på uppdragets leverabel `kod`, som rutinvägen
  * köar det: NVR-001:s parter på avtalet, leverabeln påbörjad och köposten för en
  * överlämning med tänd signal planterad med indata som schemat prövat. Köpostens id.
@@ -145,6 +154,10 @@ export async function femSlag(bolag: Bolag): Promise<FemSlag> {
   const kostnadsbindning = await koa(bolag, 'binda_kostnad', {
     receipt_id: await kvitto(bolag), contract_part_id: await del(bolag, a.contractId),
   });
+  // Story 8.1: avslutet köas bara när regeln släpper, och postens Ja ritas bara
+  // då. B:s leverabler godkänns därför före förslaget.
+  await withAdmin((c) => c.query("UPDATE uppdrag_leverabel SET status = 'godkand' WHERE company_id = $1 AND contract_id = $2",
+    [bolag.id, b.contractId]));
   const avslut = await koa(bolag, 'avsluta_uppdrag', { project_id: b.projektId });
   const scopeavgorande = (await ok(bolag, 'tand_scopesignal', {
     contract_id: a.contractId, fras: 'kan ni även', klausul: '5.4',

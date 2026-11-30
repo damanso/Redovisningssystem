@@ -306,6 +306,33 @@ function falltFormular(companyId: string, p: Undantagspost): Raw {
 }
 
 /**
+ * Story 8.1: avslutet. Ja och nej som de andra köburna slagen när regeln släpper
+ * avslutet (`genomforbart`, samma regel som förprövningen och verkställigheten).
+ * Annars står bara nej med skäl (B-3: ingen knapp som bara kan ge 409), och
+ * valet säger varför. Ett saknat fält ger aldrig en Ja-knapp.
+ */
+function avslutFormular(companyId: string, p: Undantagspost): Raw {
+  if (p.avslut?.genomforbart === true) return koburetFormular(companyId, p);
+  return html`<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;padding:4px 16px 12px">
+    ${nejformular(`/app/c/${companyId}/uppdrag`, p)}
+  </div>`;
+}
+
+/**
+ * Registret per leverabel i avslutets post (Story 8.1): kod, namn och läge i ord,
+ * med avtalets namn som rubrikrad när fler än ett avtal förekommer. Ett register
+ * utan leverabler säger det, så att fältet aldrig står tomt.
+ */
+function registret(a: NonNullable<Undantagspost['avslut']>): Raw | string {
+  if (a.leverabler.length === 0) return 'Registret har inga leverabler.';
+  const avtal = [...new Set(a.leverabler.map((l) => l.contract_name))];
+  return html`${avtal.map((namn) => html`${avtal.length > 1
+    ? html`<p style="margin:6px 0 2px;font-size:12.5px;font-weight:550;color:var(--ink-2)">${namn}</p>` : ''}
+    <ul style="margin:0;padding-left:18px">${a.leverabler.filter((l) => l.contract_name === namn).map((l) =>
+      html`<li><span class="code">${l.kod}</span>${l.namn === null ? '' : html` ${l.namn}`} · ${l.lage_ord}</li>`)}</ul>`)}`;
+}
+
+/**
  * Kompletteringen (Story 1.15, FR-41 punkt 2): Davids timmar till
  * `komplettera_beslutsforslag`. Fältet är förifyllt med förslagets timmar när de
  * finns, så att den som vill ha nya värden bara trycker. `value` byggs som ett
@@ -399,7 +426,7 @@ export const FORMULAR: Record<Postslag, (companyId: string, p: Undantagspost) =>
   baselineandring: koburetFormular,
   kostnadsbindning: koburetFormular,
   ovrigt_beslut: ovrigtFormular,
-  avslut: koburetFormular,
+  avslut: avslutFormular,
   scopeavgorande: scopeformular,
   ny_bedomning: bedomningsformular,
   fallt_statusbyte: falltFormular,
@@ -423,6 +450,7 @@ function postkort(companyId: string, p: Undantagspost, idag: string): Raw {
         ${faltet('Ditt svar registrerar', 'ja_registrerar', p.ja_registrerar)}
         ${p.bedomning ? html`${faltet('Senaste bedömning', 'senaste', senasteBedomning(p.bedomning, idag))}${
           faltet('Perioden', 'period', periodtext(p.bedomning.period))}` : ''}
+        ${p.avslut ? faltet('Registret', 'register', registret(p.avslut)) : ''}
         ${p.ovrigt ? ovrigtdel(p.ovrigt, idag) : ''}
       </dl>
       ${FORMULAR[p.slag](companyId, p)}

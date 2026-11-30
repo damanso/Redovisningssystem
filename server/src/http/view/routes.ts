@@ -63,7 +63,7 @@ import type { Larm, Trosklar } from '../../lib/troskel.js';
 import { lasUndantag } from '../../services/uppdragUndantag.js';
 import { lasUppdragspengar, lasOplaneradeKostnader, type Kostnadsrad, type Avtalspengar, type Uppdragspengar } from '../../services/uppdragPengar.js';
 import { KALLA_REDOVISNING, last, type Lasvarde } from '../../lib/lasvarde.js';
-import { lasAvslutslista, type Avslutatavtal } from '../../services/uppdragAvslut.js';
+import { lasAvslutslista, lasAvslutsunderlag, type Avslutatavtal, type Avslutsunderlag } from '../../services/uppdragAvslut.js';
 import {
   byggPlan, grupperaEfterSlut, visaDatum, type Datumprecision, type Plan, type Plandel, type Planrad,
 } from '../../lib/uppdragsplan.js';
@@ -779,6 +779,8 @@ function parseCompanyId(value: unknown): string {
  * redirecten leder, när den inte är `backTo` — undantagsvyn leder till
  * beslutets plats på Läget, och felen tillbaka till vyn.
  * `felParametrar` bär valfria adressvärden från verksamhetsfelet till sidans notis.
+ * `vantande` (valfri, Story 8.1) är platsen dit en köad åtgärd leder, när den inte
+ * är Att göra: ett avslutsförslag avgörs i undantagsvyn (architecture.md B-3).
  */
 const FORM_FEL = 'Något i formuläret gick inte att spara — kontrollera fälten (belopp med siffror, t.ex. 1234,50) och försök igen.';
 
@@ -792,6 +794,7 @@ async function runViewAction(
   avvikelse?: (result: ActionResult) => string | undefined,
   lyckat?: (result: Extract<ActionResult, { status: 'ok' }>) => Promise<string>,
   felParametrar?: (err: BadRequestError | ConflictError) => Record<string, string> | undefined,
+  vantande?: string,
 ): Promise<void> {
   const userId = getUserId(req);
   let result;
@@ -823,7 +826,7 @@ async function runViewAction(
     res.redirect(await lyckat(result));
     return;
   }
-  res.redirect(result.status === 'pending_approval' ? `/app/c/${companyId}/approvals` : backTo);
+  res.redirect(result.status === 'pending_approval' ? vantande ?? `/app/c/${companyId}/approvals` : backTo);
 }
 
 /**
@@ -4747,6 +4750,15 @@ viewRouter.post('/c/:companyId/projects/:projectId/laget', page(async (req, res)
     }, tillbaka);
     return;
   }
+  // Story 8.1: avslutsförslaget från Leveranserna, genom samma rutt. Uppdragets id
+  // kommer ur adressen, aldrig ur ett formulärfält. Ett fel visas på förstasidan
+  // (Leveranserna bär ingen notis), och det köade förslaget leder till
+  // undantagsvyn, där David godkänner det med registret framför sig (B-3).
+  if (kropp.handling === 'avsluta') {
+    await runViewAction(req, res, companyId, 'avsluta_uppdrag', { project_id: projectId },
+      `/app/c/${companyId}/projects/${projectId}`, undefined, undefined, undefined, `/app/c/${companyId}/uppdrag`);
+    return;
+  }
   // Texten skickas OTRIMMAD med flit: en blank ruta ska mötas av tjänstens egna
   // ord ("anteckningen är tom …"), inte av den generella formulärtexten som ett
   // tomt fält hade gett. Tomheten fälls ändå — i tjänsten och i 0073:s CHECK.
@@ -5081,6 +5093,8 @@ interface Leveransunderlag {
   projekt: { id: string; number: number; name: string };
   avtal: Leveransavtal[];
   epost: string;
+  /** Story 8.1: avslutets underlag, eller null när uppdraget saknar avtal. */
+  avslut: Avslutsunderlag | null;
 }
 
 /**
@@ -5112,7 +5126,9 @@ async function leveransunderlag(
     a.tomhet = tomheter.get(a.contractId) ?? null;
     a.klausuler = klausulvagar(a.rader, dokument.get(a.contractId)?.versioner ?? []);
   }
-  return { projekt, avtal, epost: (await getProfile(client, userId)).email };
+  // Story 8.1: avslutets enda läsning och regel, samma som förprövningen.
+  const avslut = avtal.length === 0 ? null : await lasAvslutsunderlag(client, companyId, projectId);
+  return { projekt, avtal, epost: (await getProfile(client, userId)).email, avslut };
 }
 
 /**
@@ -5350,10 +5366,67 @@ function lagesvaxel(bas: string, tabell: boolean): Raw {
       tabell ? 'Visa brädan' : 'Visa tabellen'}</a>`;
 }
 
+// ---------------------------------------------------------------------------
+// Story 8.1 (FR-8, B-17): avslutet där David ser registret.
+//
+// Blocket står sist på Leveranserna, under registret det prövas mot, i
+// `avslutspanel`s form: husets `.panel`, ett chip med färg, glyf och ord och inga
+// nya klasser. Koderna står i fetstil, inte i `.code`: brädan ovanför är
+// registrets placering och bär varje kod i `.code` exakt en gång, och blocket
+// hänvisar bara till dess kort. Läget skrivs med `statusChip`, samma etikett som
+// brädans kolumner, och blocket bär registrets färskhetsrad när det visar
+// registrets läge (inget tal utan källa och lästid). Tre lägen, och ingen knapp som bara kan ge 409
+// (B-3): stängt står utan formulär; aktivt med öppna leverabler visar dem och
+// inget formulär; aktivt när regeln släpper har ett formulär till Lägets rutt
+// med `handling=avsluta`. Knappen föreslår avslutet — David godkänner det i
+// undantagsvyn, och uppdragets id kommer ur adressen, aldrig ur ett fält.
+// ---------------------------------------------------------------------------
+
+function avslutsblock(companyId: string, projektId: string, a: Avslutsunderlag, flera: boolean, farskhet: Raw | ''): Raw {
+  const stangt = a.projektstatus === 'closed';
+  const antal = a.regel.oppna.length;
+  const huvudchip = stangt
+    ? statusChip('closed')
+    : antal > 0
+      ? chip(antal === 1 ? '1 leverabel står öppen' : `${String(antal)} leverabler står öppna`, 'warn', '!')
+      : a.leverabler.length === 0 ? chip('Inga leverabler', 'muted', '○') : chip('Alla godkända', 'ok', '✓');
+  const avtal = [...new Map(a.regel.oppna.map((l) => [l.contract_id, l.contract_name])).entries()];
+  return html`<section class="panel" style="margin-top:18px" aria-labelledby="avslut-rubrik">
+    <div class="panel__head">
+      <h2 id="avslut-rubrik">Avslut</h2>
+      ${huvudchip}
+    </div>
+    <div class="panel__body">
+      ${stangt
+        ? html`<p style="margin:10px 16px 14px">Uppdraget är avslutat. Historiken är läsbar men skrivskyddad.</p>`
+        : antal > 0
+          ? html`<p class="muted" style="margin:8px 16px;font-size:12.5px">Uppdraget avslutas när varje leverabel är godkänd.
+              Avslut med öppna leverabler är inte infört än.</p>
+            ${avtal.map(([contractId, namn]) => html`
+              ${flera ? html`<h3 style="margin:14px 16px 2px">${namn}</h3>` : ''}
+              <ul style="margin:6px 16px 14px;padding-left:20px">
+                ${a.regel.oppna.filter((l) => l.contract_id === contractId).map((l) => html`<li style="margin:4px 0">
+                  <strong>${l.kod}</strong>${l.namn === null ? '' : html` ${l.namn}`} ${statusChip(l.status)}</li>`)}
+              </ul>`)}
+            ${farskhet}`
+          : html`<p class="muted" style="margin:8px 16px;font-size:12.5px">${
+              a.leverabler.length === 0 ? 'Registret har inga leverabler.' : 'Alla leverabler är godkända.'}
+              Avslutet stänger uppdraget och gör hela historiken läsbar men skrivskyddad.
+              Förslaget går till Uppdrag, där du godkänner det med registret framför dig.</p>
+            <form method="post" action="/app/c/${companyId}/projects/${projektId}/laget" style="margin:0;padding:2px 16px 14px">
+              <input type="hidden" name="handling" value="avsluta">
+              <button class="btn btn--ghost btn--sm" type="submit">Föreslå avslut</button></form>
+            ${farskhet}`}
+    </div>
+  </section>`;
+}
+
 function leveransersida(companyId: string, u: Leveransunderlag, tabell: boolean, idag: string): Raw {
   const bas = `/app/c/${companyId}/projects/${u.projekt.id}`;
   const flera = u.avtal.length > 1;
   const totalt = u.avtal.reduce((n, a) => n + a.rader.length, 0);
+  // Story 8.1: avslutsblockets färskhet är registrets, samma rad som brädans kolumner bär.
+  const registerrad = u.avtal.flatMap((a) => a.rader)[0];
   return html`<div class="page-head"><div>${eyebrow('Uppdrag')}<h1>Leveranserna</h1>
       <p class="lede">Uppdrag ${String(u.projekt.number)} · ${entityLink(companyId, 'project', u.projekt.id, u.projekt.name)}.
         Vad ska levereras, var står varje leverabel — och hur länge har den stått där?</p></div>
@@ -5378,7 +5451,9 @@ function leveransersida(companyId: string, u: Leveransunderlag, tabell: boolean,
           ${/* Story 6.3 (KRAV-8): varför registret är tomt, med samma mening i brädan och tabellen. */ ''}
           ${a.tomhet !== null ? registretsTomlage(a.tomhet, { bas, bolag: companyId }, 'sida') : html`
             <p class="muted" id="mottagarpart-${a.contractId}">${mottagarpartlage(a.parter, a.parter.lage !== 'ej_inlast').text}</p>
-            ${tabell ? tabellage(a, idag) : bradlage(bas, a, u.epost, idag)}`}`)}`}`;
+            ${tabell ? tabellage(a, idag) : bradlage(bas, a, u.epost, idag)}`}`)}`}
+    ${u.avslut === null ? '' : avslutsblock(companyId, u.projekt.id, u.avslut, flera,
+      registerrad === undefined ? '' : lasvardesFarskhet(registerrad, 'registret', idag))}`;
 }
 
 // ---------------------------------------------------------------------------

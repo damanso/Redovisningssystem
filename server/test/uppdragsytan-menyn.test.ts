@@ -24,6 +24,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js';
 import { importeraOchGodkann } from './uppdragImportHelper.js';
 import { api, app, createCompany, createFiscalYear, registerUser, type TestUser } from './helpers.js';
+import { createApproval } from '../src/services/approvals.js';
+import { withTenantTransaction } from '../src/db/tx.js';
 import { readFileSync } from 'node:fs';
 
 const PASSWORD = 'mycket-hemligt-losen-123';
@@ -365,11 +367,12 @@ beforeAll(async () => {
   })).contract_id as string;
   await importeraOchGodkann(companyId, auth(), { contract_id: avtalId, kontraktstext: LEVERANSKONTRAKT_NVR001 });
 
-  // En köpost som LÄMNAS i kön (202, godkänns aldrig). Utan den står Lägets
-  // band tomt — och då finns bandets rader inte i markupen att prova.
-  const ko = await api.post(`/api/companies/${companyId}/actions/avsluta_uppdrag`)
-    .set(auth()).send({ project_id: projektId });
-  expect(ko.status, JSON.stringify(ko.body)).toBe(202);
+  // En köpost som LÄMNAS i kön (godkänns aldrig). Utan den står Lägets band
+  // tomt — och då finns bandets rader inte i markupen att prova. Leverablerna är
+  // inte godkända, så förprövningen (Story 8.1) fäller ett nytt avslutsförslag;
+  // köposten planteras som människans förslag från före regeln.
+  await withTenantTransaction(user.userId, companyId, (c) =>
+    createApproval(c, companyId, user.userId, 'human', 'avsluta_uppdrag', { project_id: projektId }));
 
   // S10.8: ett projekt utan avtal är ett projekt, inte ett uppdrag — det är
   // hela skillnaden undermenyn villkoras på.

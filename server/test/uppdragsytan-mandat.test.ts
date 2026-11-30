@@ -107,8 +107,11 @@ async function nyttFall(atgard: Mandatatgard): Promise<FallContext> {
     const b = await api.post(`/api/companies/${company}/approvals/${book}/approve`).set(auth()).send({});
     expect(b.status, JSON.stringify(b.body)).toBe(200);
     input = { receipt_id: receipt, contract_part_id: part };
-  } else if (atgard === 'avsluta_uppdrag') input = { project_id: project };
-  else if (atgard === 'update_contract') input = { contract_id: contract, notes: 'Provets anteckning' };
+  } else if (atgard === 'avsluta_uppdrag') {
+    // Story 8.1: avslutet verkställs bara när varje leverabel är godkänd.
+    await withAdmin((c) => c.query("UPDATE uppdrag_leverabel SET status='godkand' WHERE company_id=$1 AND contract_id=$2", [company, contract]));
+    input = { project_id: project };
+  } else if (atgard === 'update_contract') input = { contract_id: contract, notes: 'Provets anteckning' };
   else input = { contract_id: contract, code: 'L1', name: 'Ny L1', valid_from: '2026-12-01', cap_hours: 123, change_reason: 'Ändrat avtal' };
   return { company, project, contract, part, receipt, token, approval: await koa(f, atgard, input), input };
 }
@@ -143,6 +146,9 @@ const FALL = {
     expect(r.handling.typ).toBe('uppdrag_avslutat'); expect((await saklage(f)).projekt[0].status).toBe('closed');
     expect(r.handling.avtal).toHaveLength(1); expect(r.handling.avtal[0].contract_id).toBe(f.contract);
     const avtal = (await saklage(f)).avtal[0]; expect(r.handling.avtal[0].oppna).toEqual(avtal.avslutat_med_oppna);
+    // Story 8.1: handlingen pekar på avtalets slutkopia, den högsta frysta versionen.
+    const kopia = await withAdmin(async (c) => (await c.query('SELECT id AS registerkopia_id, registerversion, registerhash FROM uppdrag_registerkopia WHERE company_id=$1 AND contract_id=$2 ORDER BY registerversion DESC LIMIT 1', [f.company, f.contract])).rows);
+    expect(kopia).toHaveLength(1); expect(r.handling.avtal[0].slutkopia).toEqual(kopia[0]);
     expect(r.handling.project_id).toBe(f.project); expect(r.handling.status).toBe('closed');
   } },
   registrera_uppdragsbeslut: { koa: () => nyttFall('registrera_uppdragsbeslut'), kalla: (f) => ({ typ: 'anteckning', id: (f.input.kalla as { id: string }).id }), handling: async (r, f) => {

@@ -661,6 +661,21 @@ export async function rapporteraDriveKopia(
   // måste läsas med en ny ögonblicksbild efter eventuell låsväntan.
   const rad = await lasKoreferens(client, companyId, data.referens_id);
   if (!rad) throw new NotFoundError('uppdrag_referens');
+  // Story 8.1 (B-17): slutkopian färdigställs efter avslutet. Statusen läses
+  // efter avtalslåset, så en samtidig stängning (som tar samma lås i
+  // `koaRegisterkopia`) är redan klar. På ett stängt uppdrag tar bara en
+  // köpost med version emot utfall, och bara i köpostens fyra kolumner, som
+  // triggerns undantag i 0104 släpper igenom.
+  const projekt = await client.query<{ status: string }>(
+    `SELECT p.status FROM contracts c
+       JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
+      WHERE c.id = $1 AND c.company_id = $2`,
+    [rad.contract_id, companyId],
+  );
+  const stangt = projekt.rows[0]?.status === 'closed';
+  if (stangt && rad.registerkopia_id === null) {
+    throw new ConflictError('uppdrag_avslutat', 'Uppdraget är avslutat, och bara registerkopians köpost tar emot utfall.');
+  }
   if (rad.ko_status === 'ersatt') return rad;
   if (rad.ko_status === null) {
     throw new ConflictError(
@@ -700,18 +715,28 @@ export async function rapporteraDriveKopia(
 
   try {
     await client.query(
-      data.utfall.lage === 'skriven'
+      data.utfall.lage === 'fel'
         ? `UPDATE uppdrag_referens
-              SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1,
-                  status = CASE WHEN extern_id IS DISTINCT FROM $3 THEN 'overifierad' ELSE status END
-            WHERE id = $1 AND company_id = $2`
-        : `UPDATE uppdrag_referens
               SET ko_status = 'fel', ko_fel = $3, forsok = forsok + 1
-            WHERE id = $1 AND company_id = $2`,
+            WHERE id = $1 AND company_id = $2`
+        // Stängt uppdrag: utan `status`. Statusen sätts till `overifierad` för
+        // att svepet ska verifiera filen igen, och referenser verifieras aldrig
+        // på ett stängt uppdrag; triggern släpper bara köpostens fyra kolumner.
+        : stangt
+          ? `UPDATE uppdrag_referens
+                SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1
+              WHERE id = $1 AND company_id = $2`
+          : `UPDATE uppdrag_referens
+                SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1,
+                    status = CASE WHEN extern_id IS DISTINCT FROM $3 THEN 'overifierad' ELSE status END
+              WHERE id = $1 AND company_id = $2`,
       [data.referens_id, companyId,
         data.utfall.lage === 'skriven' ? data.utfall.drive_id : data.utfall.fel],
     );
     if (data.utfall.lage === 'skriven') {
+      // På ett stängt uppdrag ersätts bara äldre köposter med version: en äldre
+      // köpost utan version (ett uppdrag stängt med `set_project_status`) rörs
+      // aldrig, eftersom triggern bara släpper köposter med version.
       await client.query(
         `UPDATE uppdrag_referens r SET ko_status = 'ersatt'
           WHERE r.company_id = $1 AND r.contract_id = $2 AND r.extern_nyckel = 'registerkopia'
@@ -719,8 +744,9 @@ export async function rapporteraDriveKopia(
             AND (r.registerkopia_id IS NULL OR (
               SELECT k.registerversion FROM uppdrag_registerkopia k
                WHERE k.id = r.registerkopia_id AND k.company_id = r.company_id
-            ) < $4)`,
-        [companyId, rad.contract_id, data.referens_id, rad.registerversion ?? 0],
+            ) < $4)
+            AND (NOT $5::boolean OR r.registerkopia_id IS NOT NULL)`,
+        [companyId, rad.contract_id, data.referens_id, rad.registerversion ?? 0, stangt],
       );
     }
     return (await lasKoreferens(client, companyId, data.referens_id))!;
