@@ -3683,3 +3683,18 @@ API:t, körs på bolagets period när det godkänns, och kortet säger det.
 Åtgärdernas scheman är oförändrade. `set_crm_retention` är `write` och
 `purge_crm_data` `sensitive`, som förut (PRD fråga 10, Davids svar
 2026-10-16).
+
+## Gallringen rensar bara pekare till det som gallrats (crm 8.2)
+
+`purge_crm_data` tar paren `(source_system, source_ref)` ur det som faktiskt
+raderades i körningen (`DELETE … RETURNING source_system, source_ref` på
+kontaktpunkterna och de stängda löftena) och nollställer pekarna i
+`crm.field_provenance` bara för de paren, och bara när ingen kvarvarande
+kontaktpunkt eller löfte i bolaget bär samma par (A-3, FR-34). En pekare till
+en källa som aldrig fanns i relationsdatan, till en händelse som inte är äldre
+än perioden eller till en kvarvarande händelse med samma par står kvar. Samma
+nyckel i ett annat källsystem är en annan källa: en gallrad Gmail-händelse med
+nyckeln *x* får sin pekare nollställd även när en kalenderhändelse med nyckeln
+*x* står kvar. Klassificeringen (`human`/`sync`/`ai`) står kvar; det är bara
+pekaren som går. `source_refs_cleared` i svaret och i auditraden `crm.purged`
+är antalet rensade pekare. Åtgärdens schema och svar är oförändrade.
