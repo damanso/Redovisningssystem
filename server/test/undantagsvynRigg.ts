@@ -85,9 +85,9 @@ export const andring = (contractId: string, code = 'NY') => ({
   contract_id: contractId, code, name: 'Ny avtalsdel', valid_from: '2026-10-01', change_reason: 'Kunden bad om mer underlag',
 });
 /** En köpost lagd direkt i kön, som förlagan — aldrig ett beslut för hand. */
-export async function plantera(b: Bolag, action: string, input: Record<string, unknown>): Promise<string> {
+export async function plantera(b: Bolag, action: string, input: Record<string, unknown>, actor: 'human' | 'agent' = 'agent'): Promise<string> {
   return withTenantTransaction(b.user.userId, b.id, async (db) =>
-    (await createApproval(db, b.id, b.user.userId, 'agent', action, input)).id);
+(await createApproval(db, b.id, b.user.userId, actor, action, input)).id);
 }
 /**
  * Story 14.4: ett fällt rutinbyte på uppdragets leverabel `kod`, som rutinvägen
@@ -145,6 +145,7 @@ export async function femSlag(bolag: Bolag): Promise<FemSlag> {
   const kostnadsbindning = await koa(bolag, 'binda_kostnad', {
     receipt_id: await kvitto(bolag), contract_part_id: await del(bolag, a.contractId),
   });
+  await withAdmin((c) => c.query("UPDATE uppdrag_leverabel SET status='godkand' WHERE company_id=$1 AND contract_id=$2", [bolag.id, b.contractId]));
   const avslut = await koa(bolag, 'avsluta_uppdrag', { project_id: b.projektId });
   const scopeavgorande = (await ok(bolag, 'tand_scopesignal', {
     contract_id: a.contractId, fras: 'kan ni även', klausul: '5.4',

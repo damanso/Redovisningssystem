@@ -305,6 +305,24 @@ function falltFormular(companyId: string, p: Undantagspost): Raw {
   </div>`;
 }
 
+/** Avslut med hinder eller saknat underlag ger bara Nej med skäl (B-3). */
+function avslutFormular(companyId: string, p: Undantagspost): Raw {
+  if (p.avslut?.genomforbart === true) return koburetFormular(companyId, p);
+  return html`<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;padding:4px 16px 12px">
+    ${nejformular(`/app/c/${companyId}/uppdrag`, p)}
+  </div>`;
+}
+
+/** Registret står vid beslutet; namnlösa rader visar kod och läge utan utfyllnad. */
+function avslutsregister(p: NonNullable<Undantagspost['avslut']>): Raw | string {
+  if (p.leverabler.length === 0) return 'Registret har inga leverabler.';
+  const avtal = [...new Set(p.leverabler.map((l) => l.contract_name))];
+  return html`${avtal.map((namn) => html`
+    ${avtal.length > 1 ? html`<h3 style="margin:8px 0 2px">${namn}</h3>` : ''}
+    <ul style="margin:0;padding-left:18px">${p.leverabler.filter((l) => l.contract_name === namn).map((l) =>
+      html`<li><span class="code">${l.kod}</span>${l.namn === null ? '' : html` · ${l.namn}`} · ${l.lage_ord}</li>`)}</ul>`)}`;
+}
+
 /**
  * Kompletteringen (Story 1.15, FR-41 punkt 2): Davids timmar till
  * `komplettera_beslutsforslag`. Fältet är förifyllt med förslagets timmar när de
@@ -399,7 +417,7 @@ export const FORMULAR: Record<Postslag, (companyId: string, p: Undantagspost) =>
   baselineandring: koburetFormular,
   kostnadsbindning: koburetFormular,
   ovrigt_beslut: ovrigtFormular,
-  avslut: koburetFormular,
+  avslut: avslutFormular,
   scopeavgorande: scopeformular,
   ny_bedomning: bedomningsformular,
   fallt_statusbyte: falltFormular,
@@ -421,6 +439,7 @@ function postkort(companyId: string, p: Undantagspost, idag: string): Raw {
         ${faltet('Källorna', 'kallor', lasvardetext(p.kallor, idag, (ks) => html`<ul style="margin:0;padding-left:18px">${
           ks.map((k) => html`<li>${kallrad(k, idag)}</li>`)}</ul>`))}
         ${faltet('Ditt svar registrerar', 'ja_registrerar', p.ja_registrerar)}
+        ${p.avslut ? faltet('Registret', 'register', avslutsregister(p.avslut)) : ''}
         ${p.bedomning ? html`${faltet('Senaste bedömning', 'senaste', senasteBedomning(p.bedomning, idag))}${
           faltet('Perioden', 'period', periodtext(p.bedomning.period))}` : ''}
         ${p.ovrigt ? ovrigtdel(p.ovrigt, idag) : ''}
