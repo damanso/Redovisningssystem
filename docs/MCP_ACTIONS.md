@@ -3698,3 +3698,42 @@ nyckeln *x* får sin pekare nollställd även när en kalenderhändelse med nyck
 *x* står kvar. Klassificeringen (`human`/`sync`/`ai`) står kvar; det är bara
 pekaren som går. `source_refs_cleared` i svaret och i auditraden `crm.purged`
 är antalet rensade pekare. Åtgärdens schema och svar är oförändrade.
+
+## Rollerna i uppdragen (crm 9.1)
+
+`link_crm_person_contract` kopplar en person i relationsdatan till ett uppdrag
+med en roll, och `unlink_crm_person_contract` tar bort kopplingen (FR-42). Båda
+tar `{ person_id, contract_id, role }` med `.strict()`. Uppdraget är
+`contracts.id`, samma nyckel som uppdragsytans tabeller bär. `role` är en av
+`approver`, `steering_group`, `supplier_counterpart`, `reference` och
+`internal` (godkännare, styrgrupp, leverantörsmotpart, referens, intern); en
+roll utanför listan, en saknad roll eller en extra nyckel ger 400
+`validation_error`. Båda åtgärderna är `write` med `kravManniska`: rollen är en
+människas omdöme, så ett agent-token får 403 `human_required` och ingenting
+skrivs, varken koppling, auditrad eller köpost.
+
+Svaren är `{ person_id, contract_id, role, created }` och
+`{ person_id, contract_id, role, removed }`. Samma koppling två gånger ger
+`created` lika med `false` och fortfarande en rad, och en koppling som inte
+finns ger `removed` lika med `false`. En person eller ett uppdrag utanför bolaget ger 404, också
+vid borttagning. En roll byts genom att kopplingen tas bort och läggs om. När
+något faktiskt ändrades skrivs auditraden `crm.contract_role_linked` eller
+`crm.contract_role_unlinked` i samma transaktion; den bär bara uppdragets id och
+rollens kod.
+
+`merge_crm_people` flyttar den inslagna personens kopplingar till den
+kvarvarande utan dubbletter och redovisar antalet som `contract_roles_moved` i
+svaret och i auditraden `crm.people_merged`; samma flytt sker när
+`merge_crm_organizations` och städytan slår ihop personer. GDPR-raderingen
+(`anonymize_party`) tar personens kopplingar genom kaskad, och ett raderat
+uppdrag tar sina.
+
+Bokföringsgränsen gäller också kopplingen: en privat person kan inte kopplas
+till ett uppdrag, och en person med en roll kan inte bli privat. Båda ger 400
+`privat_bokforingsgrans` med regeln `privat_person_uppdragsroll` i `details`,
+vid koppling och från `set_crm_sfar`; databasens triggrar är spärren bakom.
+
+I vyn visar personhuvudet på relationssidan *Roller i uppdrag*: en rad per
+koppling, «uppdrag · roll», med *Ta bort*, och *Koppla till uppdrag* med
+bolagets uppdrag och de fem rollerna. Pekarna i leverabelregistret och svaret
+på «vem godkänner leverabeln» kommer med berättelse 9.2.

@@ -75,6 +75,7 @@ import type { ProvenanceSource } from '../../services/crmProvenance.js';
 import { CAPTURE_PATHS_IN_OPERATION, contactSuggestions, DEFAULT_SILENCE_DAYS, INCLUDE_UNCONFIRMED_AI_COMMITMENTS, relationState, todayView } from '../../services/crmDerivations.js';
 import { openDeals, type OpenDeal, type OpenDeals } from '../../services/crmDeals.js';
 import { searchCrm } from '../../services/crmMerge.js';
+import { CONTRACT_ROLES, listContractChoices, listPersonContractRoles, type ContractChoice, type PersonContractRole } from '../../services/crmContractRoles.js';
 import { ORG_ROLLER, SFARFILTER, type SfarFilter } from '../../services/crmSfar.js';
 import {
   angraFelText, angraPrivatFlytt, flyttaTillPrivat, flyttFelText, lasPrivatFlytt, lasPrivatIntern, NYCKEL as FLYTT_NYCKEL,
@@ -95,7 +96,7 @@ import { listDocuments } from '../../services/documents.js';
 import { checkApprovalDependency } from '../../actions/dependencies.js';
 import { getUserId } from '../middleware/authenticate.js';
 import type { Referensvisning } from '../../lib/referens.js';
-import { aiMarkning, amount, chip, direktFarskhet, entityLink, errorPage, esc, eyebrow, farskhetsrad, farskhetstid, html, kronor, layout, loginPage, money, monthlyChart, raw, referensvisning, registerPage as registerAccountPage, statusChip, totpChallengePage, type EntityKind, type Raw } from './html.js';
+import { aiMarkning, amount, chip, direktFarskhet, entityLink, errorPage, esc, eyebrow, farskhetsrad, farskhetstid, html, kronor, layout, loginPage, money, monthlyChart, raw, referensvisning, registerPage as registerAccountPage, statusChip, statusEtikett, totpChallengePage, type EntityKind, type Raw } from './html.js';
 import { clearSessionCookie, issuePendingSession, issueSession, page, readPendingUserId, registerUser, verifyCredentials, viewAuth } from './auth.js';
 import { beginTotpSetup, changePassword, confirmTotp, disableTotp, getProfile, updateName, verifyLoginTotp } from '../../services/profile.js';
 import { listNotifications, markAllRead, markRead, unreadCount } from '../../services/notifications.js';
@@ -7022,14 +7023,23 @@ const PERSONHUVUDFALT = [
  * telefon bär 1.3:s ursprungsregel; senaste kontakt härleds ur personens egna
  * kontaktpunkter och säger i ord när det inte finns någon. Huvudet står först i
  * trådkolumnen och har inga inre sektioner.
+ *
+ * Roller i uppdrag (story 9.1, FR-42, UX K4): en rad per koppling, «{uppdrag} ·
+ * {roll}», med Ta bort, och ett hopfällt formulär för att koppla. Formulären går
+ * till relationens befintliga rättningsrutt med två nya handgrepp, så ingen ny
+ * rutt kommer in i navigationskontraktet. En privat person och ett bolag utan
+ * uppdrag får en förklaring i stället för formuläret: ingen knapp visas som bara
+ * kan ge ett fel.
  */
 function personhuvud(
   companyId: string, orgId: string, back: string, filter: ThreadFilter,
   person: {
     id: string; name: string; role_title: string | null; email: string | null; phone: string | null;
-    provenance: Record<string, ProvenanceView>;
+    sfar: string; provenance: Record<string, ProvenanceView>;
   },
   senasteKontakt: unknown,
+  roller: PersonContractRole[],
+  uppdragsval: ContractChoice[],
 ): Raw {
   const har = lageHref(back, filter, person.id);
   const dag = senasteKontakt ? dayOf(senasteKontakt) : null;
@@ -7059,6 +7069,31 @@ function personhuvud(
       <button class="btn btn--primary btn--sm" type="submit">Spara</button>
       <p class="hint">Det du sparar här räknas som ditt beslut. Fält du inte ändrar fortsätter följa källan. Ett tomt fält lämnas oförändrat.</p>
     </form></details>
+    <h3 class="factcard__head" id="personroller-rubrik" style="margin:14px 0 0">Roller i uppdrag</h3>
+    ${roller.map((r) => html`<div class="uppgift"><span class="v">${r.contract_name} · ${statusEtikett(r.role)}</span>${rowAction(
+      `/app/c/${companyId}/relations/${orgId}/edit?handgrepp=uppdragsroll_bort`, 'Ta bort',
+      { fields: { person_id: person.id, contract_id: r.contract_id, role: r.role }, back: har },
+    )}</div>`)}
+    ${/* Listorna saknar required: ett obligatoriskt fält i en hopfälld details
+         går inte att fokusera. Servern prövar valet. */ ''}
+    <details class="rattaform"><summary>Koppla till uppdrag</summary>${
+      person.sfar === 'privat'
+        ? html`<p class="hint">Personen är privat och kopplas inte till uppdrag.</p>`
+        : uppdragsval.length === 0
+          ? html`<p class="hint">Det finns inga uppdrag i bolaget ännu.</p>`
+          : html`<form method="post" action="/app/c/${companyId}/relations/${orgId}/edit?handgrepp=uppdragsroll">
+      <input type="hidden" name="back" value="${har}">
+      <input type="hidden" name="person_id" value="${person.id}">
+      <label>Uppdrag<select name="contract_id"><option value="">Välj uppdrag…</option>${
+        uppdragsval.map((u) => html`<option value="${u.id}">${u.name} (${u.project_name})</option>`)
+      }</select></label>
+      <label>Roll<select name="role"><option value="">Välj roll…</option>${
+        CONTRACT_ROLES.map((kod) => html`<option value="${kod}">${statusEtikett(kod)}</option>`)
+      }</select></label>
+      <button class="btn btn--primary btn--sm" type="submit">Koppla</button>
+      <p class="hint">Rollen är ditt omdöme: bara du kan koppla och ta bort, inte AI-assistenten. Byt roll genom att ta bort och koppla igen.</p>
+    </form>`
+    }</details>
     <p style="margin:10px 0 0"><a href="${lageHref(back, filter, null)}">← Hela relationen</a></p>
   </section>`;
 }
@@ -7950,6 +7985,9 @@ viewRouter.get('/c/:companyId/relations/:orgId', page(async (req, res) => {
     const senasteKontakt = vald
       ? (await listPeople(client, companyId, { organization_id: o.id })).find((p) => p.id === vald.id)?.last_contact_at ?? null
       : null;
+    // Roller i uppdrag (story 9.1): läses bara när en person är vald.
+    const roller = vald ? await listPersonContractRoles(client, companyId, vald.id) : [];
+    const uppdragsval = vald ? await listContractChoices(client, companyId) : [];
     // En rad extra avgör om det finns något äldre; bara de 60 första visas.
     const rader = await relationThread(client, companyId, orgId, {
       filter, limit: THREAD_PAGE_SIZE + 1, before: fore ?? undefined, person_id: vald?.id,
@@ -8182,7 +8220,7 @@ viewRouter.get('/c/:companyId/relations/:orgId', page(async (req, res) => {
         </aside>
 
         <div class="relation__thread">
-          ${vald ? personhuvud(companyId, o.id, back, filter, vald, senasteKontakt) : ''}
+          ${vald ? personhuvud(companyId, o.id, back, filter, vald, senasteKontakt, roller, uppdragsval) : ''}
           ${/* Snabbregistrering överst i tråden: post-it-testet. Ett fält, en
                kanal, ett klick — och tystnadsklockan nollställs. Ingen AI. */ ''}
           <form method="post" action="/app/c/${companyId}/relations/${o.id}/log" class="quickcapture">
@@ -8851,6 +8889,10 @@ viewRouter.post('/c/:companyId/relations/:id/edit', page(async (req, res) => {
     await rattaPersonen(req, res, companyId, id, body, back);
     return;
   }
+  if (handgrepp === 'uppdragsroll' || handgrepp === 'uppdragsroll_bort') {
+    await rattaUppdragsroll(req, res, companyId, id, body, back, handgrepp === 'uppdragsroll_bort');
+    return;
+  }
   if (targets.length > 1) {
     res.redirect(`${back}${back.includes('?') ? '&' : '?'}fel=${encodeURIComponent(FORM_FEL)}`);
     return;
@@ -8921,6 +8963,41 @@ async function rattaPersonen(
     return;
   }
   await runViewAction(req, res, companyId, 'upsert_crm_person', { ...falt, person_id: personId.data }, back);
+}
+
+/** Svaret när personhuvudets formulär skickas utan uppdrag eller roll. */
+const TOMT_UPPDRAGSVAL = 'Välj ett uppdrag och en roll. Inget sparades.';
+
+/**
+ * Personhuvudets Roller i uppdrag (story 9.1). Personen prövas mot relationen
+ * adressen pekar på, som i rättelsen: åtgärdens personmål bär inte relationen.
+ * Ett tomt val sparar ingenting och säger det. Åtgärden prövar resten: en roll
+ * utanför listan ger formulärfelet, ett uppdrag i ett annat bolag 404, och
+ * bokföringsgränsen sitt skäl. En koppling som redan fanns eller redan var borta
+ * står i notisen, så att dubbelklicket syns.
+ */
+async function rattaUppdragsroll(
+  req: Request, res: import('express').Response, companyId: string, id: string,
+  body: Record<string, unknown>, back: string, bort: boolean,
+): Promise<void> {
+  const personId = UuidSchema.safeParse(Object.hasOwn(body, 'person_id') ? body.person_id : undefined);
+  if (!personId.success) throw new NotFoundError('person');
+  await withTenantTransaction(getUserId(req), companyId, (client) =>
+    assertPersonInOrganization(client, companyId, id, personId.data));
+  const contractId = Object.hasOwn(body, 'contract_id') && typeof body.contract_id === 'string' ? body.contract_id.trim() : '';
+  const role = Object.hasOwn(body, 'role') && typeof body.role === 'string' ? body.role.trim() : '';
+  if (contractId === '' || role === '') {
+    res.redirect(`${back}${back.includes('?') ? '&' : '?'}fel=${encodeURIComponent(TOMT_UPPDRAGSVAL)}`);
+    return;
+  }
+  await runViewAction(req, res, companyId, bort ? 'unlink_crm_person_contract' : 'link_crm_person_contract',
+    { person_id: personId.data, contract_id: contractId, role }, back, (result) => {
+      if (result.status !== 'ok') return undefined;
+      const utfall = result.result as { created?: boolean; removed?: boolean };
+      if (!bort && utfall.created === false) return 'Personen har redan den rollen i uppdraget. Inget nytt sparades.';
+      if (bort && utfall.removed === false) return 'Kopplingen fanns inte längre. Inget togs bort.';
+      return undefined;
+    });
 }
 
 // Steg 3 (B): byt sfär på organisationen, en av dess personer eller ett av dess

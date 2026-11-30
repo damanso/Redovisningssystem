@@ -161,10 +161,12 @@ export function correctedCustomerFields(body: unknown):
 }
 
 /** En sluten mängd hindrar okända handgrepp från att välja en skrivväg. */
-const EDIT_TARGETS = Object.freeze({ kundkort: 'kundkort', person: 'person' } as const);
+const EDIT_TARGETS = Object.freeze({
+  kundkort: 'kundkort', person: 'person', uppdragsroll: 'uppdragsroll', uppdragsroll_bort: 'uppdragsroll_bort',
+} as const);
 
 /** Utan grenval bevaras organisations- och händelseformulärens befintliga väg. */
-export function parseEditTarget(value: unknown): 'organisation' | 'kundkort' | 'person' | null {
+export function parseEditTarget(value: unknown): 'organisation' | 'kundkort' | 'person' | 'uppdragsroll' | 'uppdragsroll_bort' | null {
   if (value === undefined) return 'organisation';
   return typeof value === 'string' && Object.hasOwn(EDIT_TARGETS, value)
     ? EDIT_TARGETS[value as keyof typeof EDIT_TARGETS] : null;
