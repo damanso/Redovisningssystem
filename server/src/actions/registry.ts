@@ -14,6 +14,7 @@ import {
 } from '../services/crmRelations.js';
 import { sourceForActor } from '../services/crmProvenance.js';
 import { acceptNameVariant, rejectNameVariant, mergeOrganizations, mergePeople, removeOrganizationNameAlias, searchCrm } from '../services/crmMerge.js';
+import { CONTRACT_ROLES, linkPersonContract, unlinkPersonContract, type ContractRoleInput } from '../services/crmContractRoles.js';
 import { contactSuggestions, INCLUDE_UNCONFIRMED_AI_COMMITMENTS, relationState, silenceReport, todayView } from '../services/crmDerivations.js';
 import { ingestCrmEvents } from '../services/crmIngest.js';
 import { openDeals, syncDealSnapshot, DEAL_STAGES, type DealSnapshotInput } from '../services/crmDeals.js';
@@ -241,6 +242,17 @@ const RutinhandlingSchema = z
     const fel = referensFormFel(h.sort, kanonisktReferensId(h.sort, h.extern_id));
     if (fel) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['extern_id'], message: fel });
   });
+
+/**
+ * En persons roll i ett uppdrag (Story 9.1, FR-42): samma form för koppling
+ * och borttagning. Uppdraget är `contracts.id`, och rollen en kod ur den
+ * slutna listan.
+ */
+const ContractRoleInputSchema = z.object({
+  person_id: UuidSchema,
+  contract_id: UuidSchema,
+  role: z.enum(CONTRACT_ROLES),
+}).strict();
 
 // Registret. Varje action är en väldefinierad, schemavaliderad ingång mot
 // KÄRNANS tjänster — samma serverpåtvingade regler (RLS, tenant, oföränderlighet)
@@ -3211,6 +3223,25 @@ export const ACTIONS: readonly ActionDef<never>[] = [
     inputSchema: z.object({ keep_id: UuidSchema, merge_id: UuidSchema }).strict(),
     handler: (ctx, i: { keep_id: string; merge_id: string }) =>
       mergePeople(ctx.client, ctx.companyId, ctx.userId, i.keep_id, i.merge_id),
+  }),
+  // Story 9.1, FR-42: en roll i ett uppdrag är ett omdöme (A-6). Därför
+  // `kravManniska` och inte en kö: en köpost hade låtit en agent föreslå
+  // omdömet. Spärren sitter i executeAction, så REST, MCP och vyn omfattas.
+  def({
+    name: 'link_crm_person_contract',
+    title: 'Koppla en person till ett uppdrag med en roll',
+    sensitivity: 'write',
+    kravManniska: true,
+    inputSchema: ContractRoleInputSchema,
+    handler: (ctx, i: ContractRoleInput) => linkPersonContract(ctx.client, ctx.companyId, ctx.userId, i),
+  }),
+  def({
+    name: 'unlink_crm_person_contract',
+    title: 'Ta bort en persons roll i ett uppdrag',
+    sensitivity: 'write',
+    kravManniska: true,
+    inputSchema: ContractRoleInputSchema,
+    handler: (ctx, i: ContractRoleInput) => unlinkPersonContract(ctx.client, ctx.companyId, ctx.userId, i),
   }),
   def({
     name: 'search_crm',

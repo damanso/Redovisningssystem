@@ -248,6 +248,13 @@ const STATUS: Record<string, { label: string; kind: ChipKind; icon: string }> = 
   dialogue: { label: 'Dialog', kind: 'info', icon: '◔' },
   proposal: { label: 'Offert', kind: 'info', icon: '→' },
   negotiation: { label: 'Förhandling', kind: 'warn', icon: '±' },
+  // Rollerna i uppdragen (crm.contract_roles, migration 0103). Liten
+  // begynnelsebokstav: de står mitt i raden «{uppdrag} · {roll}».
+  approver: { label: 'godkännare', kind: 'ok', icon: '✓' },
+  steering_group: { label: 'styrgrupp', kind: 'info', icon: '◔' },
+  supplier_counterpart: { label: 'leverantörsmotpart', kind: 'info', icon: '→' },
+  reference: { label: 'referens', kind: 'muted', icon: '○' },
+  internal: { label: 'intern', kind: 'muted', icon: '○' },
 };
 /**
  * Har det har statusvardet en svensk etikett?
@@ -259,6 +266,15 @@ const STATUS: Record<string, { label: string; kind: ChipKind; icon: string }> = 
  */
 export function harStatusEtikett(status: string): boolean {
   return Object.prototype.hasOwnProperty.call(STATUS, status);
+}
+
+/**
+ * Statusvärdets svenska etikett som text, för platser där ett chip inte passar:
+ * raden «{uppdrag} · {roll}» och en `<option>`. Samma tysta reserv som
+ * statusChip(): ett okänt värde blir sig självt.
+ */
+export function statusEtikett(status: string): string {
+  return Object.hasOwn(STATUS, status) ? STATUS[status]!.label : status;
 }
 
 export function statusChip(status: string): Raw {
