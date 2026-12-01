@@ -3035,7 +3035,9 @@ funktionen parsar. Indata, strikt:
   - `namn` — 1–500 tecken;
   - `mime` (valfri) — 1–200 tecken;
   - `andrad` (valfri) — källsystemets ändringstidpunkt, ISO 8601 med tidszon.
-    Saknas den sorteras raden SIST, aldrig som om den var nyast;
+    Saknas den sorteras raden SIST inom samma versionsnummer, aldrig som om den
+    var nyast. Versionen går före datumet, så en högre version utan datum är
+    ändå senaste versionen;
   - `lank` — 1–2 000 tecken, `https://` och inget annat;
   - `sokvag` (valfri) — mappvägen relativt roten. `''` är roten själv, och det
     är också värdet när fältet saknas;
@@ -3078,11 +3080,17 @@ familjer i samma ordning (FR-23).
   `{ sokvag, familjer[] }` per mapp i bokstavsordning med roten först, och
   `valv[]` med valvets familjer utan mappindelning.
 - En familj är `{ nyckel, senaste, tidigare[] }`. Samma `kalla`, samma
-  `sokvag` och samma nyckel ur `familjenyckel` är en familj. Nyckeln tar bort
-  led som BARA säger vilken version av samma sak raden är (version, datum,
-  status, kopia, löpnummer), och bara när de står som egna led.
-- Nyast först inom en familj: störst `andrad`, sedan högst versionsnummer,
-  sedan namnet.
+  `sokvag` och samma nyckel ur `familjenyckel` är en familj. Nyckeln är namnet
+  i gemener utan filändelse, versionsled (v3, rev 2), statusord (utkast,
+  fryst, final), prefixet ”kopia av” och löpnummer i parentes, och bara när de
+  står som egna led. Ett datumled ingår i nyckeln och skiljer familjer, utom
+  när det står omedelbart efter ett versionsled: då är det versionens datum
+  och tas bort. Varken filändelsen, löpnumret eller versionsledets nummer tar
+  ett datumled. Allt annat hör till namnet.
+- Senaste versionen är högsta versionsledet, inte senast ändrade filen. Inom
+  en familj gäller högst versionsnummer, sedan störst ändringsdatum, sedan
+  namnet. Rader utan versionsled ordnas på ändringsdatum, och saknat datum
+  sorteras sist. Familjerna i en mapp ordnas på senastes datum.
 
 **"Aldrig läst" är inte en tom mapp.** `rot` som är `null` och `antal` 0
 betyder att förteckningen aldrig lästs. En rot utan rader betyder att mappen

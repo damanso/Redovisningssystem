@@ -153,6 +153,28 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-01 — 9-1-senaste-versionen-ar-hogsta-versionen-och-familjerna-halls-isar-ratt.**
+  Familjeregeln för Dokumenten följer FR-43: familjenyckeln i
+  `server/src/services/uppdragDokument.ts` behåller handlingens datum och tar
+  bort ett datumled bara när det står omedelbart efter ett versionsled, så
+  «Protokoll-2026-09-03» och «Protokoll-2026-09-17» är två familjer.
+  Ändelsen, löpnumret och versionsledets nummer tar aldrig ett datum. Senaste
+  versionen är högsta versionen: inom en familj gäller högst versionsnummer,
+  sedan störst ändringsdatum, sedan namnet, så en senare redigerad v1 står
+  aldrig före v3. Valvets avsnitt på sidan Dokumenten bär en egen
+  färskhetsrad, «läst ur valvet», med husets `.farskhet`. Fem förväntningar i
+  `server/test/uppdragsytan-dokumenten.test.ts` mätte den äldre regeln och är
+  omskrivna enligt berättelsen. Ingen migration, ingen ny åtgärd, ingen ny
+  rutt, inga nya beroenden; svarets form är oförändrad. Fall: NYC a–d, FAM
+  1–8, ORD a–f, YTA a–e och DOK a i samma provfil. S10.10 punkt 4 i Davids
+  valv beskriver den äldre regeln och skrivs om av Hermes utanför repot.
+  Körningar (observerade): varje uppgift röd före koden och grön efter;
+  provfilen 57/57; typecheck utan fel; hela `npm test` exit 0 med `Test Files
+  239 passed | 1 skipped (240)` och `Tests  5070 passed | 1 skipped (5071)`
+  (det överhoppade fallet är inte berättelsens). `npm run build` inte kört
+  (nekas i kedjan); inga tjänster startade. Utanför repot, orört av
+  berättelsen: avkortad_overlamning, bakvag, continuityvakt, handgrepp,
+  ovrigtforslag och sex_falt KUNDE_INTE i provvaktens körning 2026-12-01.
 - **2026-12-01 — 8-2-avslut-med-oppna-leverabler-enligt-davids-beslut.**
   Davids beslut 2026-10-07 (FR-8) är infört: regeln i
   `server/src/lib/avslutsregel.ts` släpper avslutet också med öppna
