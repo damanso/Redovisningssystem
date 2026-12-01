@@ -25,9 +25,11 @@
 //     visa något åtgärden inte svarar — och då vet ingen vilken av dem som har
 //     rätt.
 //   * **Allt annat hör till namnet.** Familjeregeln plockar bort led som BARA
-//     betyder "vilken version av samma sak" (version, datum, status, kopia,
-//     löpnummer) och bara när de står som egna led. Den gissar aldrig att två
-//     dokument är samma sak för att namnen liknar varandra:
+//     betyder "vilken version av samma sak" (version, status, kopia,
+//     löpnummer) och bara när de står som egna led. Datumet stannar utom
+//     omedelbart efter ett versionsled, där det är versionens datum (FR-43).
+//     Den gissar aldrig att två dokument är samma sak för att namnen liknar
+//     varandra:
 //     `…-FRYST-v3-importform-2026-09-07.md` och `…-FRYST-v3-2026-09-07.md` är
 //     TVÅ familjer, för `importform` är ett ord i namnet och inget annat.
 import type { PoolClient } from 'pg';
@@ -86,14 +88,17 @@ const GRANS_EFTER = '(?=$|[\\s\\-_.()])';
 /** Versionsledets former. Samma lista som versionsnumret läses ur. */
 const VERSIONSLED = '(?:v|ver\\.?\\s*|version\\s+|rev\\.?\\s*)';
 
+/** Versionsdatumet faller med versionsledet, före borttagning av mellanled. */
+const VERSIONSLED_MED_DATUM = new RegExp(
+  `${GRANS_FORE}${VERSIONSLED}\\d+[\\s\\-_.()]+(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})${GRANS_EFTER}`, 'g',
+);
+
 /**
  * Leden som BARA säger vilken version av samma sak raden är. Ordningen är
  * betydelselös — varje mönster körs till det inte längre träffar.
  */
 const LED_BORT: readonly RegExp[] = [
   `${VERSIONSLED}\\d+`,
-  '\\d{4}-\\d{2}-\\d{2}',
-  '\\d{8}',
   '(?:utkast|draft|final|slutlig|fryst|signerat|signerad|signed)',
 ].map((m) => new RegExp(GRANS_FORE + m + GRANS_EFTER, 'g'));
 
@@ -106,8 +111,11 @@ const SKILJETECKEN = /[\s\-_.()]+/g;
 /**
  * Familjens nyckel ur ett filnamn.
  *
- * Gemener, ändelsen bort, och sedan bort med versions-, datum-, status-,
- * kopie- och löpnummerleden — men BARA när de står som egna led. Allt annat hör
+ * Gemener, ändelsen bort, och sedan bort med versions-, status-, kopie- och
+ * löpnummerleden — men BARA när de står som egna led. Datumet stannar utom
+ * omedelbart efter ett versionsled: då är det versionens datum (FR-43).
+ * Det prövas före andra borttagningar så att ett mellanled inte försvinner
+ * och gör ett handlingsdatum till ett versionsdatum. Allt annat hör
  * till namnet: en regel som plockade bort `v3` var som helst i strängen hade
  * slagit samman `arkivering` och `arkiering` lika glatt som två versioner av
  * samma underlag.
@@ -123,6 +131,11 @@ export function familjenyckel(namn: string): string {
   for (let fore = ''; s !== fore;) {
     fore = s;
     s = s.replace(/^(?:kopia av|copy of)\s+/, '');
+  }
+  // Versionsled och direkt efterföljande datum är en enhet i originalnamnet.
+  for (let fore = ''; s !== fore;) {
+    fore = s;
+    s = s.replace(VERSIONSLED_MED_DATUM, '$1');
   }
   // Löpnummer i parentes. Parentesen ÄR avgränsningen, så ledgränsen behövs inte
   // — och utan det här steget hade "X (1)" fått en naken 1 kvar i nyckeln.
@@ -187,12 +200,17 @@ const tidtal = (r: Dokumentrad): number | null => {
 };
 
 /**
- * Nyast först inom en familj: störst `andrad`, sedan högst versionsnummer,
- * sedan namnet. Sista steget är inte kosmetik — utan det kan två rader byta
+ * Nyast först inom en familj: högst versionsnummer, sedan störst `andrad`,
+ * saknat datum sist, och sedan namnet. Senaste versionen betyder högsta
+ * versionsledet, inte senast ändrade filen (FR-43).
+ * Sista steget är inte kosmetik — utan det kan två rader byta
  * plats mellan två omladdningar utan att något ändrats, och då står "senaste
  * versionen" och pekar på olika filer beroende på dagen.
  */
 function nyastForst(a: Dokumentrad, b: Dokumentrad): number {
+  const va = versionsnummer(a.namn);
+  const vb = versionsnummer(b.namn);
+  if (va !== vb) return vb - va;
   const ta = tidtal(a);
   const tb = tidtal(b);
   if (ta !== tb) {
@@ -200,9 +218,6 @@ function nyastForst(a: Dokumentrad, b: Dokumentrad): number {
     if (tb === null) return -1;
     return tb - ta;
   }
-  const va = versionsnummer(a.namn);
-  const vb = versionsnummer(b.namn);
-  if (va !== vb) return vb - va;
   return a.namn.localeCompare(b.namn, 'sv');
 }
 

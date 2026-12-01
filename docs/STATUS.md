@@ -153,6 +153,26 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-01 — 9-1-senaste-versionen-ar-hogsta-versionen-och-familjerna-halls-isar-ratt.**
+  Familjenyckeln behåller handlingens datum utom omedelbart efter ett
+  versionsled, och senaste versionen är högsta versionen före ändringsdatum
+  och namn. Dokumentens valvavsnitt bär sin egen färskhetsrad med källan
+  valvet och förteckningens lästid. Kanons `.farskhet`, tokens och typografi
+  ger samma formspråk, fokus och läsordning som de befintliga ytorna.
+  NYC, FAM, ORD, YTA och DOK i `server/test/uppdragsytan-dokumenten.test.ts`
+  ger 21 nya fall (22 it); exakt fem äldre förväntningar omskrivna enligt
+  FR-43. Typecheck passerade efter Task 1–4. Vitest startades före och efter
+  varje koduppgift, med namngivna regressioner och hela `npm test`, men
+  testfallen kunde inte köras: globalSetup stoppas av
+  `connect EPERM 127.0.0.1:5433` (exit 1). Gröna testutfall är förutsagda,
+  inte observerade; kedjan kör hela sviten före granskning enligt
+  berättelsens databasundantag. `npm run build` inte kört (nekas i kedjan).
+  Ingen ny åtgärd, rutt, migration eller beroende; CRM-kontraktet ändras inte.
+  S10.10 punkt 4 i Davids valv beskriver den äldre regeln och skrivs om av
+  Hermes utanför repot efter driftsättningen. Inga tjänster startade och
+  ingen driftsättning gjord. Förkontrollen: overlamningsregister_fr6 GRÖN;
+  övriga berörda Hermes-prov KUNDE_INTE enligt berättelsen, orörda här.
+
 - **2026-12-01 — 8-2-avslut-med-oppna-leverabler-enligt-davids-beslut.**
   Davids beslut 2026-10-07 (FR-8) är infört: regeln i
   `server/src/lib/avslutsregel.ts` släpper avslutet också med öppna

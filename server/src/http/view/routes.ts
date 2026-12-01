@@ -5866,6 +5866,7 @@ viewRouter.get('/c/:companyId/projects/:projectId/rapporterna', pageFor('project
 //     förteckningens lästidpunkt — inte renderingens — med datumet framför när
 //     den inte är i dag. Har förteckningen aldrig lästs säger sidan det, i stället
 //     för att låta en tom mapp se ut som ett svar (lärdom 7).
+//     Valvets avsnitt bär sin egen rad: dess rader är lästa ur valvet, inte Drive.
 //  5. **Talet överst stämmer med sidans egna rubriker.** "N dokument i M mappar"
 //     räknar valvet som EN plats, för det är en plats på sidan: den som misstror
 //     talet kan räkna `<h2>`-rubrikerna och få samma svar.
@@ -5929,12 +5930,15 @@ const familjerad = (f: Dokumentfamilj): Raw =>
     </details>`);
 
 /** En mapp med sina familjer. Roten har ett namn, inte ett tomt rubrikled. */
-function mappavsnitt(rubrik: string, id: string, familjer: readonly Dokumentfamilj[]): Raw {
+function mappavsnitt(
+  rubrik: string, id: string, familjer: readonly Dokumentfamilj[], farskhet: Raw = html``,
+): Raw {
   return html`<section aria-labelledby="${id}">
     ${/* Mappvägen kan vara lång (`01_Kunder/ILT - Education/Fas 2`) — den bryts
           i stället för att skjuta ut sidan. Typskalan är kanons, aldrig egen. */ ''}
     <h2 id="${id}" style="margin:22px 0 8px;overflow-wrap:anywhere">${rubrik}</h2>
     <div class="log">${familjer.map(familjerad)}</div>
+    ${farskhet}
   </section>`;
 }
 
@@ -5990,7 +5994,8 @@ function dokumentsida(companyId: string, u: Dokumentunderlag, idag: string): Raw
       </div>
     </section>
     ${f.mappar.map((m, i) => mappavsnitt(m.sokvag === '' ? 'Mappens rot' : m.sokvag, `mapp-${String(i)}`, m.familjer))}
-    ${f.valv.length === 0 ? '' : mappavsnitt('I valvet', 'mapp-valv', f.valv)}`;
+    ${f.valv.length === 0 ? '' : mappavsnitt('I valvet', 'mapp-valv', f.valv,
+      html`${f.last_nar === null ? '' : farskhetsrad([`läst ur valvet ${farskhetstid(f.last_nar, idag)}`])}`)}`;
 }
 
 viewRouter.get('/c/:companyId/projects/:projectId/dokumenten', pageFor('projects', 'Dokumenten',
