@@ -64,6 +64,14 @@ function huvud(html: string): string {
   return html.slice(start, slut);
 }
 
+/** `<main>` delat i avslutsblocket och resten: blockets formulär är uppdragets. */
+function avslutOchRest(main: string): { avslut: string; rest: string } {
+  const start = main.lastIndexOf('<section', main.indexOf('aria-labelledby="avslut-rubrik"'));
+  expect(start).toBeGreaterThan(-1);
+  const slut = main.indexOf('</section>', start) + '</section>'.length;
+  return { avslut: main.slice(start, slut), rest: main.slice(0, start) + main.slice(slut) };
+}
+
 /** Undermenyn, isolerad: `aria-current` gäller per navigation. */
 function undermeny(html: string): string {
   const start = html.indexOf('<nav class="subnav"');
@@ -371,6 +379,9 @@ describe('(c) lägena bärs av färg, form och ord', () => {
 // förbudet mäter numera fel sak. Kvar står det som ALLTID gäller — inget
 // skript, inget draggable — och i stället för förbudet prövas att brädan bär
 // exakt rätt knapp per läge, och att tabellen fortfarande inte bär någon.
+// Sedan Story 8.2 (Davids beslut 2026-10-07) bär avslutsblocket «Föreslå
+// avslut» också bredvid öppna leverabler; det formuläret är uppdragets och
+// inte tabellens eller kortens, och mäts för sig.
 // ---------------------------------------------------------------------------
 
 describe('(d) sidan skriver bara det den får skriva', () => {
@@ -380,14 +391,18 @@ describe('(d) sidan skriver bara det den får skriva', () => {
       // Skript finns inte ens i skalet: hela vyn är JS-fri (CSP script-src 'none').
       expect(html).not.toContain('<script');
     }
-    const tabmain = huvud(await tabell());
+    const { avslut, rest: tabmain } = avslutOchRest(huvud(await tabell()));
     expect(tabmain).not.toContain('<form');
     expect(tabmain).not.toContain('<button');
     expect(tabmain).not.toContain('<input');
+    expect([...avslut.matchAll(/<form/g)]).toHaveLength(1);
+    expect(avslut).toContain('name="handling" value="avsluta"');
   });
 
   it('brädan bär en knapp per leverabel som KAN flyttas härifrån — och inte en till', async () => {
-    const main = huvud(await brada());
+    const { avslut, rest: main } = avslutOchRest(huvud(await brada()));
+    expect([...avslut.matchAll(/<form/g)]).toHaveLength(1);
+    expect(avslut).toContain('name="handling" value="avsluta"');
     const antal = (m: RegExp) => [...main.matchAll(m)].length;
     // L1, L5 och L6 står i ej_paborjad; L3 i levererad. L2 (pågår) bär
     // Registrera överlämning och Retur, båda till uppdragets statusbytesadress.

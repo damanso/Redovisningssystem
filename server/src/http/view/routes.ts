@@ -5375,15 +5375,15 @@ function avslutsblock(companyId: string, u: Leveransunderlag, idag: string): Raw
     <div class="panel__body" style="overflow-wrap:anywhere">
       ${a.projektstatus === 'closed'
         ? html`<p style="margin:8px 16px;font-size:13px">Uppdraget är avslutat. Historiken är läsbar men skrivskyddad.</p>`
-        : !a.regel.tillatet
-          ? html`<p style="margin:8px 16px;font-size:13px">Uppdraget avslutas när varje leverabel är godkänd. Avslut med öppna leverabler är inte infört än.</p>
+        : html`${a.regel.oppna.length > 0
+          ? html`<p style="margin:8px 16px;font-size:13px">Leverablerna nedan är inte godkända. Avslutet fryser dem som öppna i uppdragets historik, stänger uppdraget och gör hela historiken läsbar men skrivskyddad. Förslaget går till Uppdrag, där du godkänner det med registret framför dig.</p>
             ${/* Kodmarkeringarna tillhör registret ovan; här är koden en hänvisning i sammanfattningen. */ ''}
             <ul style="margin:6px 16px 14px;padding-left:20px">${a.regel.oppna.map((l) => html`<li>${flera ? html`${l.contract_name}: ` : ''}<strong>${l.kod}</strong>${l.namn === null ? '' : html` · ${l.namn}`} · ${lageord(l.status)}</li>`)}</ul>`
-          : html`<p style="margin:8px 16px;font-size:13px">Alla leverabler är godkända. Avslutet stänger uppdraget och gör hela historiken läsbar men skrivskyddad. Förslaget går till Uppdrag, där du godkänner det med registret framför dig.</p>
-            <form method="post" action="/app/c/${companyId}/projects/${u.projekt.id}/laget" style="margin:8px 16px 14px">
+          : html`<p style="margin:8px 16px;font-size:13px">Alla leverabler är godkända. Avslutet stänger uppdraget och gör hela historiken läsbar men skrivskyddad. Förslaget går till Uppdrag, där du godkänner det med registret framför dig.</p>`}
+          ${a.regel.tillatet ? html`<form method="post" action="/app/c/${companyId}/projects/${u.projekt.id}/laget" style="margin:8px 16px 14px">
               <input type="hidden" name="handling" value="avsluta">
               <button class="btn btn--ghost btn--sm" type="submit">Föreslå avslut</button>
-            </form>`}
+            </form>` : ''}`}
       ${lasvardesFarskhet(lasta, 'avslutsunderlaget', idag)}
     </div>
   </section>`;

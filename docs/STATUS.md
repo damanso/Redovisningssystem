@@ -153,6 +153,32 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-01 — 8-2-avslut-med-oppna-leverabler-enligt-davids-beslut.**
+  Davids beslut 2026-10-07 (FR-8) är infört: regeln i
+  `server/src/lib/avslutsregel.ts` släpper avslutet också med öppna
+  leverabler, och felkoden `avslutsregel_obeslutad` är borta ur regeln,
+  tjänsten och dokumenten. Förprövningen fäller bara okänt (404) och redan
+  avslutat (409 `uppdrag_redan_avslutat`) uppdrag. Avslutet fryser vid
+  godkännandet, efter projektets och avtalens radlås, varje avtals öppna koder
+  i `avslutat_med_oppna` med auditrad, före stängningen. Leveransernas
+  avslutsblock listar de öppna leverablerna och har Föreslå avslut, och
+  undantagsvyns post har Ja och Nej med registret framför David. Åtgärdens
+  titel är «Avsluta uppdraget». Ingen migration, ingen ny åtgärd, ingen ny
+  rutt, inga nya beroenden; navigationskontraktet och CRM-kontraktet ändras
+  inte. Fall: OR a–d, OA a–g, OV a–b och OD a i
+  `server/test/uppdragsytan-avslutsregel.test.ts`; 8.1:s spärrfall (AR a–e,
+  AV a, AV b, AV e, VY a, VY d, UV b, DK a) ersatta enligt berättelsen;
+  Leveransernas (d) mäter avslutsblocket för sig. Ingången: inga RESTER, och
+  DK a var grönt vid ingången. Körningar (observerade): Körning 1 typecheck
+  utan fel och 465/465 gröna i 11 filer; Körning 2 typecheck utan fel och
+  313/313 gröna i 9 filer; Körning 3 de fyra dokumentläsande filerna 206/206
+  gröna, typecheck utan fel och hela `npm test` exit 0 med `Test Files  239
+  passed | 1 skipped (240)` och `Tests  5045 passed | 1 skipped (5046)`
+  (det överhoppade fallet är inte berättelsens). `npm run build` inte kört (nekas i
+  kedjan); inga tjänster startade. Story 8.3 bygger triggern på anteckningen
+  och 8.4 slutkopian. Rött utanför repot före bygget, orört av berättelsen:
+  adresskontraktet, bmadglidning, crmintag och scope_grind RÖDA och
+  continuityvakt och modulprov KUNDE_INTE i provvaktens körningar 2026-11-30.
 - **2026-11-30 — 8-1-avslutet-laser-historiken-och-slutkopian-fardigstalls-anda, två High-fynd i code-review.**
   Avslutet tar samtliga avtals radlås före registerläsningen i
   `server/src/services/uppdragAvslut.ts`, med befintligt `FOR NO KEY UPDATE`.

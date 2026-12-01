@@ -1,19 +1,20 @@
-// Story 8.1: riskerna är ett avslut som låser ett ogodkänt register före Davids
-// regel, flera kopior av regeln, en knapp som bara ger 409 och en köpost som
-// aldrig kan verkställas. Rena regler, REST och de serverrenderade vyerna provas.
+// Story 8.1–8.2: riskerna är flera kopior av regeln, en spärr som står kvar
+// efter Davids beslut 2026-10-07, en lista som fryses ur förslaget i stället
+// för ur registret vid godkännandet, och en vy som påstår något annat än
+// regeln. Rena regler, REST och de serverrenderade vyerna provas.
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import supertest from 'supertest';
 import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { avslutsregel, AVSLUTSREGEL_FELKOD } from '../src/lib/avslutsregel.js';
+import { avslutsregel } from '../src/lib/avslutsregel.js';
+import * as regelmodul from '../src/lib/avslutsregel.js';
 import { avslutaUppdrag, provaAvslutsforslag } from '../src/services/uppdragAvslut.js';
 import { paborjaLeverabel, bekraftaStatusbyte, godkannLeverabel } from '../src/services/uppdragStatus.js';
 import { sattBaseline } from '../src/services/uppdragImport.js';
 import { createApproval } from '../src/services/approvals.js';
 import { withTenantTransaction } from '../src/db/tx.js';
 import { api, app, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
-import { provaMottagetFel } from './uppdragImportHelper.js';
 import { importeraOchGodkann } from './uppdragImportHelper.js';
 import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js';
 import type { Undantag, Undantagspost } from '../src/services/uppdragUndantag.js';
@@ -25,31 +26,37 @@ async function tsfiler(dir: string): Promise<string[]> {
     ? tsfiler(`${dir}/${e.name}`) : e.name.endsWith('.ts') ? [`${dir}/${e.name}`] : []))).flat();
 }
 
-describe('AR regeln (ren)', () => {
-  it('AR a tomt och helt godkänt register släpps', () => {
+describe('OR regeln efter Davids beslut (ren)', () => {
+  it('OR a tomt och helt godkänt register släpps utan öppna', () => {
     expect(avslutsregel([])).toEqual({ tillatet: true, oppna: [] });
     expect(avslutsregel([{ status: 'godkand' }, { status: 'godkand' }])).toEqual({ tillatet: true, oppna: [] });
   });
-  it('AR b varje öppet läge fälls', () => {
+  it('OR b varje öppet läge släpps och listas, blandat i inmatningens ordning', () => {
     for (const status of ['ej_paborjad', 'pagar', 'levererad', 'avvisad']) {
       const post = { status };
-      expect(avslutsregel([post])).toEqual({ tillatet: false, felkod: 'avslutsregel_obeslutad', oppna: [post] });
+      expect(avslutsregel([post])).toEqual({ tillatet: true, oppna: [post] });
     }
-  });
-  it('AR c blandat, okänt och versalt räknas öppet i inmatningens ordning', () => {
     const poster = ['pagar', 'godkand', 'klar', 'Godkand', 'levererad'].map((status, id) => ({ status, id }));
-    expect(avslutsregel(poster)).toEqual({ tillatet: false, felkod: 'avslutsregel_obeslutad', oppna: [poster[0], poster[2], poster[3], poster[4]] });
+    const utfall = avslutsregel(poster);
+    expect(utfall.tillatet).toBe(true);
+    expect(utfall.oppna).toEqual([poster[0], poster[2], poster[3], poster[4]]);
+    [0, 2, 3, 4].forEach((i, n) => expect(utfall.oppna[n]).toBe(poster[i]));
+    expect(Object.keys(utfall).sort()).toEqual(['oppna', 'tillatet']);
   });
-  it('AR d regeln är ren och exporterar felkoden', async () => {
+  it('OR c regeln är ren och exporterar bara funktionen', async () => {
     const text = await readFile(`${src}/lib/avslutsregel.ts`, 'utf8');
     expect(text).not.toMatch(/^\s*import\b/m);
-    expect(AVSLUTSREGEL_FELKOD).toBe('avslutsregel_obeslutad');
+    expect(Object.keys(regelmodul)).toEqual(['avslutsregel']);
   });
-  it('AR e felkoden finns bara i regelns fil, även räknat kommentarer', async () => {
+  it('OR d felkoden finns i ingen fil, och regel, tjänst och register saknar spärrtexterna', async () => {
     const filer = await tsfiler(src);
     const traffar = [];
     for (const fil of filer) if ((await readFile(fil, 'utf8')).includes('avslutsregel_obeslutad')) traffar.push(fil.slice(src.length).replace(/^\//, ''));
-    expect(traffar).toEqual(['lib/avslutsregel.ts']);
+    expect(traffar).toEqual([]);
+    for (const fil of ['lib/avslutsregel.ts', 'services/uppdragAvslut.ts', 'actions/registry.ts']) {
+      const text = await readFile(`${src}/${fil}`, 'utf8');
+      for (const del of ['infört än', 'när varje leverabel är godkänd']) expect(text, `${fil}: ${del}`).not.toContain(del);
+    }
   });
 });
 
@@ -176,30 +183,6 @@ beforeAll(async () => {
 });
 
 describe('AV regeln i åtgärden', () => {
-  it('AV a människans öppna register fälls utan köpost, audit eller stängning', async () => {
-    const u = await nyttUppdrag('AV a', { L1: 'godkand', L2: 'pagar' });
-    const fore = await kon();
-    const audit = () => withAdmin(async (c) => (await c.query("SELECT id FROM audit_log WHERE company_id=$1 AND action='action.approval_requested' ORDER BY id", [companyId])).rows);
-    const auditFore = await audit();
-    const res = await act('avsluta_uppdrag', { project_id: u.projektId });
-    expect(res.status, JSON.stringify(res.body)).toBe(409);
-    expect(res.body.error).toBe('avslutsregel_obeslutad');
-    // Transporten exponerar inte AppError.message. Pröva tjänstens svenska
-    // meddelande i samma tenantkontext, utan att ändra HTTP-kontraktet.
-    await expect(withTenantTransaction(user.userId, companyId, (c) => provaAvslutsforslag(c, companyId, u.projektId)))
-      .rejects.toThrow(/L2 \(pågår\)/);
-    expect(await kon()).toEqual(fore);
-    expect(await audit()).toEqual(auditFore);
-    expect(await tillstand(u)).toEqual({ status: 'active', avslutat_med_oppna: null });
-  });
-  it('AV b agentens öppna register fälls före kön', async () => {
-    const u = await nyttUppdrag('AV b', { L2: 'pagar' });
-    const fore = await kon();
-    const res = await act('avsluta_uppdrag', { project_id: u.projektId }, agentToken);
-    expect(res.status, JSON.stringify(res.body)).toBe(409);
-    expect(res.body.error).toBe('avslutsregel_obeslutad');
-    expect(await kon()).toEqual(fore);
-  });
   it('AV c godkänt och tomt register köar exakt ett förslag vardera', async () => {
     for (const koder of [{ L1: 'godkand', L2: 'godkand' }, {}] as Record<string, string>[]) {
       const u = await nyttUppdrag('AV c', koder);
@@ -219,103 +202,6 @@ describe('AV regeln i åtgärden', () => {
       expect(res.body.error).toBe(code);
     }
     expect(await kon()).toEqual(fore);
-  });
-  it('AV e verkställigheten prövar igen utan delvis skrivning', async () => {
-    const u = await nyttUppdrag('AV e', { L1: 'godkand' });
-    const id = await begar(u);
-    const kopior = () => withAdmin(async (c) => (await c.query('SELECT id FROM uppdrag_registerkopia WHERE company_id=$1 ORDER BY id', [companyId])).rows);
-    const fore = await kopior();
-    await withAdmin((c) => c.query("UPDATE uppdrag_leverabel SET status='avvisad' WHERE contract_id=$1", [u.avtalId]));
-    const res = await api.post(`${co()}/approvals/${id}/approve`).set(auth()).send({});
-    await provaMottagetFel(res, companyId, user, 'avslutsregel_obeslutad', verkstallLogg);
-    expect(await tillstand(u)).toEqual({ status: 'active', avslutat_med_oppna: null });
-    expect(await withAdmin(async (c) => (await c.query('SELECT id FROM uppdrag_beslut WHERE company_id=$1 AND approval_id=$2', [companyId, id])).rows)).toEqual([]);
-    expect(await kopior()).toEqual(fore);
-
-    // Samma felklass för alla tre människosteg, även när flera avtal finns.
-    // Det gamla avslutet läser föregående status och fäller utan att vänta.
-    for (const steg of ['paborja', 'retur', 'godkann'] as const) {
-      const fran = { paborja: 'ej_paborjad', retur: 'pagar', godkann: 'levererad' }[steg];
-      const samtidig = await nyttUppdrag(`AV e ${steg}`, { L1: fran });
-      const andra = await nyttUppdrag(`AV e ${steg} andra`, { L1: 'godkand' }, samtidig.projektId);
-      await withAdmin((c) => c.query('UPDATE contracts SET godkannare=$2 WHERE id=$1', [samtidig.avtalId, 'Avtalets godkännare']));
-      const utfall = await samtidigtAvslut(samtidig, (c) => {
-        const input = { contract_id: samtidig.avtalId, leverabel_kod: 'L1' };
-        return steg === 'paborja' ? paborjaLeverabel(c, companyId, user.userId, input)
-          : steg === 'retur' ? bekraftaStatusbyte(c, companyId, user.userId, { ...input, utfall: 'retur' })
-            : godkannLeverabel(c, companyId, user.userId, { ...input, kanal: 'mejl' });
-      });
-      if (steg === 'godkann') {
-        expect(utfall.fel).toBeNull();
-        expect(utfall.varde?.status).toBe('closed');
-        expect(await tillstand(samtidig)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
-        expect(await tillstand(andra)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
-      } else {
-        expect(utfall.fel).toMatchObject({ code: 'avslutsregel_obeslutad' });
-        expect(await tillstand(samtidig)).toEqual({ status: 'active', avslutat_med_oppna: null });
-        expect(await tillstand(andra)).toEqual({ status: 'active', avslutat_med_oppna: null });
-      }
-    }
-
-    // Reviewpunkt 2 är samma mekanism: importer kan skapa nya rader, också
-    // i ett hittills tomt avtal. Pröva commit/rollback över ett/flera avtal.
-    for (const rullaTillbaka of [false, true]) {
-      for (const flera of [false, true]) {
-        const samtidig = await nyttUppdrag(`AV e baseline ${rullaTillbaka} ${flera}`, flera ? { L1: 'godkand' } : {});
-        const andra = flera ? await nyttUppdrag('AV e andra avtalet', { L1: 'godkand' }, samtidig.projektId) : null;
-        const mal = andra ?? samtidig;
-        const avtal = [samtidig, ...(andra ? [andra] : [])];
-        const avslutsaudit = () => withAdmin(async (c) => (await c.query(
-          `SELECT id FROM audit_log WHERE company_id=$1
-             AND (action='uppdrag.avslutat_med_oppna' AND details->>'project_id'=$2
-               OR action='project.set_status' AND entity_id=$2) ORDER BY id`,
-          [companyId, samtidig.projektId],
-        )).rows);
-        const auditFore = await avslutsaudit();
-        const utfall = await samtidigtAvslut(samtidig, async (c) => {
-          const importerat = await sattBaseline(c, companyId, user.userId, {
-            contract_id: mal.avtalId, kontraktstext: LEVERANSKONTRAKT_NVR001,
-          });
-          // Avslutet startar först sedan importens ej_paborjad-rader skrivits
-          // och importen håller avtalslåset, men före importens commit.
-          expect(importerat.leverabelrader_skapade).toBe(flera ? 5 : 6);
-        }, rullaTillbaka);
-        if (rullaTillbaka) {
-          expect(utfall.fel).toBeNull();
-          expect(utfall.varde?.status).toBe('closed');
-          for (const a of avtal) expect(await tillstand(a)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
-        } else {
-          expect(utfall.fel).toMatchObject({ code: 'avslutsregel_obeslutad' });
-          for (const a of avtal) expect(await tillstand(a)).toEqual({ status: 'active', avslutat_med_oppna: null });
-          expect(await avslutsaudit()).toEqual(auditFore);
-        }
-        const rader = await withAdmin(async (c) => (await c.query(
-          'SELECT kod,status FROM uppdrag_leverabel WHERE company_id=$1 AND contract_id=$2 ORDER BY kod',
-          [companyId, mal.avtalId],
-        )).rows);
-        expect(rader).toEqual(rullaTillbaka ? (flera ? [{ kod: 'L1', status: 'godkand' }] : [])
-          : ['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map((kod) => ({ kod, status: flera && kod === 'L1' ? 'godkand' : 'ej_paborjad' })));
-      }
-    }
-
-    // Omvänd ordning: importen kan ha hunnit skriva barnrader innan den når
-    // kopieanropets avtalslås. Efter avslutets commit ska hela importen falla.
-    const avslutForst = await nyttUppdrag('AV e avslut först', { L1: 'godkand' });
-    const importutfall = await samtidigaTransaktioner(
-      (c) => avslutaUppdrag(c, companyId, user.userId, avslutForst.projektId),
-      (c) => sattBaseline(c, companyId, user.userId, {
-        contract_id: avslutForst.avtalId, kontraktstext: LEVERANSKONTRAKT_NVR001,
-      }),
-    );
-    expect(importutfall.fel).toMatchObject({ code: 'P0001' });
-    expect(await tillstand(avslutForst)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
-    await withAdmin(async (c) => {
-      const leverabler = (await c.query('SELECT kod,status FROM uppdrag_leverabel WHERE contract_id=$1 ORDER BY kod', [avslutForst.avtalId])).rows;
-      expect(leverabler).toEqual([{ kod: 'L1', status: 'godkand' }]);
-      for (const tabell of ['contract_parts', 'uppdrag_registerkopia']) {
-        expect((await c.query(`SELECT id FROM ${tabell} WHERE company_id=$1 AND contract_id=$2`, [companyId, avslutForst.avtalId])).rows).toEqual([]);
-      }
-    });
   });
   it('AV f grannbolagets uppdrag ger 404 utan kö i något bolag', async () => {
     const p = await api.post(`/api/companies/${granne}/actions/create_project`).set(auth()).send({ name: 'Grannprojekt' });
@@ -375,33 +261,209 @@ async function lasPost(id: string): Promise<Undantagspost> {
   return p!;
 }
 
+describe('OA avslut med öppna leverabler', () => {
+  it('OA a människans förslag på ett öppet register köas utan att något skrivs', async () => {
+    const u = await nyttUppdrag('OA a', { L1: 'godkand', L2: 'pagar' });
+    const fore = await kon();
+    const audit = () => withAdmin(async (c) => (await c.query("SELECT id FROM audit_log WHERE company_id=$1 AND action='action.approval_requested' ORDER BY id", [companyId])).rows);
+    const auditFore = await audit();
+    const id = await begar(u);
+    const nya = (await kon()).filter((r) => !fore.some((f) => f.id === r.id));
+    expect(nya).toEqual([{ id, action: 'avsluta_uppdrag', input: { project_id: u.projektId } }]);
+    expect(await audit()).toHaveLength(auditFore.length + 1);
+    expect(await tillstand(u)).toEqual({ status: 'active', avslutat_med_oppna: null });
+    await expect(withTenantTransaction(user.userId, companyId, (c) => provaAvslutsforslag(c, companyId, u.projektId)))
+      .resolves.toBeUndefined();
+  });
+  it('OA b agentens förslag på ett öppet register köas', async () => {
+    const u = await nyttUppdrag('OA b', { L2: 'pagar' });
+    const fore = await kon();
+    const res = await act('avsluta_uppdrag', { project_id: u.projektId }, agentToken);
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    expect(res.body.status).toBe('pending_approval');
+    const nya = (await kon()).filter((r) => !fore.some((f) => f.id === r.id));
+    expect(nya).toHaveLength(1);
+    expect(nya[0]).toMatchObject({ action: 'avsluta_uppdrag', input: { project_id: u.projektId } });
+  });
+  it('OA c godkännandet fryser de öppna per avtal med audit, beslutsrad och panel', async () => {
+    const u = await nyttUppdrag('OA c', { L1: 'godkand', L2: 'pagar', L4: 'levererad' });
+    const t = await nyttUppdrag('OA c tillägg', { T1: 'avvisad', T2: 'godkand' }, u.projektId);
+    const id = await begar(u);
+    const res = await api.post(`${co()}/approvals/${id}/approve`).set(auth()).send({});
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.result.status).toBe('closed');
+    expect(res.body.result.avtal).toEqual([
+      { contract_id: u.avtalId, namn: 'OA c', oppna: ['L2', 'L4'] },
+      { contract_id: t.avtalId, namn: 'OA c tillägg', oppna: ['T1'] },
+    ]);
+    expect(await tillstand(u)).toEqual({ status: 'closed', avslutat_med_oppna: ['L2', 'L4'] });
+    expect(await tillstand(t)).toEqual({ status: 'closed', avslutat_med_oppna: ['T1'] });
+    const audit = await withAdmin(async (c) => (await c.query(
+      "SELECT entity_id, details FROM audit_log WHERE company_id=$1 AND action='uppdrag.avslutat_med_oppna' AND details->>'project_id'=$2 ORDER BY id",
+      [companyId, u.projektId],
+    )).rows);
+    expect(audit.map((r) => ({ entity_id: r.entity_id, oppna: r.details.oppna }))).toEqual([
+      { entity_id: u.avtalId, oppna: ['L2', 'L4'] },
+      { entity_id: t.avtalId, oppna: ['T1'] },
+    ]);
+    const beslut = await withAdmin(async (c) => (await c.query(
+      'SELECT utfall, handling FROM uppdrag_beslut WHERE company_id=$1 AND approval_id=$2', [companyId, id],
+    )).rows);
+    expect(beslut).toHaveLength(1);
+    expect(beslut[0].utfall).toBe('ja');
+    expect(beslut[0].handling.typ).toBe('uppdrag_avslutat');
+    expect(beslut[0].handling.avtal).toEqual([
+      { contract_id: u.avtalId, oppna: ['L2', 'L4'] },
+      { contract_id: t.avtalId, oppna: ['T1'] },
+    ]);
+    const forsta = await sida(bas(u));
+    const start = forsta.indexOf('aria-labelledby="avslut-oppet"');
+    expect(start).toBeGreaterThan(-1);
+    const panel = forsta.slice(start, forsta.indexOf('</section>', start));
+    expect(panel).toContain('3 leverabler stod öppna');
+    for (const kod of ['L2', 'L4', 'T1']) expect(panel).toContain(`>${kod}<`);
+    for (const kod of ['L1', 'T2']) expect(panel).not.toContain(`>${kod}<`);
+  });
+  it('OA d listan läses ur registret vid godkännandet, inte ur förslaget', async () => {
+    const u = await nyttUppdrag('OA d', { L1: 'godkand', L2: 'godkand' });
+    const id = await begar(u);
+    await withAdmin((c) => c.query("UPDATE uppdrag_leverabel SET status='avvisad' WHERE company_id=$1 AND contract_id=$2 AND kod='L2'", [companyId, u.avtalId]));
+    const res = await api.post(`${co()}/approvals/${id}/approve`).set(auth()).send({});
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.result.avtal[0].oppna).toEqual(['L2']);
+    expect(await tillstand(u)).toEqual({ status: 'closed', avslutat_med_oppna: ['L2'] });
+    const beslut = await withAdmin(async (c) => (await c.query(
+      'SELECT utfall FROM uppdrag_beslut WHERE company_id=$1 AND approval_id=$2', [companyId, id],
+    )).rows);
+    expect(beslut).toEqual([{ utfall: 'ja' }]);
+  });
+  it('OA e samtidiga skrivare: listan som fryses är det incheckade registrets', async () => {
+    // Alla tre människostegen, även när flera avtal finns. Avslutet väntar på
+    // skrivarens avtalslås och fryser läget efter skrivarens commit.
+    for (const steg of ['paborja', 'retur', 'godkann'] as const) {
+      const fran = { paborja: 'ej_paborjad', retur: 'pagar', godkann: 'levererad' }[steg];
+      const samtidig = await nyttUppdrag(`OA e ${steg}`, { L1: fran });
+      const andra = await nyttUppdrag(`OA e ${steg} andra`, { L1: 'godkand' }, samtidig.projektId);
+      await withAdmin((c) => c.query('UPDATE contracts SET godkannare=$2 WHERE id=$1', [samtidig.avtalId, 'Avtalets godkännare']));
+      const utfall = await samtidigtAvslut(samtidig, (c) => {
+        const input = { contract_id: samtidig.avtalId, leverabel_kod: 'L1' };
+        return steg === 'paborja' ? paborjaLeverabel(c, companyId, user.userId, input)
+          : steg === 'retur' ? bekraftaStatusbyte(c, companyId, user.userId, { ...input, utfall: 'retur' })
+            : godkannLeverabel(c, companyId, user.userId, { ...input, kanal: 'mejl' });
+      });
+      expect(utfall.fel).toBeNull();
+      expect(utfall.varde?.status).toBe('closed');
+      // `godkann` skiljer det incheckade registret ([]) från läget före skrivaren (['L1']).
+      expect(await tillstand(samtidig)).toEqual({ status: 'closed', avslutat_med_oppna: steg === 'godkann' ? [] : ['L1'] });
+      expect(await tillstand(andra)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
+    }
+
+    // Importer kan skapa nya rader, också i ett hittills tomt avtal. Pröva
+    // commit/rollback över ett/flera avtal.
+    for (const rullaTillbaka of [false, true]) {
+      for (const flera of [false, true]) {
+        const samtidig = await nyttUppdrag(`OA e baseline ${rullaTillbaka} ${flera}`, flera ? { L1: 'godkand' } : {});
+        const andra = flera ? await nyttUppdrag('OA e andra avtalet', { L1: 'godkand' }, samtidig.projektId) : null;
+        const mal = andra ?? samtidig;
+        const avtal = [samtidig, ...(andra ? [andra] : [])];
+        const avslutsaudit = () => withAdmin(async (c) => (await c.query(
+          `SELECT id FROM audit_log WHERE company_id=$1
+             AND (action='uppdrag.avslutat_med_oppna' AND details->>'project_id'=$2
+               OR action='project.set_status' AND entity_id=$2) ORDER BY id`,
+          [companyId, samtidig.projektId],
+        )).rows);
+        const auditFore = await avslutsaudit();
+        const utfall = await samtidigtAvslut(samtidig, async (c) => {
+          const importerat = await sattBaseline(c, companyId, user.userId, {
+            contract_id: mal.avtalId, kontraktstext: LEVERANSKONTRAKT_NVR001,
+          });
+          // Avslutet startar först sedan importens ej_paborjad-rader skrivits
+          // och importen håller avtalslåset, men före importens commit.
+          expect(importerat.leverabelrader_skapade).toBe(flera ? 5 : 6);
+        }, rullaTillbaka);
+        expect(utfall.fel).toBeNull();
+        expect(utfall.varde?.status).toBe('closed');
+        const listor = rullaTillbaka ? [[], []]
+          : flera ? [[], ['L2', 'L3', 'L4', 'L5', 'L6']] : [['L1', 'L2', 'L3', 'L4', 'L5', 'L6']];
+        for (const [i, a] of avtal.entries()) expect(await tillstand(a)).toEqual({ status: 'closed', avslutat_med_oppna: listor[i] });
+        expect(await avslutsaudit()).toHaveLength(auditFore.length + avtal.length + 1);
+        const rader = await withAdmin(async (c) => (await c.query(
+          'SELECT kod,status FROM uppdrag_leverabel WHERE company_id=$1 AND contract_id=$2 ORDER BY kod',
+          [companyId, mal.avtalId],
+        )).rows);
+        expect(rader).toEqual(rullaTillbaka ? (flera ? [{ kod: 'L1', status: 'godkand' }] : [])
+          : ['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map((kod) => ({ kod, status: flera && kod === 'L1' ? 'godkand' : 'ej_paborjad' })));
+      }
+    }
+
+    // Omvänd ordning: importen kan ha hunnit skriva barnrader innan den når
+    // kopieanropets avtalslås. Efter avslutets commit ska hela importen falla.
+    const avslutForst = await nyttUppdrag('OA e avslut först', { L1: 'godkand' });
+    const importutfall = await samtidigaTransaktioner(
+      (c) => avslutaUppdrag(c, companyId, user.userId, avslutForst.projektId),
+      (c) => sattBaseline(c, companyId, user.userId, {
+        contract_id: avslutForst.avtalId, kontraktstext: LEVERANSKONTRAKT_NVR001,
+      }),
+    );
+    expect(importutfall.fel).toMatchObject({ code: 'P0001' });
+    expect(await tillstand(avslutForst)).toEqual({ status: 'closed', avslutat_med_oppna: [] });
+    await withAdmin(async (c) => {
+      const leverabler = (await c.query('SELECT kod,status FROM uppdrag_leverabel WHERE contract_id=$1 ORDER BY kod', [avslutForst.avtalId])).rows;
+      expect(leverabler).toEqual([{ kod: 'L1', status: 'godkand' }]);
+      for (const tabell of ['contract_parts', 'uppdrag_registerkopia']) {
+        expect((await c.query(`SELECT id FROM ${tabell} WHERE company_id=$1 AND contract_id=$2`, [companyId, avslutForst.avtalId])).rows).toEqual([]);
+      }
+    });
+  });
+  it('OA f från Leveranserna genom undantagsvyns Ja till den frysta panelen', async () => {
+    const u = await nyttUppdrag('OA f', { L1: 'godkand', L2: 'pagar' });
+    const fore = await kon();
+    const res = await ua.post(`${bas(u)}/laget`).type('form').send({ handling: 'avsluta' });
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(`/app/c/${companyId}/uppdrag`);
+    const nya = (await kon()).filter((r) => !fore.some((f) => f.id === r.id));
+    expect(nya).toHaveLength(1);
+    expect(nya[0]).toMatchObject({ action: 'avsluta_uppdrag', input: { project_id: u.projektId } });
+    const id = nya[0]!.id as string;
+    const p = await lasPost(id);
+    expect(p.avslut?.genomforbart).toBe(true);
+    expect(p.avslut?.leverabler).toEqual([
+      { contract_name: 'OA f', kod: 'L1', namn: null, status: 'godkand', lage_ord: 'godkänd' },
+      { contract_name: 'OA f', kod: 'L2', namn: null, status: 'pagar', lage_ord: 'pågår' },
+    ]);
+    expect(p.forslag.varde).toEqual({ fran: null, till: 'Uppdraget avslutas. OA f: L2', belopp_ore: null });
+    expect(p.val.text).toBe('Godkänn avslutet, eller säg nej med skäl.');
+    const kort = postkort(await sida(res.headers.location!), id);
+    expect(kort).toContain('Registret'); expect(kort).toContain('>L2<'); expect(kort).toContain('pågår');
+    expect(formular(kort).some((f) => f.includes('value="ja"'))).toBe(true);
+    expect(formular(kort).some((f) => f.includes('value="nej"'))).toBe(true);
+    const ja = await ua.post(`/app/c/${companyId}/uppdrag`).type('form').send({ handling: 'ja', approval_id: id });
+    expect(ja.status).toBe(302);
+    expect(await tillstand(u)).toEqual({ status: 'closed', avslutat_med_oppna: ['L2'] });
+    const forsta = await sida(bas(u));
+    const start = forsta.indexOf('aria-labelledby="avslut-oppet"');
+    expect(start).toBeGreaterThan(-1);
+    const panel = forsta.slice(start, forsta.indexOf('</section>', start));
+    expect(panel).toContain('1 leverabel stod öppen');
+    expect(panel).toContain('>L2<');
+    expect(panel).not.toContain('>L1<');
+  });
+  it('OA g en äldre köpost med öppen leverabel får Ja och Nej', async () => {
+    const u = await nyttUppdrag('OA g', { L2: 'pagar' });
+    const id = await plantera(u);
+    const p = await lasPost(id);
+    expect(p.avslut).toEqual({ genomforbart: true, leverabler: [{ contract_name: 'OA g', kod: 'L2', namn: null, status: 'pagar', lage_ord: 'pågår' }] });
+    expect(p.val.text).toBe('Godkänn avslutet, eller säg nej med skäl.');
+    const kort = postkort(await sida(`/app/c/${companyId}/uppdrag`), id);
+    expect(formular(kort).some((f) => f.includes('value="ja"'))).toBe(true);
+    expect(formular(kort).some((f) => f.includes('value="nej"'))).toBe(true);
+  });
+});
+
 describe('VY avslutet på Leveranserna', () => {
-  let oppet: Uppdrag;
   let godkant: Uppdrag;
   beforeAll(async () => {
-    oppet = await nyttUppdrag('VY öppet', { L1: 'godkand', L2: 'pagar', L3: 'ej_paborjad', L4: 'levererad', L5: 'avvisad' });
-    await nyttUppdrag('VY tillägg 2026', { L2: 'pagar', T1: 'avvisad' }, oppet.projektId);
     godkant = await nyttUppdrag('VY godkänt', { L1: 'godkand', L2: 'godkand' });
-  });
-  it('VY a öppna leverabler listas i avslutsblocket utan avslutsknapp', async () => {
-    for (const lage of ['', '?lage=tabell']) {
-      const text = await sida(`${bas(oppet)}/leveranserna${lage}`);
-      const block = avslutssektion(text);
-      expect(block).toContain('>L2<'); expect(block).toContain('pågår');
-      expect(block).toContain('>L3<'); expect(block).toContain('ej påbörjad');
-      expect(block).toContain('>L4<'); expect(block).toContain('levererad');
-      expect(block).toContain('>L5<'); expect(block).toContain('avvisad');
-      expect(block).toContain('>T1<'); expect(block).toContain('VY tillägg 2026');
-      expect(block).not.toContain('>L1<');
-      expect(text).not.toContain('name="handling" value="avsluta"');
-      expect(text).not.toContain('Föreslå avslut');
-      expect(block).not.toContain('null');
-      // Två avtal kan ha samma kod; multipliciteten är registrets, aldrig
-      // dubblerad av avslutets sammanfattning. Alla fyra öppna lägen prövas.
-      expect(registerkoder(text)).toEqual(['L1', 'L2', 'L2', 'L3', 'L4', 'L5', 'T1']);
-      expect(block).not.toContain('class="code"');
-      provaAvslutsfarskhet(block);
-    }
   });
   it('VY b godkänt register får formuläret till Läget utan id i indatat', async () => {
     const text = await sida(`${bas(godkant)}/leveranserna`);
@@ -428,15 +490,6 @@ describe('VY avslutet på Leveranserna', () => {
     expect(nya[0]).toMatchObject({ action: 'avsluta_uppdrag', input: { project_id: godkant.projektId } });
     const kort = postkort(await sida(res.headers.location!), nya[0]!.id);
     expect(kort).toContain('data-postslag="avslut"');
-  });
-  it('VY d öppet register leder till förstasidans begripliga fel utan köpost', async () => {
-    const fore = await kon();
-    const res = await ua.post(`${bas(oppet)}/laget`).type('form').send({ handling: 'avsluta' });
-    expect(res.status).toBe(302);
-    const url = new URL(res.headers.location!, 'http://localhost');
-    expect(url.pathname).toBe(bas(oppet));
-    expect(url.searchParams.get('fel')).toContain('Öppna nu');
-    expect(await kon()).toEqual(fore);
   });
   it('VY e stängt, tomt register och uppdrag utan avtal har skilda lägen', async () => {
     const stangt = await nyttUppdrag('VY stängt', { L1: 'godkand' });
@@ -499,16 +552,6 @@ describe('UV posten avslut', () => {
     expect(formular(kort).some((f) => f.includes('value="ja"'))).toBe(true);
     expect(formular(kort).some((f) => f.includes('value="nej"'))).toBe(true);
   });
-  it('UV b äldre förslag med öppen leverabel har bara Nej och tydligt skäl', async () => {
-    const p = await lasPost(aldrePost);
-    expect(p.avslut?.genomforbart).toBe(false);
-    expect(p.avslut?.leverabler).toEqual([{ contract_name: 'UV äldre', kod: 'L2', namn: null, status: 'pagar', lage_ord: 'pågår' }]);
-    expect(p.val.text).toBe('Avslutet kan inte godkännas medan någon leverabel är öppen, eftersom avslut med öppna leverabler inte är infört än. Säg nej med skäl.');
-    const kort = postkort(await sida(`/app/c/${companyId}/uppdrag`), aldrePost);
-    expect(kort).toContain('Registret'); expect(kort).toContain('>L2<'); expect(kort).toContain('pågår');
-    expect(formular(kort).some((f) => f.includes('value="nej"'))).toBe(true);
-    expect(formular(kort).some((f) => f.includes('value="ja"'))).toBe(false);
-  });
   it('UV c Nej med skäl registreras och lämnar uppdraget aktivt', async () => {
     const res = await ua.post(`/app/c/${companyId}/uppdrag`).type('form').send({ handling: 'nej', approval_id: aldrePost, skal: 'Vi fortsätter leveransen' });
     expect(res.status).toBe(302);
@@ -539,17 +582,76 @@ describe('UV posten avslut', () => {
   });
 });
 
-describe('DK dokumentationen', () => {
-  it('DK a åtgärd, arkitektur och senaste sessionsrad speglar avslutsregeln', async () => {
+describe('OV avslutsblocket och spärrtexterna', () => {
+  it('OV a öppna leverabler listas i avslutsblocket bredvid Föreslå avslut', async () => {
+    const u = await nyttUppdrag('OV öppet', { L1: 'godkand', L2: 'pagar', L3: 'ej_paborjad', L4: 'levererad', L5: 'avvisad' });
+    await nyttUppdrag('OV tillägg 2026', { L2: 'pagar', T1: 'avvisad' }, u.projektId);
+    for (const lage of ['', '?lage=tabell']) {
+      const text = await sida(`${bas(u)}/leveranserna${lage}`);
+      const block = avslutssektion(text);
+      expect(block).toContain('>L2<'); expect(block).toContain('pågår');
+      expect(block).toContain('>L3<'); expect(block).toContain('ej påbörjad');
+      expect(block).toContain('>L4<'); expect(block).toContain('levererad');
+      expect(block).toContain('>L5<'); expect(block).toContain('avvisad');
+      expect(block).toContain('>T1<'); expect(block).toContain('OV tillägg 2026');
+      expect(block).not.toContain('>L1<');
+      expect(block).toContain('Leverablerna nedan är inte godkända. Avslutet fryser dem som öppna i uppdragets historik, stänger uppdraget och gör hela historiken läsbar men skrivskyddad.');
+      expect(block).not.toContain('Alla leverabler är godkända');
+      expect(block).not.toContain('infört än');
+      const forms = avslutsformular(text);
+      expect(forms).toHaveLength(1);
+      expect(block).toContain(forms[0]);
+      expect(forms[0]).toContain('method="post"');
+      expect(forms[0]).toContain(`action="${bas(u)}/laget"`);
+      expect(forms[0]).toContain('Föreslå avslut');
+      expect(forms[0]).toContain('btn btn--ghost btn--sm');
+      expect(forms[0]).not.toMatch(/name="project_id"|name="uppdrag_id"/);
+      // Två avtal kan ha samma kod; multipliciteten är registrets, aldrig
+      // dubblerad av avslutets sammanfattning. Alla fyra öppna lägen prövas.
+      expect(registerkoder(text)).toEqual(['L1', 'L2', 'L2', 'L3', 'L4', 'L5', 'T1']);
+      expect(block).not.toContain('class="code"');
+      expect(block).not.toContain('null');
+      provaAvslutsfarskhet(block);
+    }
+  });
+  it('OV b spärrtexternas fasta delar finns i ingen fil under server/src', async () => {
+    const delar = ['infört än', 'när varje leverabel är godkänd'];
+    const traffar = (text: string) => delar.filter((d) => text.includes(d));
+    // Positiv kontroll: samma sökning hittar undantagsvyns gamla ordföljd och
+    // den gamla titeln, så en sökning på fel ordföljd fälls här.
+    expect(traffar('Avslutet kan inte godkännas medan någon leverabel är öppen, eftersom avslut med öppna leverabler inte är infört än. Säg nej med skäl.')).toEqual(['infört än']);
+    expect(traffar('Avsluta uppdraget när varje leverabel är godkänd')).toEqual(['när varje leverabel är godkänd']);
+    const funna: Record<string, string[]> = Object.fromEntries(delar.map((d) => [d, []]));
+    for (const fil of await tsfiler(src)) {
+      for (const d of traffar(await readFile(fil, 'utf8'))) funna[d]!.push(fil.slice(src.length).replace(/^\//, ''));
+    }
+    expect(funna).toEqual({ 'infört än': [], 'när varje leverabel är godkänd': [] });
+  });
+});
+
+describe('OD dokumentationen', () => {
+  it('OD a åtgärd, arkitektur och sessionslogg speglar Davids beslut', async () => {
     const root = new URL('../../', import.meta.url);
     const actions = await readFile(new URL('docs/MCP_ACTIONS.md', root), 'utf8');
     const arkitektur = await readFile(new URL('docs/ARKITEKTUR.md', root), 'utf8');
     const status = await readFile(new URL('docs/STATUS.md', root), 'utf8');
-    expect(actions).toContain('avslutsregel_obeslutad');
-    expect(actions).toContain('genomforbart');
-    expect(arkitektur).toContain('**Avslutet (FR-8, B-17, Story 8.1).**');
-    expect(arkitektur).toContain('provaForslag');
+    expect(actions).not.toContain('avslutsregel_obeslutad');
+    const start = actions.indexOf('### Avslutet med öppna leverabler (S8.1, våg 4)');
+    expect(start).toBeGreaterThan(-1);
+    const avsnitt = actions.slice(start, actions.indexOf('\n### ', start));
+    expect(avsnitt).toContain('Davids beslut 2026-10-07');
+    expect(avsnitt).toContain('Story 8.2');
+    expect(avsnitt).not.toContain('väntar på Story 8.2');
+    expect(avsnitt).not.toContain('tills Story 8.2');
+    expect(arkitektur).not.toContain('avslutsregel_obeslutad');
+    const borjan = arkitektur.indexOf('**Avslutet (FR-8, B-17, Story 8.1).**');
+    expect(borjan).toBeGreaterThan(-1);
+    const slut = arkitektur.indexOf('\n\n', borjan);
+    const stycke = arkitektur.slice(borjan, slut === -1 ? undefined : slut);
+    expect(stycke).toContain('Davids beslut 2026-10-07');
+    expect(stycke).toContain('Story 8.2');
+    // Vilken rad som helst i loggen: en senare berättelses rad överst fäller inte fallet.
     const logg = status.slice(status.indexOf('## Sessionslogg (nyaste överst — FYLL PÅ HÄR)'));
-    expect(logg.split('\n').find((l) => l.startsWith('- **'))).toContain('8-1-avslutet');
+    expect(logg.split('\n').some((l) => l.startsWith('- **') && l.includes('8-2-avslut'))).toBe(true);
   });
 });

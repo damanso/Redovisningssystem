@@ -1,6 +1,6 @@
-// Story 8.1: avslut kräver godkända leverabler tills Story 8.2. Förslaget
-// fälls med 409 före kön och verkställigheten prövar igen. Godkännandet fryser
-// listan före stängningen med audit, och historiken förblir läsbar och låst.
+// Story 8.1–8.2: avslut tillåts också med öppna leverabler enligt Davids beslut
+// 2026-10-07. Godkännandet fryser listan före stängningen med audit, och
+// historiken förblir läsbar och låst.
 import supertest from 'supertest';
 import { createApproval } from '../src/services/approvals.js';
 import { withTenantTransaction } from '../src/db/tx.js';
