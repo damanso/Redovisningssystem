@@ -6,9 +6,9 @@
 import type { PoolClient } from 'pg';
 import { bankDayOnOrBefore, defaultPaymentDate } from '../domain/bankdays.js';
 import { hasTaxTable, historicalTaxOre, table30TaxOre } from '../domain/taxTable30.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
+import { BadRequestError, ConflictError, NotFoundError, ReferenceNotFoundError } from '../lib/errors.js';
 import { resolveFiscalYearForDate } from './accounting/fiscalYears.js';
-import { postVoucher, type VoucherLineInput } from './accounting/vouchers.js';
+import { getVoucher, isVoucherReversed, postVoucher, type VoucherLineInput } from './accounting/vouchers.js';
 import { writeAudit } from './auditService.js';
 
 // Standardkonton (BAS) för lön.
@@ -362,10 +362,34 @@ export async function bookPayslip(
  * transaktionen och släpps vid COMMIT eller ROLLBACK. Prefixet håller nyckeln
  * skild från svepets lås, som tas på bolagets id (uppdragSvep). En annan väg
  * som skriver i payroll_tax_payments serialiseras mot den här bara om den tar
- * samma lås före sitt uppslag.
+ * samma lås före sitt uppslag. Registreringen av en befintlig betalning
+ * (linkPayrollTaxPayment) tar samma periodlås.
  */
 async function lockPayrollTaxPeriod(client: PoolClient, companyId: string, period: string): Promise<void> {
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`payroll_tax:${companyId}:${period}`]);
+}
+
+/**
+ * Ett verifikat registreras för högst en period (AD-3). Låset per verifikat gör
+ * att två registreringar av samma verifikat till olika perioder aldrig går
+ * samtidigt. Det tas alltid efter periodlåset, och bookPayrollTax tar bara
+ * periodlåset, så ingen låscykel kan uppstå.
+ */
+async function lockPayrollTaxVoucher(client: PoolClient, companyId: string, voucherId: string): Promise<void> {
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`payroll_tax_voucher:${companyId}:${voucherId}`]);
+}
+
+/**
+ * Uppslaget före varje skrivning i payroll_tax_payments: en period som redan har
+ * en betalningsrad ger 409 `already_booked`. Står efter periodlåset i båda
+ * vägarna, så att beskedet och meddelandet finns på ett enda ställe.
+ */
+async function assertPeriodUnpaid(client: PoolClient, companyId: string, period: string): Promise<void> {
+  const booked = await client.query(
+    'SELECT 1 FROM payroll_tax_payments WHERE company_id = $1 AND period = $2',
+    [companyId, period],
+  );
+  if (booked.rowCount) throw new ConflictError('already_booked', 'skattebetalningen för perioden är redan bokförd');
 }
 
 /**
@@ -401,11 +425,7 @@ export async function bookPayrollTax(
   // period_locked, i stället för beskedet. Inget före uppslaget skriver något.
   // Uppslaget är en egen sats efter låset: i READ COMMITTED ser bara en sats
   // som startar efter låset raden som ett samtidigt godkännande har committat.
-  const booked = await client.query(
-    'SELECT 1 FROM payroll_tax_payments WHERE company_id = $1 AND period = $2',
-    [companyId, input.period],
-  );
-  if (booked.rowCount) throw new ConflictError('already_booked', 'skattebetalningen för perioden är redan bokförd');
+  await assertPeriodUnpaid(client, companyId, input.period);
   const sums = await client.query<{ tax_ore: string | null; employer_ore: string | null; n: string }>(
     `SELECT SUM(tax_ore)::text AS tax_ore, SUM(employer_contribution_ore)::text AS employer_ore, COUNT(*)::text AS n
      FROM payslips WHERE company_id = $1 AND period = $2 AND status <> 'cancelled'`,
@@ -466,6 +486,132 @@ export async function bookPayrollTax(
     id: paymentId, period: input.period, payment_date: date,
     tax_ore: tax, employer_contribution_ore: employer,
     suggested_amount_ore: suggested, amount_ore: amount, voucher_id: voucher.id,
+  };
+}
+
+/** Underlaget för att registrera ett befintligt verifikat som periodens skattekontobetalning. */
+export interface PayrollTaxLinkFacts {
+  voucher: { id: string; series: string; number: number; voucher_date: string; reverses_voucher_id: string | null };
+  reversed: boolean;
+  bank_credit_ore: number;
+  linked_period: string | null;
+  booked_payslips: number;
+  tax_ore: number;
+  employer_contribution_ore: number;
+}
+
+export interface PayrollTaxLink {
+  id: string;
+  period: string;
+  payment_date: string;
+  tax_ore: number;
+  employer_contribution_ore: number;
+  amount_ore: number;
+  voucher_id: string;
+  voucher: string;
+  difference_ore: number;
+}
+
+/**
+ * Den enda läsningen av underlaget för en registrering (FR-23, AD-3). Både
+ * linkPayrollTaxPayment och förslagskortet läser den, så kortet kan aldrig visa
+ * ett annat belopp än det som registreras. Bara läsande, och null när
+ * verifikatet inte finns i bolaget.
+ *
+ * Verifikatet läses genom bokföringstjänstens exporterade funktioner, aldrig med
+ * egen SQL mot dess tabeller. getVoucher kastar NotFoundError efter en lyckad
+ * SELECT, så transaktionen är oförgiftad när felet blir null. Lönebeskeden väljs
+ * med status 'booked', samma urval som unpaidPayrollPeriods räknar som skuld.
+ */
+export async function payrollTaxLinkFacts(
+  client: PoolClient, companyId: string, period: string, voucherId: string,
+): Promise<PayrollTaxLinkFacts | null> {
+  const voucher = await getVoucher(client, companyId, voucherId).catch((err: unknown) => {
+    if (err instanceof NotFoundError) return null;
+    throw err;
+  });
+  if (!voucher) return null;
+  const reversed = await isVoucherReversed(client, companyId, voucherId);
+  const bankCredit = voucher.lines
+    .filter((l) => Number(l.account_number) === BANK_ACCOUNT)
+    .reduce((s, l) => s + Number(l.credit_ore), 0);
+  const linked = await client.query<{ period: string }>(
+    'SELECT period FROM payroll_tax_payments WHERE company_id = $1 AND voucher_id = $2 ORDER BY period LIMIT 1',
+    [companyId, voucherId],
+  );
+  const sums = await client.query<{ n: string; tax_ore: string | null; employer_ore: string | null }>(
+    `SELECT COUNT(*)::text AS n, SUM(tax_ore)::text AS tax_ore, SUM(employer_contribution_ore)::text AS employer_ore
+     FROM payslips WHERE company_id = $1 AND period = $2 AND status = 'booked'`,
+    [companyId, period],
+  );
+  const row = sums.rows[0]!;
+  return {
+    voucher: {
+      id: voucher.id, series: voucher.series, number: voucher.number,
+      voucher_date: voucher.voucher_date, reverses_voucher_id: voucher.reverses_voucher_id,
+    },
+    reversed,
+    bank_credit_ore: bankCredit,
+    linked_period: linked.rows[0]?.period ?? null,
+    booked_payslips: Number(row.n),
+    tax_ore: Number(row.tax_ore ?? 0),
+    employer_contribution_ore: Number(row.employer_ore ?? 0),
+  };
+}
+
+/**
+ * Registrerar ett befintligt bokfört verifikat som löneperiodens
+ * skattekontobetalning, utan ny bokföring (FR-23, AD-3). Beloppet är
+ * verifikatets kredit på 1930, skatt och avgift kommer ur periodens bokförda
+ * lönebesked, och betaldagen är verifikatets datum, så perioden räknas som
+ * betald från den dagen. Registreringen är slutgiltig enligt Davids beslut
+ * 2026-10-16: ingen väg tar bort den. En skillnad mellan betalt och skuld visas
+ * på förslagskortet men stoppar aldrig.
+ *
+ * Ordningen är fast: lås, därefter uppslag med SELECT, sist en enda INSERT.
+ * Varje avvisning kastas före skrivningen, och ingen unik-krock fångas (lärdom 2).
+ */
+export async function linkPayrollTaxPayment(
+  client: PoolClient, companyId: string, userId: string, input: { period: string; voucherId: string },
+): Promise<PayrollTaxLink> {
+  const { period, voucherId } = input;
+  if (!/^\d{4}-\d{2}$/.test(period)) throw new BadRequestError('bad_period', 'period ska vara YYYY-MM');
+  await lockPayrollTaxPeriod(client, companyId, period);
+  await lockPayrollTaxVoucher(client, companyId, voucherId);
+  const facts = await payrollTaxLinkFacts(client, companyId, period, voucherId);
+  if (!facts) throw new ReferenceNotFoundError('voucher_not_found', 'verifikatet finns inte i bolaget');
+  if (facts.voucher.reverses_voucher_id || facts.reversed) {
+    throw new ConflictError('voucher_reversed', 'verifikatet är återfört eller är självt en återföring');
+  }
+  await assertPeriodUnpaid(client, companyId, period);
+  if (facts.linked_period) {
+    throw new ConflictError('voucher_already_linked', 'verifikatet är redan registrerat som skattebetalning för en annan period');
+  }
+  if (facts.booked_payslips === 0) throw new BadRequestError('no_booked_payslips', 'perioden har inga bokförda lönebesked');
+  if (facts.bank_credit_ore === 0) throw new BadRequestError('no_bank_credit', 'verifikatet har ingen kredit på bankkontot 1930');
+
+  const paymentDate = facts.voucher.voucher_date;
+  const amount = facts.bank_credit_ore;
+  const tax = facts.tax_ore;
+  const employer = facts.employer_contribution_ore;
+  const difference = amount - (tax + employer);
+  const r = await client.query<{ id: string }>(
+    `INSERT INTO payroll_tax_payments (company_id, period, payment_date, tax_ore, employer_contribution_ore, amount_ore, voucher_id, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [companyId, period, paymentDate, tax, employer, amount, facts.voucher.id, userId],
+  );
+  const id = r.rows[0]!.id;
+  await writeAudit(client, {
+    companyId, userId, action: 'payroll_tax.linked', entityType: 'payroll_tax_payment', entityId: id,
+    details: {
+      period, payment_date: paymentDate, amount_ore: amount, tax_ore: tax,
+      employer_contribution_ore: employer, voucher_id: facts.voucher.id, difference_ore: difference,
+    },
+  });
+  return {
+    id, period, payment_date: paymentDate, tax_ore: tax, employer_contribution_ore: employer,
+    amount_ore: amount, voucher_id: facts.voucher.id, voucher: `${facts.voucher.series}${facts.voucher.number}`,
+    difference_ore: difference,
   };
 }
 

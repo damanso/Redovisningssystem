@@ -196,6 +196,8 @@ godkännandepost och bokför + registrerar betalningen atomiskt.
     ger exakt en betalning: tjänsten tar ett transaktionslås per bolag och
     period före uppslaget, och det unika villkoret
     `payroll_tax_payments_period_uk` är sista linjen.
+    `link_payroll_tax_payment` tar samma periodlås och ger samma
+    `already_booked`.
 - `payroll_year_summary` (read) ger ackumulerat per kalenderår.
   `generate_payslip_pdf` (write) skapar lönespecifikationen enligt Locollabs
   mall och bilägger den på lönebeskedet. Specen bär blocket «Ackumulerat {år}»
@@ -203,6 +205,35 @@ godkännandepost och bokför + registrerar betalningen atomiskt.
   den anställdas lönebesked i kalenderåret till och med specens period.
   Beloppen räknas av samma funktion som `payroll_year_summary`, så att de två
   aldrig skiljer sig (FR-16).
+
+#### link_payroll_tax_payment
+
+`link_payroll_tax_payment` (sensitive, FR-23, AD-3) köas alltid och svarar 202
+`pending_approval`, oavsett om agenten eller en människa begär den. Indata är
+`{ period, voucher_id }`, där perioden skrivs `YYYY-MM`. Efter en människas ja
+registreras ett redan bokfört verifikat som periodens skattekontobetalning: en
+rad skrivs i `payroll_tax_payments` som pekar på verifikatet, och ingenting
+bokförs på nytt. `amount_ore` är verifikatets kredit på 1930, `tax_ore` och
+`employer_contribution_ore` summeras ur periodens bokförda lönebesked, och
+`payment_date` är verifikatets datum. Perioden räknas som betald från det
+datumet i `tax_overview` och `liquidity_forecast`. Auditraden
+`payroll_tax.linked` skrivs i samma transaktion som raden.
+
+Varje kontroll görs med uppslag före skrivningen, och förslaget står kvar som
+väntande med felet som notis på Att göra:
+
+- 404 `voucher_not_found`: verifikatet finns inte i bolaget.
+- 409 `voucher_reversed`: verifikatet är återfört eller är självt en återföring.
+- 409 `already_booked`: perioden har redan en betalningsrad.
+- 409 `voucher_already_linked`: verifikatet är redan registrerat för en annan
+  period.
+- 400 `no_booked_payslips`: perioden har inga bokförda lönebesked.
+- 400 `no_bank_credit`: verifikatet har ingen kredit på bankkontot 1930.
+
+Registreringen är slutgiltig och har ingen borttagningsväg (Davids beslut
+2026-10-16). Skiljer sig verifikatets belopp från periodens skatt plus
+arbetsgivaravgift visas skillnaden på förslagskortet, men den stoppar inte
+godkännandet.
 
 ### Dokument (K3)
 

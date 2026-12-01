@@ -239,6 +239,7 @@ const EXEMPEL_INDATA: Record<string, (f: Fixtur) => Record<string, unknown>> = {
   import_sie: (f) => ({ fiscal_year_id: f.fiscalYear.id, sie_content: SIE_PROV }),
   book_payslip: () => ({ payslip_id: slump(), payment_date: '2026-09-25' }),
   book_payroll_tax: () => ({ period: '2026-09', amount_ore: 1234500 }),
+  link_payroll_tax_payment: (f) => ({ period: '2026-03', voucher_id: f.verifikat.id }),
   merge_crm_organizations: () => ({ keep_id: slump(), merge_id: slump() }),
   merge_crm_people: () => ({ keep_id: slump(), merge_id: slump() }),
   purge_crm_data: () => ({ older_than_months: 24 }),

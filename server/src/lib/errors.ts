@@ -32,6 +32,18 @@ export class NotFoundError extends AppError {
   }
 }
 
+/**
+ * En post som indata pekar på finns inte i det bolag som åtgärden redan prövats
+ * mot. Det är ett verksamhetsfel som visas som notis, inte åtkomstgränsen, som
+ * NotFoundError står för. Därför ett syskon och ingen underklass: vyn kastar
+ * varje NotFoundError vidare som 404-sida (FR-23, Story 2.1).
+ */
+export class ReferenceNotFoundError extends AppError {
+  constructor(code: string, message: string) {
+    super(404, code, message);
+  }
+}
+
 export class UnauthenticatedError extends AppError {
   constructor() {
     super(401, 'unauthenticated');

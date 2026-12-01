@@ -200,8 +200,9 @@ describe('uppslaget före verifikatet: en bokförd period ger already_booked', (
     const posted = await approve(companyId, voucherApproval);
     expect(posted.status, JSON.stringify(posted.body)).toBe(200);
     const voucherId = posted.body.result.id as string;
-    // Fixtur: raden står för en betalning som registrerats utan ny bokföring
-    // (AD-3, Story 2.1). Den vägen finns inte ännu, därför skrivs raden direkt.
+    // Fixtur: raden står för en registrering utan ny bokföring, som
+    // link_payroll_tax_payment gör (AD-3, Story 2.1). Raden skrivs direkt så att
+    // D3 bara prövar bookPayrollTax.
     await withAdmin((admin) => admin.query(
       `INSERT INTO payroll_tax_payments (company_id, period, payment_date, tax_ore, employer_contribution_ore, amount_ore, voucher_id, created_by)
        VALUES ($1, $2, '2026-09-11', 1294300, 1775230, 3069500, $3, $4)`,

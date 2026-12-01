@@ -19,6 +19,7 @@ import { AccountNumberSchema } from '../lib/validation.js';
 import { lasBaselineandring, lasForslagsunderlag } from './uppdragImport.js';
 import { lasKontraktsparter } from './uppdragKontrakt.js';
 import { MAPPABLE_VAT_BOX_CODES, listVatBoxAccounts, vatBoxSources, type VatBoxAccount } from './vatDeclaration.js';
+import { payrollTaxLinkFacts } from './payroll.js';
 
 export const CARD_TEXT = {
   obetald: 'Obetald',
@@ -36,6 +37,10 @@ export const CARD_TEXT = {
   aterkommande: (datum: string) => `Återkommande fakturor till och med ${datum}`,
   gallring: (manader: number) => `Relationsdata äldre än ${manader} månader`,
   kontolista: (n: number) => `Kontolista för momsrutorna · ${n} ${n === 1 ? 'konto' : 'konton'}`,
+  skattebetalningAgi: (period: string, verifikat: string, belopp: string) =>
+    `Skattebetalning AGI ${period}${SEP}verifikat ${verifikat}${SEP}${belopp}`,
+  forfallen: 'Förfallen',
+  betaldDatum: (datum: string) => `Betald ${datum}`,
 } as const;
 
 const SEP = ' · ';
@@ -353,12 +358,31 @@ async function baklankningsfaktura(client: PoolClient, companyId: string, input:
 }
 
 /**
+ * Underlaget för registreringen av en befintlig skattekontobetalning (FR-23),
+ * läst med samma funktion som tjänsten registrerar med, så kortet kan aldrig
+ * visa ett annat belopp. Validera före SQL: ett ogiltigt UUID eller en ogiltig
+ * period får aldrig förgifta sidans transaktion (lärdom 2).
+ */
+async function skattebetalningsfakta(client: PoolClient, companyId: string, input: Record<string, unknown>) {
+  const voucherId = asUuid(input.voucher_id);
+  const period = typeof input.period === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(input.period) ? input.period : null;
+  if (!voucherId || !period) return null;
+  return payrollTaxLinkFacts(client, companyId, period, voucherId);
+}
+
+/**
  * Läsbar sammanfattning av vad ett förslag faktiskt rör. null när åtgärden
  * inte pekar på någon post (då räcker kortets fältlista).
  */
 export async function describeApproval(
   client: PoolClient, companyId: string, input: Record<string, unknown>, action?: string,
 ): Promise<string | null> {
+  if (action === 'link_payroll_tax_payment') {
+    const period = typeof input.period === 'string' ? input.period : CARD_TEXT.tomt;
+    const fakta = await skattebetalningsfakta(client, companyId, input);
+    if (!fakta) return `Skattebetalning AGI ${period}${SEP}${CARD_TEXT.postenFinnsInte}`;
+    return CARD_TEXT.skattebetalningAgi(period, `${fakta.voucher.series}${fakta.voucher.number}`, kr(fakta.bank_credit_ore));
+  }
   if (action === 'link_voucher_and_mark_paid' || action === 'unlink_voucher_and_reset_payment') {
     const faktura = await baklankningsfaktura(client, companyId, input);
     if (!faktura) return CARD_TEXT.postenFinnsInte;
@@ -497,7 +521,10 @@ export interface ApprovalExplanation {
   change: { from: string; to: string } | null;
   why: string | null;
   source: { label: string; href: string } | null;
-  /** Läget har ändrats sedan förslaget lades, men posten gör fortfarande det kortet säger. */
+  /**
+   * Läget har ändrats sedan förslaget lades, men posten gör fortfarande det kortet säger.
+   * Bär också en skillnad som godkännandet inte stoppas av (skattebetalningens belopp, FR-23).
+   */
   warning?: { chip: string; text: string };
 }
 
@@ -559,6 +586,27 @@ export async function explainApproval(
         + tillagg.skal.map((mening) => ` ${mening}`).join(''),
       source: { label: avtal.name, href: `${base}/projects/${avtal.project_id}/kontraktet` },
     };
+  }
+
+  // FR-23: skillnaden mellan betalt och skuld visas men stoppar aldrig godkännandet;
+  // Davids ja är kontrollen, och en tolerans vore ett verksamhetsbeslut (AD-3).
+  if (action === 'link_payroll_tax_payment') {
+    const fakta = await skattebetalningsfakta(client, companyId, input);
+    if (!fakta) return none;
+    const skuld = fakta.tax_ore + fakta.employer_contribution_ore;
+    const explanation: ApprovalExplanation = {
+      change: { from: CARD_TEXT.forfallen, to: CARD_TEXT.betaldDatum(fakta.voucher.voucher_date) },
+      why: 'Verifikatet finns redan i bokföringen och registreras som periodens skattekontobetalning. Inget nytt verifikat bokförs, och perioden räknas som betald från verifikatets datum.',
+      source: { label: 'Skatt', href: `${base}/tax` },
+    };
+    if (fakta.bank_credit_ore !== skuld) {
+      explanation.warning = {
+        chip: 'Beloppet skiljer sig',
+        text: `Verifikatet betalar ${kr(fakta.bank_credit_ore)}, och periodens skatt och arbetsgivaravgift är ${kr(skuld)}. `
+          + `Skillnaden är ${kr(Math.abs(fakta.bank_credit_ore - skuld))}. Det registrerade beloppet blir verifikatets.`,
+      };
+    }
+    return explanation;
   }
 
   if (action === 'link_voucher_and_mark_paid' || action === 'unlink_voucher_and_reset_payment') {

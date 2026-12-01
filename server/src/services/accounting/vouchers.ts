@@ -309,6 +309,19 @@ export async function getVoucher(
 }
 
 /**
+ * Har ett annat verifikat i bolaget återfört det här? Regeln «redan återfört»
+ * står bara här: reverseVoucher spärrar en andra återföring med den, och
+ * payroll-tjänsten läser den när en befintlig betalning registreras (AD-3).
+ */
+export async function isVoucherReversed(client: PoolClient, companyId: string, voucherId: string): Promise<boolean> {
+  const already = await client.query(
+    'SELECT 1 FROM vouchers WHERE company_id = $1 AND reverses_voucher_id = $2 LIMIT 1',
+    [companyId, voucherId],
+  );
+  return already.rows.length > 0;
+}
+
+/**
  * Rättelseverifikat: bokför ett nytt verifikat som speglar (vänder debet/kredit)
  * originalet. Originalet lämnas orört (oföränderligt). source_id = NULL så
  * rättelsen inte krockar med dubbelbokningsspärren.
@@ -323,11 +336,7 @@ export async function reverseVoucher(
   const original = await getVoucher(client, companyId, voucherId);
   // Idempotens: ett verifikat får återföras EN gång. Utan spärren skapar ett
   // dubbelklick/dubbel begäran två rättelser → kontosaldona blir fel (över-rättade).
-  const already = await client.query(
-    'SELECT 1 FROM vouchers WHERE company_id = $1 AND reverses_voucher_id = $2 LIMIT 1',
-    [companyId, voucherId],
-  );
-  if (already.rows.length > 0) throw new ConflictError('already_reversed', 'verifikatet är redan återfört');
+  if (await isVoucherReversed(client, companyId, voucherId)) throw new ConflictError('already_reversed', 'verifikatet är redan återfört');
   const reversedLines: VoucherLineInput[] = original.lines.map((l) => ({
     account_number: l.account_number,
     debit_ore: l.credit_ore,

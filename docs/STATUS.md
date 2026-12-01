@@ -7,7 +7,7 @@
 
 ## Vad projektet är
 
-Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (223
+Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (224
 actions) som drivs av antingen **Claude Desktop via MCP** eller **REST-API:t**
 eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärder
 (bokföra, betala, låsa period) kräver alltid mänskligt godkännande i **Att göra**
@@ -152,6 +152,42 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
   i roten först — binärerna hamnar i ROT-`node_modules/.bin/`.
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
+
+- **2026-12-01 (Story 2.1, en historisk skattekontobetalning kan registreras utan ny bokföring, FR-23):**
+  - **Ändrat:** ny känslig åtgärd `link_payroll_tax_payment` `{ period, voucher_id }`
+    (224 actions). `linkPayrollTaxPayment` i `server/src/services/payroll.ts`
+    registrerar ett befintligt bokfört verifikat som periodens skattekontobetalning
+    med en enda INSERT i `payroll_tax_payments` och auditraden `payroll_tax.linked`,
+    och den bokför ingenting. Beloppet är verifikatets kredit på 1930, skatt och
+    avgift kommer ur periodens bokförda lönebesked, och `payment_date` är
+    verifikatets datum, så perioden slutar räknas som förfallen från den dagen.
+    Tjänsten tar periodlåset och ett lås per verifikat och slår upp sex lägen
+    före skrivningen (`voucher_not_found` 404, `voucher_reversed`, `already_booked`
+    och `voucher_already_linked` 409, `no_booked_payslips` och `no_bank_credit`
+    400). `payrollTaxLinkFacts` är den enda läsningen och delas med
+    förslagskortet. Verifikatet läses genom `getVoucher` och den nya exporterade
+    `isVoucherReversed` i bokföringstjänsten. `assertPeriodUnpaid` delas med
+    `bookPayrollTax`. Den nya felklassen `ReferenceNotFoundError` (404) visas som
+    notis i Att göra, medan `NotFoundError` förblir en 404-sida. Kortet visar
+    «Skattebetalning AGI {period} · verifikat {serie}{nr} · {belopp}», «Förfallen →
+    Betald {datum}» och en skillnadsvarning som inte stoppar godkännandet.
+    Avsnittet `#### link_payroll_tax_payment` finns i `docs/MCP_ACTIONS.md`.
+    Ingen migration, ingen rutt och inga nya beroenden. Registreringen har
+    ingen borttagningsväg (Davids beslut 2026-10-16).
+  - **Prov:** `server/test/payroll-tax-link.test.ts` (ny, 27 fall: R1, S1–S8,
+    A1–A4 med A3.1–A3.6, F1, K1–K4, V1–V3, D1). Raden i `EXEMPEL_INDATA`
+    (forslagskort-klartext) och raden i `KANSLIGA_FUNKTIONER` (vy-kansliga-knappar)
+    är tillagda. D3:s kommentar i payroll-tax-dublett är omskriven.
+  - **Körning:** varje uppgift var röd före koden och grön efter. Provfilen gav
+    27/27 och typecheck var utan fel. Hela `npm test` gav exit 0 med
+    `Test Files 240 passed | 1 skipped (241)` och `Tests 5099 passed | 1 skipped
+    (5100)`; det överhoppade fallet är inte berättelsens. `npm run build`: inte
+    kört, eftersom sandlådan nekade kommandot. Inga tjänster startades.
+  - **Driftnot:** registreringen av de historiska skattekontobetalningarna och
+    behandlingen av CFO-överlämning 268 är handgrepp i produktionsdata. David
+    godkänner dem per förslag i Att göra, och inget av det görs i bygget.
+    Frågorna om I72 och om ett krav på debet 2510 står i berättelsens «Frågor
+    till David».
 
 - **2026-12-01 — 9-1-senaste-versionen-ar-hogsta-versionen-och-familjerna-halls-isar-ratt.**
   Familjeregeln för Dokumenten följer FR-43: familjenyckeln i
