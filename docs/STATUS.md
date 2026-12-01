@@ -153,6 +153,32 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-01 — 8-3-avslutet-laser-hela-historiken-ocksa-anteckningarna.**
+  FR-8: avslutet låser hela historiken, också anteckningarna. Migration
+  `0104_avslut.sql` lägger triggern `uppdrag_anteckning_vagrar_avslutat`
+  (BEFORE INSERT OR UPDATE OR DELETE, FOR EACH ROW) på `uppdrag_anteckning`
+  och ger `contracts.avslutat_med_oppna` kolumnkommentaren «FRYST HISTORIK.».
+  Triggerfunktionen `vagrar_skrivning_pa_avslutat()` ändras inte. Varje
+  `uppdrag_*`-tabell med `contract_id` har nu triggern, och undantagen är
+  exakt tre: `uppdrag_beslut` (B-1), `uppdrag_dokument` och
+  `uppdrag_dokumentrot` (cache med bara `project_id`, FR-43). Anteckningstjänsten
+  svarar 409 `uppdrag_avslutat` före INSERT, också för en blank text, och
+  panelen Övrigt på Läget visar beskedet i stället för formuläret på ett
+  stängt uppdrag; tomläget pekar då på beskedet. Ingen ny tabell, kolumn,
+  policy, rättighet, åtgärd eller rutt och inga nya beroenden;
+  navigationskontraktet ändras inte. Fall: TR a, TR b (tolv former), TR c,
+  TR d, TR h och DK a i `server/test/uppdragsytan-avslutslaset.test.ts`. Inga
+  befintliga prov ändrade. Ingången: inga RESTER. Körningar (observerade):
+  utgångsläget 82/82 gröna i 3 filer; Körning 1 typecheck utan fel och
+  464/464 gröna i 10 filer; Körning 2 typecheck utan fel och 881/881 gröna i
+  18 filer; Körning 3 de fem dokumentläsande filerna 228/228 gröna (8.2:s OD a
+  står kvar), typecheck utan fel och hela `npm test` exit 0 med `Test Files
+  240 passed | 1 skipped (241)` och `Tests  5067 passed | 1 skipped (5068)`
+  (det överhoppade fallet är inte berättelsens). `npm run build` inte kört (nekas i kedjan); inga tjänster
+  startade. Story 8.4 bygger slutkopian och triggerns snäva undantag. Rött
+  utanför repot före bygget, orört av berättelsen: adresskontraktet,
+  bmadglidning, crmintag och scope_grind RÖDA och continuityvakt och
+  modulprov KUNDE_INTE i provvaktens körning 2026-11-30.
 - **2026-12-01 — 8-2-avslut-med-oppna-leverabler-enligt-davids-beslut.**
   Davids beslut 2026-10-07 (FR-8) är infört: regeln i
   `server/src/lib/avslutsregel.ts` släpper avslutet också med öppna
