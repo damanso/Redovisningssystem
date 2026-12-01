@@ -54,7 +54,11 @@ const DokumentradSchema = z.object({
   extern_id: safeText(300),
   namn: safeText(500),
   mime: safeText(200).optional(),
-  /** Källsystemets ändringstidpunkt. Saknas den sorteras raden SIST. */
+  /**
+   * Källsystemets ändringstidpunkt. Saknas den sorteras raden SIST inom samma
+   * versionsnummer: versionen går före datumet (`nyastForst`), så en högre
+   * version utan datum är ändå senaste versionen.
+   */
   andrad: IsoDateTimeSchema.optional(),
   lank: safeText(2000),
   sokvag: SokvagSchema.optional(),
@@ -117,10 +121,9 @@ const VERSIONSLED_MED_DATUM = new RegExp(
 const LOPNUMMER = /\((?!\s*\d{8}\s*\))\s*\d+\s*\)/g;
 
 /**
- * Leden som BARA säger vilken version av samma sak raden är. Ordningen är
- * betydelselös — varje mönster körs till det inte längre träffar. Inget datum
- * står här: ett datumled faller bara med sitt versionsled
- * (`VERSIONSLED_MED_DATUM`).
+ * Leden som BARA säger vilken version av samma sak raden är. Varje mönster körs
+ * i ett svep. Inget datum står här: ett datumled faller bara med sitt
+ * versionsled (`VERSIONSLED_MED_DATUM`).
  */
 const LED_BORT: readonly RegExp[] = [
   `${VERSIONSLED}${VERSIONSSIFFROR}`,
@@ -144,9 +147,11 @@ const SKILJETECKEN = /[\s\-_.()]+/g;
  * statusleden — men BARA när de står som egna led. Ett datumled är handlingens
  * datum och stannar: `Protokoll-2026-09-03` och `Protokoll-2026-09-17` är två
  * protokoll. Bara ett datumled omedelbart efter ett versionsled faller, för då
- * är det versionens datum (FR-43). Allt annat hör till namnet: en regel som
- * plockade bort `v3` var som helst i strängen hade slagit samman `arkivering`
- * och `arkiering` lika glatt som två versioner av samma underlag.
+ * är det versionens datum (FR-43). Varje led prövas EN gång, på namnet som det
+ * står: en borttagning ger aldrig ett annat led en ny granne att prövas mot.
+ * Allt annat hör till namnet: en regel som plockade bort `v3` var som helst i
+ * strängen hade slagit samman `arkivering` och `arkiering` lika glatt som två
+ * versioner av samma underlag.
  *
  * Skulle regeln äta upp hela namnet (`v2.pdf`) faller den tillbaka på namnet
  * utan ändelse. En tom nyckel hade samlat varje sådant dokument i EN familj —
@@ -160,24 +165,20 @@ export function familjenyckel(namn: string): string {
     fore = s;
     s = s.replace(/^(?:kopia av|copy of)\s+/, '');
   }
+  // Härifrån är varje steg ETT svep. `g` och lookaheaden i ledgränsen tar redan
+  // led som står i rad, så ett varv till hade bara kunnat pröva ett led mot en
+  // granne som en borttagning gav det: «v1 v2 2026-09-03 2026-09-17» hade tappat
+  // 2026-09-17, som aldrig stod direkt efter ett versionsled.
+  //
   // Versionsledet med sitt datum FÖRE alla andra borttagningar: annars har
   // versionsledet redan fallit när datumet prövas, och då syns det inte att
   // datumet stod direkt efter det.
-  for (let fore = ''; s !== fore;) {
-    fore = s;
-    s = s.replace(VERSIONSLED_MED_DATUM, '$1');
-  }
+  s = s.replace(VERSIONSLED_MED_DATUM, '$1');
   // Löpnummer i parentes. Parentesen ÄR avgränsningen, så ledgränsen behövs inte
   // — och utan det här steget hade "X (1)" fått en naken 1 kvar i nyckeln.
   s = s.replace(LOPNUMMER, ' ');
-  for (const regel of LED_BORT) {
-    // Ersättningen behåller ledgränsen ($1). Två led i rad kan ändå bara falla
-    // ett per svep — därför körs varje mönster till det inte längre träffar.
-    for (let fore = ''; s !== fore;) {
-      fore = s;
-      s = s.replace(regel, '$1');
-    }
-  }
+  // Ersättningen behåller ledgränsen ($1).
+  for (const regel of LED_BORT) s = s.replace(regel, '$1');
   const nyckel = s.replace(SKILJETECKEN, ' ').trim();
   if (nyckel !== '') return nyckel;
   const utanAndelse = gemener.replace(ANDELSE, '').replace(SKILJETECKEN, ' ').trim();
@@ -222,7 +223,10 @@ export interface Dokumentgruppering {
   valv: Dokumentfamilj[];
 }
 
-/** `andrad` som tal, eller null. NULL sorteras sist — aldrig som nyast. */
+/**
+ * `andrad` som tal, eller null. I datumjämförelsen sorteras NULL sist — aldrig
+ * som nyast. Inom en familj går versionsnumret före datumet (`nyastForst`).
+ */
 const tidtal = (r: Dokumentrad): number | null => {
   if (r.andrad === null) return null;
   const t = Date.parse(r.andrad);

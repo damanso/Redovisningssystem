@@ -3035,7 +3035,9 @@ funktionen parsar. Indata, strikt:
   - `namn` — 1–500 tecken;
   - `mime` (valfri) — 1–200 tecken;
   - `andrad` (valfri) — källsystemets ändringstidpunkt, ISO 8601 med tidszon.
-    Saknas den sorteras raden SIST, aldrig som om den var nyast;
+    Saknas den sorteras raden SIST inom samma versionsnummer, aldrig som om den
+    var nyast. Versionen går före datumet, så en högre version utan datum är
+    ändå senaste versionen;
   - `lank` — 1–2 000 tecken, `https://` och inget annat;
   - `sokvag` (valfri) — mappvägen relativt roten. `''` är roten själv, och det
     är också värdet när fältet saknas;

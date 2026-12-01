@@ -628,7 +628,8 @@ describe('(g) undermenyn på varje uppdragssida', () => {
 // Ett datumled är handlingens datum och skiljer familjer. Det faller bara när
 // det står omedelbart efter ett versionsled, för då är det versionens datum.
 // Inget annat steg — ändelsen, löpnumret, versionsledets eget nummer — får ta
-// ett datum.
+// ett datum. Och "omedelbart efter" prövas på namnet som det står, aldrig på
+// en sträng där en annan borttagning redan gett datumet en ny granne (NYC e).
 // ---------------------------------------------------------------------------
 
 describe('NYC nyckelns form', () => {
@@ -675,6 +676,50 @@ describe('NYC nyckelns form', () => {
     // Vakten: ett versionsled med nummer faller som förut, med eller utan datum efter.
     expect(familjenyckel('Rapport rev 2 2026-09-07.pdf')).toBe('rapport');
     expect(familjenyckel('Rapport v12.pdf')).toBe('rapport');
+  });
+
+  it('NYC e "omedelbart efter" prövas på namnet som det står — ingen borttagning ställer ett datum intill ett versionsled', () => {
+    // Granskarens namn: « v2 2026-09-03» faller, men 2026-09-17 stod aldrig
+    // direkt efter ett versionsled och stannar.
+    expect(familjenyckel('Rapport v1 v2 2026-09-03 2026-09-17.pdf')).toBe('rapport 2026 09 17');
+    expect(familjenyckel('Rapport v1 v2 2026-09-03 2026-09-17.pdf'))
+      .not.toBe(familjenyckel('Rapport v1 v2 2026-09-03 2026-09-24.pdf'));
+
+    // Klassen, i varje versionsform, avgränsare och datumform: två versionsled
+    // och två datum, där bara det första datumet står direkt efter ett.
+    const versionspar = [
+      ['v1', 'v2'], ['rev 1', 'rev 2'], ['version 1', 'version 2'], ['ver.1', 'ver.2'], ['rev 1', 'v2'],
+    ] as const;
+    const datumpar = [['2026-09-03', '2026-09-17'], ['20260903', '20260917']] as const;
+    for (const d of [' ', '-', '_', '.']) {
+      for (const [v1, v2] of versionspar) {
+        for (const [d1, d2] of datumpar) {
+          const kedja = `Rapport${d}${v1}${d}${v2}${d}${d1}${d}${d2}.pdf`;
+          expect(familjenyckel(kedja), kedja).toBe(`rapport ${d2.replace(/-/g, ' ')}`);
+          // Negativ kontroll: strängen en kaskad hade prövat i andra varvet —
+          // den första enheten borta — tappar datumet. Fallet skiljer alltså
+          // ett svep på namnet från en omprövning efter en borttagning.
+          const hopdragen = `Rapport${d}${v1}${d}${d2}.pdf`;
+          expect(familjenyckel(hopdragen), hopdragen).toBe('rapport');
+        }
+      }
+    }
+
+    // Tre i kedjan: bara det första datumet faller.
+    expect(familjenyckel('Rapport v1 v2 v3 2026-09-03 2026-09-10 2026-09-17.pdf'))
+      .toBe('rapport 2026 09 10 2026 09 17');
+    // Kedjan först i namnet, och inne i en parentes.
+    expect(familjenyckel('v1 v2 2026-09-03 2026-09-17.pdf')).toBe('2026 09 17');
+    expect(familjenyckel('Rapport v1 (v2 2026-09-03) 2026-09-17.pdf')).toBe('rapport 2026 09 17');
+    // Ett löpnummer eller statusord som faller emellan ställer inte heller
+    // datumet intill versionsledet.
+    for (const mellan of ['(1)', 'utkast', 'fryst (2)', 'utkast-fryst']) {
+      expect(familjenyckel(`Rapport v2 ${mellan} 2026-09-07.pdf`), mellan).toBe('rapport 2026 09 07');
+    }
+    // Vakten: enheter som var för sig står direkt efter sitt versionsled
+    // faller alla, i samma svep.
+    expect(familjenyckel('Rapport v1 2026-09-03 v2 2026-09-17.pdf')).toBe('rapport');
+    expect(familjenyckel('Rapport-v1-20260903-v2-20260917.pdf')).toBe('rapport');
   });
 });
 
@@ -965,14 +1010,30 @@ const beskriverRegeln = (avsnitt: string): boolean => {
     && !text.includes('störst `andrad`, sedan högst versionsnummer');
 };
 
+/**
+ * Sant när avsnittet säger att en rad utan `andrad` sorteras sist bara INOM
+ * samma versionsnummer, och ingenstans utan den begränsningen: versionen går
+ * före datumet, så en högre version utan datum är senaste versionen.
+ */
+const begransarDatumregeln = (avsnitt: string): boolean => {
+  const text = avsnitt.replace(/\s+/g, ' ');
+  return text.includes('sorteras raden SIST inom samma versionsnummer')
+    && !/sorteras raden sist(?! inom samma versionsnummer)/i.test(text);
+};
+
+/** Avsnittet om dokumentförteckningen i MCP_ACTIONS, till nästa rubrik. */
+async function forteckningsavsnittet(): Promise<string> {
+  const doc = await readFile(new URL('../../docs/MCP_ACTIONS.md', import.meta.url), 'utf8');
+  const rader = doc.split('\n');
+  const start = rader.findIndex((r) => r.startsWith('### Dokumentförteckningen'));
+  expect(start).toBeGreaterThan(-1);
+  const slut = rader.findIndex((r, i) => i > start && (r.startsWith('## ') || r.startsWith('### ')));
+  return rader.slice(start, slut === -1 ? undefined : slut).join('\n');
+}
+
 describe('DOK dokumentationen', () => {
   it('DOK a MCP_ACTIONS beskriver familjeregeln och ordningen, och sessionsloggen bär berättelsen', async () => {
-    const doc = await readFile(new URL('../../docs/MCP_ACTIONS.md', import.meta.url), 'utf8');
-    const rader = doc.split('\n');
-    const start = rader.findIndex((r) => r.startsWith('### Dokumentförteckningen'));
-    expect(start).toBeGreaterThan(-1);
-    const slut = rader.findIndex((r, i) => i > start && (r.startsWith('## ') || r.startsWith('### ')));
-    const avsnitt = rader.slice(start, slut === -1 ? undefined : slut).join('\n');
+    const avsnitt = await forteckningsavsnittet();
     expect(beskriverRegeln(avsnitt)).toBe(true);
 
     // Negativ kontroll: den gamla meningen planterad fälls, och en radbrytning
@@ -986,5 +1047,20 @@ describe('DOK dokumentationen', () => {
     const status = await readFile(new URL('../../docs/STATUS.md', import.meta.url), 'utf8');
     const logg = status.slice(status.indexOf('## Sessionslogg'));
     expect(logg.split('\n').some((r) => r.includes(BERATTELSEN))).toBe(true);
+  });
+
+  it('DOK b en rad utan andrad sorteras sist bara inom samma versionsnummer — kontraktet säger aldrig mer', async () => {
+    const avsnitt = await forteckningsavsnittet();
+    expect(begransarDatumregeln(avsnitt)).toBe(true);
+    // Negativ kontroll: den gamla, obegränsade meningen fälls, också med en
+    // radbrytning i den och i gemener; den begränsade godtas bruten.
+    for (const gammal of [
+      'Saknas den sorteras raden SIST, aldrig som om den var nyast;',
+      'Saknas den sorteras raden\n    sist.',
+    ]) {
+      expect(begransarDatumregeln(`${avsnitt}\n  ${gammal}`), gammal).toBe(false);
+    }
+    expect(begransarDatumregeln(avsnitt.replace(/\s+/g, ' ')
+      .replace('SIST inom samma', 'SIST\n    inom samma'))).toBe(true);
   });
 });
