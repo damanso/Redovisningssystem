@@ -22,9 +22,16 @@
 //       utifrån, på det som faktiskt levereras över HTTP. Menytestets
 //       förväntningar uppdaterades i SAMMA bygge (S10.7:s lärdom: aldrig grönt
 //       mot en gammal förväntan).
+//
+// Story 9.1 bygger om familjeregeln och ordningen efter FR-43 i stället för
+// S10.10 punkt 4: ett datumled stannar i nyckeln utom direkt efter ett
+// versionsled, och senaste versionen är högsta versionen. Fallen NYC, FAM, ORD,
+// YTA och DOK står sist, och de förväntningar i (a) och (b) som mätte den äldre
+// regeln är omskrivna i samma bygge.
+import { readFile } from 'node:fs/promises';
 import supertest from 'supertest';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { ACTIONS } from '../src/actions/registry.js';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { ACTIONS, actionManifest } from '../src/actions/registry.js';
 import {
   familjenyckel, grupperaDokument, type Dokumentrad,
 } from '../src/services/uppdragDokument.js';
@@ -137,7 +144,7 @@ const FORTECKNINGEN: Push[] = [
   dok('ki', KONTRAKT_IMPORTFORM, { andrad: '2026-09-06T10:00:00Z' }),
   // En egen mapp.
   dok('a1', 'Mötesanalys 2026-08-20.docx', { sokvag: 'Analys', andrad: '2026-08-20T09:00:00Z' }),
-  // En mapp där den ena versionen SAKNAR datum — den ska hamna sist, aldrig först.
+  // En mapp där v2 SAKNAR datum — versionen går före datumet, så v2 är senast.
   dok('p1', 'Protokoll v1.pdf', { sokvag: 'Fas 2/Protokoll', andrad: '2026-08-10T09:00:00Z' }),
   dok('p2', 'Protokoll v2.pdf', { sokvag: 'Fas 2/Protokoll' }),
   // Valvet: eget avsnitt, samma radform.
@@ -242,13 +249,13 @@ describe('(a) familjeregeln', () => {
     // Statusleden och de andra versionsformerna också.
     expect(familjenyckel('Rapport utkast.pdf')).toBe(familjenyckel('Rapport FINAL.pdf'));
     expect(familjenyckel('Rapport rev.2.pdf')).toBe(familjenyckel('Rapport version 3.pdf'));
-    expect(familjenyckel('Rapport 20260907.pdf')).toBe(familjenyckel('Rapport 2026-09-07.pdf'));
+    expect(familjenyckel('Rapport v2 20260907.pdf')).toBe(familjenyckel('Rapport v3 2026-09-07.pdf'));
   });
 
   it('ALLT annat hör till namnet — ett ord till är en annan handling', () => {
     // Storyns egna två filnamn: samma version, samma datum, ett ord till.
     expect(familjenyckel(KONTRAKT_IMPORTFORM)).not.toBe(familjenyckel(KONTRAKT_V3));
-    expect(familjenyckel(KONTRAKT_IMPORTFORM)).toBe('leveranskontrakt nvr 001 importform');
+    expect(familjenyckel(KONTRAKT_IMPORTFORM)).toBe('leveranskontrakt nvr 001 importform 2026 09 07');
     // Ett versionsled MITT i ett ord är inte ett versionsled.
     expect(familjenyckel('Arkivering.pdf')).not.toBe(familjenyckel('Arkiering.pdf'));
     expect(familjenyckel('Slutlig.pdf')).not.toBe(familjenyckel('Slutligt bokslut.pdf'));
@@ -256,7 +263,7 @@ describe('(a) familjeregeln', () => {
     expect(familjenyckel('v2.pdf')).not.toBe('');
   });
 
-  it('senaste = störst datum, sedan högst version; utan datum sorteras raden sist', () => {
+  it('senaste = högst version, sedan störst datum, sedan namnet', () => {
     const g = grupperaDokument([
       rad(KONTRAKT_V1, { andrad: '2026-09-01T10:00:00Z' }),
       rad(KONTRAKT_V3, { andrad: '2026-09-07T10:00:00Z' }),
@@ -275,13 +282,13 @@ describe('(a) familjeregeln', () => {
     ]);
     expect(lika.mappar[0]!.familjer[0]!.senaste.namn).toBe('Rapport v7.pdf');
 
-    // Saknat datum sorteras SIST — aldrig som nyast.
+    // Versionen går före datumet: v2 utan datum är senast, v1 med datum under.
     const utan = grupperaDokument([
       rad('Protokoll v2.pdf'),
       rad('Protokoll v1.pdf', { andrad: '2026-08-10T09:00:00Z' }),
     ]);
-    expect(utan.mappar[0]!.familjer[0]!.senaste.namn).toBe('Protokoll v1.pdf');
-    expect(utan.mappar[0]!.familjer[0]!.tidigare.map((r) => r.namn)).toEqual(['Protokoll v2.pdf']);
+    expect(utan.mappar[0]!.familjer[0]!.senaste.namn).toBe('Protokoll v2.pdf');
+    expect(utan.mappar[0]!.familjer[0]!.tidigare.map((r) => r.namn)).toEqual(['Protokoll v1.pdf']);
   });
 
   it('samma namn i två mappar är två familjer — mappen hör till identiteten', () => {
@@ -350,14 +357,14 @@ describe('(b) push och läsning genom registret', () => {
     expect(roten[0]!.nyckel).toBe('leveranskontrakt nvr 001');
     expect(roten[0]!.senaste.namn).toBe(KONTRAKT_V3);
     expect(roten[0]!.tidigare.map((r) => r.namn)).toEqual([KONTRAKT_V2, KONTRAKT_V1]);
-    expect(roten[1]!.nyckel).toBe('leveranskontrakt nvr 001 importform');
+    expect(roten[1]!.nyckel).toBe('leveranskontrakt nvr 001 importform 2026 09 07');
     expect(roten[1]!.tidigare).toEqual([]);
 
-    // Protokollet: raden utan datum står som tidigare version, aldrig som senaste.
+    // Protokollet: högsta versionen är senast, också när den saknar datum.
     const protokoll = f.mappar[2]!.familjer;
     expect(protokoll).toHaveLength(1);
-    expect(protokoll[0]!.senaste.namn).toBe('Protokoll v1.pdf');
-    expect(protokoll[0]!.tidigare.map((r) => r.namn)).toEqual(['Protokoll v2.pdf']);
+    expect(protokoll[0]!.senaste.namn).toBe('Protokoll v2.pdf');
+    expect(protokoll[0]!.tidigare.map((r) => r.namn)).toEqual(['Protokoll v1.pdf']);
 
     // Valvet: eget avsnitt, aldrig inblandat i Drives mappar.
     expect(f.valv.map((v) => v.senaste.namn)).toEqual(['Mötesanalys 2026-08-20.docx']);
@@ -612,5 +619,372 @@ describe('(g) undermenyn på varje uppdragssida', () => {
     expect(nav).toContain('>Dokumenten</a>');
     expect((nav.match(/aria-current="page"/g) ?? [])).toHaveLength(1);
     expect(nav).toContain(`href="${vag}" aria-current="page"`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// NYC — nyckelns form (Story 9.1, kriterium 1)
+//
+// Ett datumled är handlingens datum och skiljer familjer. Det faller bara när
+// det står omedelbart efter ett versionsled, för då är det versionens datum.
+// Inget annat steg — ändelsen, löpnumret, versionsledets eget nummer — får ta
+// ett datum.
+// ---------------------------------------------------------------------------
+
+describe('NYC nyckelns form', () => {
+  it('NYC a datumet stannar i nyckeln, utom direkt efter ett versionsled', () => {
+    expect(familjenyckel('Protokoll-2026-09-03.pdf')).toBe('protokoll 2026 09 03');
+    expect(familjenyckel(KONTRAKT_IMPORTFORM)).toBe('leveranskontrakt nvr 001 importform 2026 09 07');
+    expect(familjenyckel(KONTRAKT_V3)).toBe('leveranskontrakt nvr 001');
+    expect(familjenyckel('Kopia av Rapport utkast (2).pdf')).toBe('rapport');
+    expect(familjenyckel('Rapport rev 2.pdf')).toBe('rapport');
+  });
+
+  it('NYC b datumledet direkt efter versionsledet faller, i varje form', () => {
+    for (const namn of [
+      'Rapport v2 2026-09-07.pdf',
+      'Rapport_v2_20260907.pdf',
+      'Rapport-rev 2-2026-09-07.pdf',
+      'Rapport version 3 2026-09-07.pdf',
+      'Rapport v2 (2026-09-07).pdf',
+    ]) {
+      expect(familjenyckel(namn), namn).toBe('rapport');
+    }
+    // Något mellan versionsledet och datumet, eller datumet före: datumet stannar.
+    expect(familjenyckel('Rapport v2 utkast 2026-09-07.pdf')).toBe('rapport 2026 09 07');
+    expect(familjenyckel('Rapport 2026-09-07 v2.pdf')).toBe('rapport 2026 09 07');
+  });
+
+  it('NYC c datumskyddet: ändelsen och löpnumret tar aldrig ett datum', () => {
+    expect(familjenyckel('Rapport (20260907).pdf')).toBe('rapport 20260907');
+    expect(familjenyckel('Rapport ( 20260907 ).pdf')).toBe('rapport 20260907');
+    expect(familjenyckel('Protokoll.20260903')).toBe('protokoll 20260903');
+    expect(familjenyckel('Rapport (20260915).pdf')).not.toBe(familjenyckel('Rapport (20260907).pdf'));
+    // Vakten: skyddet tar inte mer än det ska.
+    expect(familjenyckel('Rapport (1).pdf')).toBe('rapport');
+    expect(familjenyckel('Rapport v2 (20260907).pdf')).toBe('rapport');
+    expect(familjenyckel('Rapport.docx')).toBe('rapport');
+  });
+
+  it('NYC d datumskyddet: versionsledets nummer är aldrig ett datum', () => {
+    expect(familjenyckel('Rapport rev 2026-09-07.pdf')).toBe('rapport rev 2026 09 07');
+    expect(familjenyckel('Rapport v20260907.pdf')).toBe('rapport v20260907');
+    expect(familjenyckel('Rapport version 20260907.pdf')).toBe('rapport version 20260907');
+    expect(familjenyckel('Protokoll rev 2026-09-03.pdf'))
+      .not.toBe(familjenyckel('Protokoll rev 2025-09-03.pdf'));
+    // Vakten: ett versionsled med nummer faller som förut, med eller utan datum efter.
+    expect(familjenyckel('Rapport rev 2 2026-09-07.pdf')).toBe('rapport');
+    expect(familjenyckel('Rapport v12.pdf')).toBe('rapport');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// FAM — familjeregelns åtta fall (Story 9.1, kriterium 2), på rader med källa
+// och mappväg, genom samma `grupperaDokument` som läsvägen
+// ---------------------------------------------------------------------------
+
+/** Familjerna i roten, eller i den enda mappen. */
+const rotfamiljer = (g: ReturnType<typeof grupperaDokument>) => {
+  expect(g.mappar).toHaveLength(1);
+  return g.mappar[0]!.familjer;
+};
+
+describe('FAM familjeregelns åtta fall', () => {
+  it('FAM 1 v1, v2 och v3 blir en familj med v3 senast, också när v1 är senare ändrad', () => {
+    const familjer = rotfamiljer(grupperaDokument([
+      rad(KONTRAKT_V1, { andrad: '2026-09-20T10:00:00Z' }),
+      rad(KONTRAKT_V2, { andrad: '2026-09-03T10:00:00Z' }),
+      rad(KONTRAKT_V3, { andrad: '2026-09-07T10:00:00Z' }),
+    ]));
+    expect(familjer).toHaveLength(1);
+    expect(familjer[0]!.senaste.namn).toBe(KONTRAKT_V3);
+    expect(familjer[0]!.tidigare.map((r) => r.namn)).toEqual([KONTRAKT_V2, KONTRAKT_V1]);
+  });
+
+  it('FAM 2 samma namn i två mappar blir två familjer', () => {
+    const g = grupperaDokument([
+      rad('Protokoll.pdf', { sokvag: 'Fas 1' }),
+      rad('Protokoll.pdf', { sokvag: 'Fas 2' }),
+    ]);
+    expect(g.mappar.map((m) => m.sokvag)).toEqual(['Fas 1', 'Fas 2']);
+    for (const m of g.mappar) expect(m.familjer).toHaveLength(1);
+  });
+
+  it('FAM 3 -v3-importform- hålls skild från -v3-', () => {
+    const familjer = rotfamiljer(grupperaDokument([rad(KONTRAKT_V3), rad(KONTRAKT_IMPORTFORM)]));
+    expect(familjer).toHaveLength(2);
+    expect(familjer[0]!.nyckel).not.toBe(familjer[1]!.nyckel);
+  });
+
+  it('FAM 4 "Kopia av X" och "X (1)" hör till familjen X', () => {
+    const familjer = rotfamiljer(grupperaDokument([
+      rad('Rapport.pdf'), rad('Kopia av Rapport.pdf'), rad('Rapport (1).pdf'),
+    ]));
+    expect(familjer).toHaveLength(1);
+    // Tre rader: den senaste och två tidigare.
+    expect(familjer[0]!.tidigare).toHaveLength(2);
+  });
+
+  it('FAM 5 Protokoll-2026-09-03 och Protokoll-2026-09-17 blir två familjer', () => {
+    const familjer = rotfamiljer(grupperaDokument([
+      rad('Protokoll-2026-09-03.pdf'), rad('Protokoll-2026-09-17.pdf'),
+    ]));
+    expect(familjer).toHaveLength(2);
+  });
+
+  it('FAM 6 …-v1-2026-09-03 och …-v3-2026-09-07 blir en familj med v3 senast', () => {
+    const familjer = rotfamiljer(grupperaDokument([
+      rad('Leveranskontrakt-ILT-v1-2026-09-03.pdf'), rad('Leveranskontrakt-ILT-v3-2026-09-07.pdf'),
+    ]));
+    expect(familjer).toHaveLength(1);
+    expect(familjer[0]!.senaste.namn).toBe('Leveranskontrakt-ILT-v3-2026-09-07.pdf');
+  });
+
+  it('FAM 7 Protokoll-2026-09-03-v1 och Protokoll-2026-09-17-v1 blir två familjer', () => {
+    const familjer = rotfamiljer(grupperaDokument([
+      rad('Protokoll-2026-09-03-v1.pdf'), rad('Protokoll-2026-09-17-v1.pdf'),
+    ]));
+    expect(familjer).toHaveLength(2);
+  });
+
+  it('FAM 8 Protokoll-2026-09-03-v1 och -v2 blir en familj med v2 senast', () => {
+    const familjer = rotfamiljer(grupperaDokument([
+      rad('Protokoll-2026-09-03-v1.pdf', { andrad: '2026-09-20T10:00:00Z' }),
+      rad('Protokoll-2026-09-03-v2.pdf', { andrad: '2026-09-10T10:00:00Z' }),
+    ]));
+    expect(familjer).toHaveLength(1);
+    expect(familjer[0]!.senaste.namn).toBe('Protokoll-2026-09-03-v2.pdf');
+    expect(familjer[0]!.tidigare.map((r) => r.namn)).toEqual(['Protokoll-2026-09-03-v1.pdf']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ORD — ordningen inom en familj (Story 9.1, kriterium 3): högst
+// versionsnummer, sedan störst ändringsdatum (saknat sist), sedan namnet
+// ---------------------------------------------------------------------------
+
+describe('ORD ordningen inom en familj', () => {
+  /** Familjens rader i sidans ordning: den senaste, sedan de tidigare. */
+  const familjensOrdning = (rader: Dokumentrad[]): string[] => {
+    const familjer = rotfamiljer(grupperaDokument(rader));
+    expect(familjer).toHaveLength(1);
+    return [familjer[0]!.senaste, ...familjer[0]!.tidigare].map((r) => r.namn);
+  };
+
+  it('ORD a samma version: störst datum först, raden utan datum sist', () => {
+    expect(familjensOrdning([
+      rad('Rapport v2.pdf', { andrad: '2026-09-01T09:00:00Z' }),
+      rad('Kopia av Rapport v2.pdf', { andrad: '2026-09-05T09:00:00Z' }),
+      rad('Rapport v2 (1).pdf'),
+    ])).toEqual(['Kopia av Rapport v2.pdf', 'Rapport v2.pdf', 'Rapport v2 (1).pdf']);
+  });
+
+  it('ORD b utan versionsled: störst datum först, raden utan datum sist', () => {
+    expect(familjensOrdning([
+      rad('Rapport.pdf'),
+      rad('Rapport (1).pdf', { andrad: '2026-09-02T09:00:00Z' }),
+      rad('Kopia av Rapport.pdf', { andrad: '2026-09-05T09:00:00Z' }),
+    ])).toEqual(['Kopia av Rapport.pdf', 'Rapport (1).pdf', 'Rapport.pdf']);
+  });
+
+  it('ORD c samma version och samma datum: namnet i sv-ordning, inte inmatningens', () => {
+    expect(familjensOrdning([
+      rad('Rapport v2.pdf', { andrad: '2026-09-05T09:00:00Z' }),
+      rad('Kopia av Rapport v2.pdf', { andrad: '2026-09-05T09:00:00Z' }),
+    ])).toEqual(['Kopia av Rapport v2.pdf', 'Rapport v2.pdf']);
+  });
+
+  it('ORD d ett versionsled går före en senare ändrad rad utan versionsled', () => {
+    expect(familjensOrdning([
+      rad('Rapport.pdf', { andrad: '2026-10-01T09:00:00Z' }),
+      rad('Rapport v2.pdf', { andrad: '2026-09-01T09:00:00Z' }),
+    ])[0]).toBe('Rapport v2.pdf');
+  });
+
+  it('ORD e v2 utan datum är senast, v1 med datum står under den', () => {
+    expect(familjensOrdning([
+      rad('Protokoll v2.pdf'),
+      rad('Protokoll v1.pdf', { andrad: '2026-08-10T09:00:00Z' }),
+    ])).toEqual(['Protokoll v2.pdf', 'Protokoll v1.pdf']);
+  });
+
+  it('ORD f ett datum är aldrig ett versionsnummer', () => {
+    expect(familjensOrdning([
+      rad('Protokoll rev 2026-09-03 v2.pdf', { andrad: '2026-09-20T09:00:00Z' }),
+      rad('Protokoll rev 2026-09-03 v3.pdf', { andrad: '2026-09-10T09:00:00Z' }),
+    ])).toEqual(['Protokoll rev 2026-09-03 v3.pdf', 'Protokoll rev 2026-09-03 v2.pdf']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// YTA — ytan (Story 9.1, kriterium 3–6): sidan ritar tjänstens svar i dess
+// ordning, läsvägen är en, och ingen läsning eller skrivning går ut på nätet
+// ---------------------------------------------------------------------------
+
+/** YTA a:s uppdrag, som YTA b läser igen. */
+let ytaProjekt: string;
+
+/**
+ * Sant när varje position finns (≥ 0) och står strikt efter den förra — sidans
+ * ordning är svarets. Ren, så att den negativa kontrollen kan pröva den.
+ */
+const strangtVaxande = (positioner: readonly number[]): boolean =>
+  positioner.every((p, i) => p >= 0 && (i === 0 || p > positioner[i - 1]!));
+
+describe('YTA ytan', () => {
+  it('YTA a rundturen: en senare redigerad v1 står under v3, i svaret och på sidan', async () => {
+    ytaProjekt = (await ok('create_project', { name: 'NVR-001 versionerna' })).id as string;
+    const v1 = dok('y1', KONTRAKT_V1, { andrad: '2026-09-20T10:00:00Z' });
+    const v2 = dok('y2', KONTRAKT_V2, { andrad: '2026-09-03T10:00:00Z' });
+    const v3 = dok('y3', KONTRAKT_V3, { andrad: '2026-09-07T10:00:00Z' });
+    const res = await act('skriv_dokumentforteckning', push(ytaProjekt, [v1, v2, v3]), agent());
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+
+    const f = await las(ytaProjekt);
+    expect(f.mappar).toHaveLength(1);
+    expect(f.mappar[0]!.familjer).toHaveLength(1);
+    expect(f.mappar[0]!.familjer[0]!.senaste.namn).toBe(KONTRAKT_V3);
+
+    const html = innehall(await sida(dokumentvag(ytaProjekt)));
+    const plats = (d: Push): number => html.indexOf(`href="${d.lank}"`);
+    const veck = html.indexOf('<details');
+    expect(plats(v3)).toBeGreaterThan(-1);
+    expect(veck).toBeGreaterThan(plats(v3));
+    expect(plats(v2)).toBeGreaterThan(veck);
+    expect(plats(v1)).toBeGreaterThan(plats(v2));
+    expect(html).toContain('2 tidigare versioner');
+    expect(html).toContain(`href="${v3.lank}" target="_blank" rel="noopener"`);
+  }, 60_000);
+
+  it('YTA b sidans ordning är svarets: mapparna, familjerna och valvet sist', async () => {
+    let riggens: number[] = [];
+    for (const projectId of [projektId, ytaProjekt]) {
+      const f = await las(projectId);
+      const html = innehall(await sida(dokumentvag(projectId)));
+      // Svaret utplattat: varje mapps rubrik och dess familjers senaste
+      // version, i svarets ordning, och valvet sist när det har rader.
+      const markorer = [
+        ...f.mappar.flatMap((m) => [
+          `>${m.sokvag === '' ? 'Mappens rot' : m.sokvag}</h2>`,
+          ...m.familjer.map((fam) => `href="${fam.senaste.lank}"`),
+        ]),
+        ...(f.valv.length === 0 ? [] : [
+          '>I valvet</h2>',
+          ...f.valv.map((fam) => `href="${fam.senaste.lank}"`),
+        ]),
+      ];
+      const positioner = markorer.map((m) => html.indexOf(m));
+      expect(strangtVaxande(positioner), `${JSON.stringify(markorer)} → ${JSON.stringify(positioner)}`)
+        .toBe(true);
+      if (projectId === projektId) {
+        expect(markorer).toContain('>I valvet</h2>');
+        riggens = positioner;
+      }
+    }
+    // Negativ kontroll: hjälparen fäller riggens positioner i omvänd ordning
+    // och en lista där en position saknas.
+    expect(riggens.length).toBeGreaterThan(2);
+    expect(strangtVaxande([...riggens].reverse())).toBe(false);
+    expect(strangtVaxande([-1, ...riggens])).toBe(false);
+  }, 60_000);
+
+  it('YTA c en läsväg: åtgärderna står en gång var i manifestet, och agent och människa läser samma svar', async () => {
+    const manifest = actionManifest();
+    const lasning = manifest.filter((a) => a.name === 'las_dokumentforteckning');
+    expect(lasning).toHaveLength(1);
+    expect(lasning[0]!.sensitivity).toBe('read');
+    expect(lasning[0]!.requires_approval).toBe(false);
+    const skrivning = manifest.filter((a) => a.name === 'skriv_dokumentforteckning');
+    expect(skrivning).toHaveLength(1);
+    expect(skrivning[0]!.sensitivity).toBe('write');
+
+    const somAgent = await act('las_dokumentforteckning', { project_id: projektId }, agent());
+    expect(somAgent.status, JSON.stringify(somAgent.body)).toBe(200);
+    expect(somAgent.body.result).toEqual(await las(projektId));
+  });
+
+  describe('YTA d inget nätanrop', () => {
+    let spion: Mock;
+
+    beforeEach(() => {
+      spion = vi.fn(() => { throw new Error('ett nätanrop ur provet: appen öppnar aldrig Drive själv'); });
+      vi.stubGlobal('fetch', spion);
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('YTA d spionen fångar ett planterat anrop (negativ kontroll)', () => {
+      expect(() => globalThis.fetch('https://drive.google.com/')).toThrow();
+      expect(spion).toHaveBeenCalledTimes(1);
+    });
+
+    it('YTA d sidan, läsningen och skrivningen går aldrig ut på nätet', async () => {
+      // `sida` kräver själv 200.
+      await sida(dokumentvag(projektId));
+      const lasning = await act('las_dokumentforteckning', { project_id: projektId });
+      expect(lasning.status, JSON.stringify(lasning.body)).toBe(200);
+      const skrivning = await act('skriv_dokumentforteckning', push(projektId), agent());
+      expect(skrivning.status, JSON.stringify(skrivning.body)).toBe(200);
+      expect(spion).toHaveBeenCalledTimes(0);
+    }, 60_000);
+  });
+
+  it('YTA e färskheten per källa: valvets avsnitt bär sin egen rad, panelen Drives', async () => {
+    const html = innehall(await sida(dokumentvag(projektId)));
+    const valv = html.indexOf('>I valvet</h2>');
+    expect(valv).toBeGreaterThan(-1);
+    const avsnitt = html.slice(valv, html.indexOf('</section>', valv));
+    expect(avsnitt).toMatch(/<p class="farskhet">\s*<span>läst ur valvet [^<]+<\/span>/);
+    const oversikt = html.indexOf('id="dok-oversikt"');
+    expect(oversikt).toBeGreaterThan(-1);
+    expect(html.slice(oversikt, html.indexOf('</section>', oversikt))).toContain('läst ur Drive');
+    // Panelens rad och valvets — inga fler.
+    expect(html.match(/class="farskhet"/g) ?? []).toHaveLength(2);
+
+    // Utan valvrader finns ingen valvrad.
+    for (const projectId of [gallringProjekt, tomtProjekt]) {
+      expect(innehall(await sida(dokumentvag(projectId)))).not.toContain('läst ur valvet');
+    }
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// DOK — dokumentationen följer koden (Story 9.1, Task 4)
+// ---------------------------------------------------------------------------
+
+const BERATTELSEN = '9-1-senaste-versionen-ar-hogsta-versionen-och-familjerna-halls-isar-ratt';
+
+/**
+ * Sant när avsnittet beskriver regeln och inte den äldre ordningen. Varje följd
+ * av blanktecken blir ett mellanslag först: MCP_ACTIONS bryter raderna vid
+ * omkring 78 tecken, och en mening kan stå på två rader.
+ */
+const beskriverRegeln = (avsnitt: string): boolean => {
+  const text = avsnitt.replace(/\s+/g, ' ');
+  return text.includes('högst versionsnummer, sedan störst ändringsdatum, sedan namnet')
+    && text.includes('omedelbart efter ett versionsled')
+    && !text.includes('störst `andrad`, sedan högst versionsnummer');
+};
+
+describe('DOK dokumentationen', () => {
+  it('DOK a MCP_ACTIONS beskriver familjeregeln och ordningen, och sessionsloggen bär berättelsen', async () => {
+    const doc = await readFile(new URL('../../docs/MCP_ACTIONS.md', import.meta.url), 'utf8');
+    const rader = doc.split('\n');
+    const start = rader.findIndex((r) => r.startsWith('### Dokumentförteckningen'));
+    expect(start).toBeGreaterThan(-1);
+    const slut = rader.findIndex((r, i) => i > start && (r.startsWith('## ') || r.startsWith('### ')));
+    const avsnitt = rader.slice(start, slut === -1 ? undefined : slut).join('\n');
+    expect(beskriverRegeln(avsnitt)).toBe(true);
+
+    // Negativ kontroll: den gamla meningen planterad fälls, och en radbrytning
+    // mitt i den nya meningen godtas.
+    expect(beskriverRegeln(`${avsnitt}\n- Nyast först: störst \`andrad\`, sedan högst versionsnummer.`)).toBe(false);
+    const platt = avsnitt.replace(/\s+/g, ' ');
+    const bruten = platt.replace(', sedan störst ändringsdatum', ',\n  sedan störst ändringsdatum');
+    expect(bruten).not.toBe(platt);
+    expect(beskriverRegeln(bruten)).toBe(true);
+
+    const status = await readFile(new URL('../../docs/STATUS.md', import.meta.url), 'utf8');
+    const logg = status.slice(status.indexOf('## Sessionslogg'));
+    expect(logg.split('\n').some((r) => r.includes(BERATTELSEN))).toBe(true);
   });
 });

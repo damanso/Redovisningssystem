@@ -25,11 +25,15 @@
 //     visa något åtgärden inte svarar — och då vet ingen vilken av dem som har
 //     rätt.
 //   * **Allt annat hör till namnet.** Familjeregeln plockar bort led som BARA
-//     betyder "vilken version av samma sak" (version, datum, status, kopia,
-//     löpnummer) och bara när de står som egna led. Den gissar aldrig att två
-//     dokument är samma sak för att namnen liknar varandra:
-//     `…-FRYST-v3-importform-2026-09-07.md` och `…-FRYST-v3-2026-09-07.md` är
-//     TVÅ familjer, för `importform` är ett ord i namnet och inget annat.
+//     betyder "vilken version av samma sak" (version, status, kopia,
+//     löpnummer) och bara när de står som egna led. Ett datumled är
+//     handlingens datum och stannar i nyckeln, utom när det står omedelbart
+//     efter ett versionsled: då är det versionens datum och faller med det
+//     (FR-43, Story 9.1). Regeln gissar aldrig att två dokument är samma sak
+//     för att namnen liknar varandra: `…-FRYST-v3-importform-2026-09-07.md` och
+//     `…-FRYST-v3-2026-09-07.md` är TVÅ familjer, för `importform` är ett ord i
+//     namnet och inget annat, och `Protokoll-2026-09-03` och
+//     `Protokoll-2026-09-17` är två protokoll, inte två versioner av ett.
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { BadRequestError, NotFoundError } from '../lib/errors.js';
@@ -87,18 +91,48 @@ const GRANS_EFTER = '(?=$|[\\s\\-_.()])';
 const VERSIONSLED = '(?:v|ver\\.?\\s*|version\\s+|rev\\.?\\s*)';
 
 /**
+ * Versionsledets siffror — aldrig början på ett datumled (`\d{4}-\d{2}-\d{2}`
+ * eller `\d{8}`) följt av ledgränsen. `rev`, `ver` och `version` tar blanksteg
+ * före siffrorna, och utan undantaget hade "Rapport rev 2026-09-07" tappat
+ * "rev 2026" ur nyckeln och fått versionsnumret 2026 (Story 9.1). Samma
+ * konstant läser nyckeln och versionsnumret, så de kan aldrig se olika
+ * versionsled i samma namn.
+ */
+const VERSIONSSIFFROR = '(?!(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})(?:$|[\\s\\-_.()]))\\d+';
+
+/**
+ * Versionsledet med ett datumled OMEDELBART efter, bara avgränsare emellan:
+ * versionens datum, som faller med versionsledet (FR-43). Ett statusord eller
+ * ett löpnummer emellan gör att datumet är handlingens och stannar.
+ */
+const VERSIONSLED_MED_DATUM = new RegExp(
+  `${GRANS_FORE}${VERSIONSLED}${VERSIONSSIFFROR}[\\s\\-_.()]+(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})${GRANS_EFTER}`,
+  'g',
+);
+
+/**
+ * Löpnummer i parentes — men aldrig exakt åtta siffror, för "(20260907)" är ett
+ * datum och stannar i nyckeln (Story 9.1).
+ */
+const LOPNUMMER = /\((?!\s*\d{8}\s*\))\s*\d+\s*\)/g;
+
+/**
  * Leden som BARA säger vilken version av samma sak raden är. Ordningen är
- * betydelselös — varje mönster körs till det inte längre träffar.
+ * betydelselös — varje mönster körs till det inte längre träffar. Inget datum
+ * står här: ett datumled faller bara med sitt versionsled
+ * (`VERSIONSLED_MED_DATUM`).
  */
 const LED_BORT: readonly RegExp[] = [
-  `${VERSIONSLED}\\d+`,
-  '\\d{4}-\\d{2}-\\d{2}',
-  '\\d{8}',
+  `${VERSIONSLED}${VERSIONSSIFFROR}`,
   '(?:utkast|draft|final|slutlig|fryst|signerat|signerad|signed)',
 ].map((m) => new RegExp(GRANS_FORE + m + GRANS_EFTER, 'g'));
 
-/** Filändelsen: en punkt och högst åtta tecken sist i namnet. */
-const ANDELSE = /\.[a-z0-9]{1,8}$/;
+/**
+ * Filändelsen: en punkt och högst åtta tecken sist i namnet — men aldrig en
+ * punkt följd av exakt åtta siffror, för "Protokoll.20260903" utan ändelse
+ * (Googles egna dokument i Drive) slutar på ett datum (Story 9.1).
+ */
+const ANDELSE = /\.(?!\d{8}$)[a-z0-9]{1,8}$/;
 
 /** Allt som skiljer led blir ETT mellanslag, sist av allt. */
 const SKILJETECKEN = /[\s\-_.()]+/g;
@@ -106,11 +140,13 @@ const SKILJETECKEN = /[\s\-_.()]+/g;
 /**
  * Familjens nyckel ur ett filnamn.
  *
- * Gemener, ändelsen bort, och sedan bort med versions-, datum-, status-,
- * kopie- och löpnummerleden — men BARA när de står som egna led. Allt annat hör
- * till namnet: en regel som plockade bort `v3` var som helst i strängen hade
- * slagit samman `arkivering` och `arkiering` lika glatt som två versioner av
- * samma underlag.
+ * Gemener, ändelsen bort, och sedan bort med kopie-, löpnummer-, versions- och
+ * statusleden — men BARA när de står som egna led. Ett datumled är handlingens
+ * datum och stannar: `Protokoll-2026-09-03` och `Protokoll-2026-09-17` är två
+ * protokoll. Bara ett datumled omedelbart efter ett versionsled faller, för då
+ * är det versionens datum (FR-43). Allt annat hör till namnet: en regel som
+ * plockade bort `v3` var som helst i strängen hade slagit samman `arkivering`
+ * och `arkiering` lika glatt som två versioner av samma underlag.
  *
  * Skulle regeln äta upp hela namnet (`v2.pdf`) faller den tillbaka på namnet
  * utan ändelse. En tom nyckel hade samlat varje sådant dokument i EN familj —
@@ -124,9 +160,16 @@ export function familjenyckel(namn: string): string {
     fore = s;
     s = s.replace(/^(?:kopia av|copy of)\s+/, '');
   }
+  // Versionsledet med sitt datum FÖRE alla andra borttagningar: annars har
+  // versionsledet redan fallit när datumet prövas, och då syns det inte att
+  // datumet stod direkt efter det.
+  for (let fore = ''; s !== fore;) {
+    fore = s;
+    s = s.replace(VERSIONSLED_MED_DATUM, '$1');
+  }
   // Löpnummer i parentes. Parentesen ÄR avgränsningen, så ledgränsen behövs inte
   // — och utan det här steget hade "X (1)" fått en naken 1 kvar i nyckeln.
-  s = s.replace(/\(\s*\d+\s*\)/g, ' ');
+  s = s.replace(LOPNUMMER, ' ');
   for (const regel of LED_BORT) {
     // Ersättningen behåller ledgränsen ($1). Två led i rad kan ändå bara falla
     // ett per svep — därför körs varje mönster till det inte längre träffar.
@@ -143,7 +186,7 @@ export function familjenyckel(namn: string): string {
 
 /** Versionsnumret ur namnet — det HÖGSTA, eller 0 när namnet inte bär något. */
 function versionsnummer(namn: string): number {
-  const regel = new RegExp(`${GRANS_FORE}${VERSIONSLED}(\\d+)${GRANS_EFTER}`, 'g');
+  const regel = new RegExp(`${GRANS_FORE}${VERSIONSLED}(${VERSIONSSIFFROR})${GRANS_EFTER}`, 'g');
   let hogst = 0;
   // Grupp 1 är ledgränsen, grupp 2 är siffrorna.
   for (const m of namn.toLowerCase().matchAll(regel)) hogst = Math.max(hogst, Number(m[2] ?? 0));
@@ -187,12 +230,19 @@ const tidtal = (r: Dokumentrad): number | null => {
 };
 
 /**
- * Nyast först inom en familj: störst `andrad`, sedan högst versionsnummer,
- * sedan namnet. Sista steget är inte kosmetik — utan det kan två rader byta
- * plats mellan två omladdningar utan att något ändrats, och då står "senaste
- * versionen" och pekar på olika filer beroende på dagen.
+ * Senaste först inom en familj: högst versionsnummer, sedan störst `andrad`
+ * (saknad sist), sedan namnet. Senaste versionen betyder högsta versionsledet,
+ * inte senast ändrade filen (FR-43): en v1 som någon redigerat efter v3 är
+ * fortfarande v1. En rad utan versionsled har numret 0 och står därför under
+ * varje rad med versionsled; sinsemellan ordnas sådana rader på datumet. Sista
+ * steget är inte kosmetik — utan det kan två rader byta plats mellan två
+ * omladdningar utan att något ändrats, och då står "senaste versionen" och
+ * pekar på olika filer beroende på dagen.
  */
 function nyastForst(a: Dokumentrad, b: Dokumentrad): number {
+  const va = versionsnummer(a.namn);
+  const vb = versionsnummer(b.namn);
+  if (va !== vb) return vb - va;
   const ta = tidtal(a);
   const tb = tidtal(b);
   if (ta !== tb) {
@@ -200,9 +250,6 @@ function nyastForst(a: Dokumentrad, b: Dokumentrad): number {
     if (tb === null) return -1;
     return tb - ta;
   }
-  const va = versionsnummer(a.namn);
-  const vb = versionsnummer(b.namn);
-  if (va !== vb) return vb - va;
   return a.namn.localeCompare(b.namn, 'sv');
 }
 
