@@ -1,16 +1,16 @@
-// Uppdragsytan Story 8.1 (FR-8, B-17): avslutets gemensamma läsning.
-// Regeln ligger i lib/avslutsregel.ts och prövas före kön och igen efter
-// projektets och avtalens radlås i verkställigheten. Avslut med öppna
-// leverabler väntar på Story 8.2. Listan fryses före stängningen, i samma
-// transaktion och med audit.
+// Uppdragsytan Story 8.1–8.2 (FR-8, B-17): avslutets gemensamma läsning.
+// Regeln i lib/avslutsregel.ts släpper avslutet också med öppna leverabler,
+// enligt Davids beslut 2026-10-07. Förslaget prövas före kön bara mot okänt
+// och redan avslutat uppdrag. Verkställigheten läser registret efter
+// projektets och avtalens radlås och fryser avtalets öppna koder före
+// stängningen, i samma transaktion och med audit.
 // Ett redan stängt uppdrag får aldrig sin frysta historik omskriven.
 // Stängningen går genom setProjectStatus, utan ett andra åtgärdsanrop.
 import type { PoolClient } from 'pg';
 import { ConflictError, NotFoundError } from '../lib/errors.js';
 import { writeAudit } from './auditService.js';
 import { setProjectStatus } from './projects.js';
-import { avslutsregel, AVSLUTSREGEL_FELKOD } from '../lib/avslutsregel.js';
-import { LEVERABELORD } from '../lib/bedomningsbegaran.js';
+import { avslutsregel } from '../lib/avslutsregel.js';
 
 export interface Avslutsleverabel {
   contract_id: string;
@@ -48,20 +48,17 @@ export async function lasAvslutsunderlag(
   return { project_id: projectId, projektstatus: projekt.status, leverabler: res.rows, regel: avslutsregel(res.rows) };
 }
 
-function avslutsmeddelande(oppna: Avslutsleverabel[], flera: boolean): string {
-  return 'Avslut med öppna leverabler är inte infört än, så uppdraget avslutas först när varje leverabel är godkänd. Öppna nu: '
-    + oppna.map((l) => `${flera ? `${l.contract_name}: ` : ''}${l.kod} (${Object.hasOwn(LEVERABELORD, l.status) ? LEVERABELORD[l.status]! : 'okänt läge'})`).join(', ');
-}
-
-/** Prövar förslaget i köningens transaktion, före köposten och varje skrivning. */
+/**
+ * Prövar förslaget i köningens transaktion, före köposten: okänt uppdrag och
+ * redan avslutat uppdrag fälls. Regeln släpper avslutet också med öppna
+ * leverabler (Story 8.2).
+ */
 export async function provaAvslutsforslag(client: PoolClient, companyId: string, projectId: string): Promise<void> {
   const u = await lasAvslutsunderlag(client, companyId, projectId);
   if (u.projektstatus === 'closed') {
     throw new ConflictError('uppdrag_redan_avslutat',
       'uppdraget är redan avslutat — listan över det som stod öppet är fryst historik och skrivs aldrig om');
   }
-  if (!u.regel.tillatet) throw new ConflictError(AVSLUTSREGEL_FELKOD,
-    avslutsmeddelande(u.regel.oppna, new Set(u.leverabler.map((l) => l.contract_id)).size > 1));
 }
 
 /** Ett avtal på uppdraget med sin frysta lista. Tom array = inget stod öppet. */
@@ -118,10 +115,10 @@ export async function avslutaUppdrag(
     [companyId, projectId],
   );
 
-  // (3) En ny sats efter eventuell låsväntan ser skrivarens incheckade läge.
+  // (3) En ny sats efter eventuell låsväntan ser skrivarens incheckade läge:
+  // det incheckade registret, aldrig förslagets. Listan som fryses är regelns
+  // `oppna` vid godkännandet.
   const underlag = await lasAvslutsunderlag(client, companyId, projectId);
-  if (!underlag.regel.tillatet) throw new ConflictError(AVSLUTSREGEL_FELKOD,
-    avslutsmeddelande(underlag.regel.oppna, new Set(underlag.leverabler.map((l) => l.contract_id)).size > 1));
 
   // (4) Listan per avtal, FÖRE stängningen. Ett uppdrag kan ha flera avtal
   // (tilläggsavtal), och kolumnen bor på avtalet: varje avtal bär sin egen

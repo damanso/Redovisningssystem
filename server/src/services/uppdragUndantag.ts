@@ -869,7 +869,6 @@ export async function koburnaPoster(client: PoolClient, companyId: string, kopos
       post.avslut = { genomforbart: avslut.regel.tillatet, leverabler: avslut.leverabler.map((l) => ({
         contract_name: l.contract_name, kod: l.kod, namn: l.namn, status: l.status, lage_ord: lageord(l.status),
       })) };
-      if (!post.avslut.genomforbart) post.val.text = 'Avslutet kan inte godkännas medan någon leverabel är öppen, eftersom avslut med öppna leverabler inte är infört än. Säg nej med skäl.';
       poster.push(post);
     }
   }

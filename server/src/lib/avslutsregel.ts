@@ -1,13 +1,11 @@
 // Avslutsregelns enda plats (FR-8, B-17). Ren: ingen databas och ingen klocka.
-// Story 8.2 ändrar bara funktionen och dess prov enligt Davids svar 2026-10-07.
-export const AVSLUTSREGEL_FELKOD = 'avslutsregel_obeslutad';
+// Davids beslut 2026-10-07 (Story 8.2) tillåter avslut med öppna leverabler;
+// `oppna` är det som fryses i `avslutat_med_oppna`. Typen har bara det
+// tillåtande utfallet: kan regeln en dag fälla igen ändras typen, och då måste
+// varje läsare hantera det nya utfallet.
 
-/** Avslut tillåts när ingen leverabel står öppen; ordning och poster bevaras. */
-export function avslutsregel<T extends { status: string }>(leverabler: readonly T[]):
-  | { tillatet: true; oppna: T[] }
-  | { tillatet: false; felkod: typeof AVSLUTSREGEL_FELKOD; oppna: T[] } {
+/** Avslut tillåts alltid; de öppna listas i inmatningens ordning som samma poster. */
+export function avslutsregel<T extends { status: string }>(leverabler: readonly T[]): { tillatet: true; oppna: T[] } {
   const oppna = leverabler.filter((l) => l.status !== 'godkand');
-  return oppna.length === 0
-    ? { tillatet: true, oppna }
-    : { tillatet: false, felkod: AVSLUTSREGEL_FELKOD, oppna };
+  return { tillatet: true, oppna };
 }

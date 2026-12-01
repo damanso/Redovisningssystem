@@ -2335,14 +2335,15 @@ export const ACTIONS: readonly ActionDef<never>[] = [
     vidAvslag: (ctx, i, skal) => registreraNej(ctx.client, ctx.companyId, ctx, 'registrera_fallt_rutinbyte', i, skal),
   }),
   // -------------------------------------------------------------------------
-  // Story 8.1 (FR-8, B-17): regeln i lib/avslutsregel.ts prövas före kön och
-  // igen i verkställigheten. Avslut med öppna leverabler väntar på Story 8.2.
+  // Story 8.1–8.2 (FR-8, B-17): regeln i lib/avslutsregel.ts släpper avslutet
+  // också med öppna leverabler (Davids beslut 2026-10-07). Förprövningen före
+  // kön fäller okänt och redan avslutat uppdrag.
   // -------------------------------------------------------------------------
   def({
     name: 'avsluta_uppdrag',
-    title: 'Avsluta uppdraget när varje leverabel är godkänd',
+    title: 'Avsluta uppdraget',
     // Förslaget får köas av människa och agent; bara en människa godkänner.
-    // Samma regel före kön och vid verkställigheten ger regelns felkod.
+    // Förprövningen och verkställigheten läser samma underlag.
     sensitivity: 'sensitive',
     inputSchema: z.object({ project_id: UuidSchema }).strict(),
     provaForslag: (client, companyId, i: { project_id: string }) => provaAvslutsforslag(client, companyId, i.project_id),
