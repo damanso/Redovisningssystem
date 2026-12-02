@@ -32,6 +32,16 @@ export class NotFoundError extends AppError {
   }
 }
 
+/**
+ * En post som indata pekar på saknas i det bolag som åtgärden redan prövats
+ * mot. Verksamhetsfelet visas som notis; NotFoundError står för åtkomstgränsen.
+ */
+export class ReferenceNotFoundError extends AppError {
+  constructor(code: string, message: string) {
+    super(404, code, message);
+  }
+}
+
 export class UnauthenticatedError extends AppError {
   constructor() {
     super(401, 'unauthenticated');

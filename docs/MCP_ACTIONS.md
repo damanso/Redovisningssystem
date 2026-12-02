@@ -195,7 +195,8 @@ godkännandepost och bokför + registrerar betalningen atomiskt.
     på Att göra, och förslaget avvisas för hand. Två samtidiga godkännanden
     ger exakt en betalning: tjänsten tar ett transaktionslås per bolag och
     period före uppslaget, och det unika villkoret
-    `payroll_tax_payments_period_uk` är sista linjen.
+    `payroll_tax_payments_period_uk` är sista linjen. `link_payroll_tax_payment`
+    tar samma periodlås och ger samma `already_booked`.
 - `payroll_year_summary` (read) ger ackumulerat per kalenderår.
   `generate_payslip_pdf` (write) skapar lönespecifikationen enligt Locollabs
   mall och bilägger den på lönebeskedet. Specen bär blocket «Ackumulerat {år}»
@@ -203,6 +204,32 @@ godkännandepost och bokför + registrerar betalningen atomiskt.
   den anställdas lönebesked i kalenderåret till och med specens period.
   Beloppen räknas av samma funktion som `payroll_year_summary`, så att de två
   aldrig skiljer sig (FR-16).
+
+#### link_payroll_tax_payment
+
+Åtgärden är `sensitive` och köas med 202 oavsett aktör; bara en människa
+kan godkänna den. Indata är `{ period, voucher_id }`, där `period` är
+`YYYY-MM`. Den registrerar ett befintligt bokfört verifikat som löneperiodens
+skattekontobetalning i `payroll_tax_payments`, utan att bokföra något nytt.
+`amount_ore` är summan av verifikatets kredit på bankkontot 1930, skatt och
+arbetsgivaravgift läses ur periodens bokförda lönebesked och `payment_date`
+är verifikatets datum. Perioden räknas som betald från och med det datumet i
+skatteöversikten och likviditetsprognosen. Auditraden `payroll_tax.linked`
+skrivs i samma transaktion som betalningsraden.
+
+Vid godkännandet avvisas ett saknat verifikat i bolaget med 404
+`voucher_not_found`, ett återfört verifikat eller ett rättelseverifikat med
+409 `voucher_reversed`, en redan registrerad period med 409 `already_booked`
+och ett verifikat som redan hör till en annan period med 409
+`voucher_already_linked`. En period utan bokförda lönebesked ger 400
+`no_booked_payslips`, och ett verifikat utan kredit på 1930 ger 400
+`no_bank_credit`. Uppslagen sker före skrivning; förslaget står kvar som
+väntande och felet visas som notis i Att göra.
+
+Registreringen är slutgiltig och har ingen borttagningsväg, enligt Davids
+beslut 2026-10-16. En skillnad mellan verifikatets belopp och periodens skatt
+plus arbetsgivaravgift visas på förslagskortet men stoppar inte godkännandet.
+Det registrerade beloppet blir verifikatets.
 
 ### Dokument (K3)
 

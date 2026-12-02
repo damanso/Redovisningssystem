@@ -18,10 +18,14 @@ import { visaIntervall } from '../lib/uppdragsplan.js';
 import { AccountNumberSchema } from '../lib/validation.js';
 import { lasBaselineandring, lasForslagsunderlag } from './uppdragImport.js';
 import { lasKontraktsparter } from './uppdragKontrakt.js';
+import { payrollTaxLinkFacts } from './payroll.js';
 import { MAPPABLE_VAT_BOX_CODES, listVatBoxAccounts, vatBoxSources, type VatBoxAccount } from './vatDeclaration.js';
 
 export const CARD_TEXT = {
   obetald: 'Obetald',
+  skattebetalningAgi: (period: string, verifikat: string, belopp: string) => `Skattebetalning AGI ${period}${SEP}verifikat ${verifikat}${SEP}${belopp}`,
+  forfallen: 'Förfallen',
+  betaldDatum: (datum: string) => `Betald ${datum}`,
   betald: (belopp: string) => `Betald ${belopp}`,
   baklankas: (post: string, verifikat: string) => `${post} · baklänkas till verifikat ${verifikat}`,
   dold: '(dold referens)', postenFinnsInte: 'Posten finns inte längre', tomt: '—', ja: 'Ja', nej: 'Nej',
@@ -352,6 +356,14 @@ async function baklankningsfaktura(client: PoolClient, companyId: string, input:
     client, BAKLANKNINGSFAKTUROR[typ as keyof typeof BAKLANKNINGSFAKTUROR], [id, companyId]);
 }
 
+/** Validerar innan SQL så att felaktigt underlag aldrig förgiftar sidans transaktion. */
+async function skattebetalningsfakta(client: PoolClient, companyId: string, input: Record<string, unknown>) {
+  const voucherId = asUuid(input.voucher_id);
+  const period = input.period;
+  if (!voucherId || typeof period !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return null;
+  return payrollTaxLinkFacts(client, companyId, period, voucherId);
+}
+
 /**
  * Läsbar sammanfattning av vad ett förslag faktiskt rör. null när åtgärden
  * inte pekar på någon post (då räcker kortets fältlista).
@@ -359,6 +371,13 @@ async function baklankningsfaktura(client: PoolClient, companyId: string, input:
 export async function describeApproval(
   client: PoolClient, companyId: string, input: Record<string, unknown>, action?: string,
 ): Promise<string | null> {
+  if (action === 'link_payroll_tax_payment') {
+    const facts = await skattebetalningsfakta(client, companyId, input);
+    const period = typeof input.period === 'string' ? input.period : '';
+    return facts
+      ? CARD_TEXT.skattebetalningAgi(period, `${facts.voucher.series}${facts.voucher.number}`, kr(facts.bank_credit_ore))
+      : `Skattebetalning AGI ${period}${SEP}${CARD_TEXT.postenFinnsInte}`;
+  }
   if (action === 'link_voucher_and_mark_paid' || action === 'unlink_voucher_and_reset_payment') {
     const faktura = await baklankningsfaktura(client, companyId, input);
     if (!faktura) return CARD_TEXT.postenFinnsInte;
@@ -497,7 +516,7 @@ export interface ApprovalExplanation {
   change: { from: string; to: string } | null;
   why: string | null;
   source: { label: string; href: string } | null;
-  /** Läget har ändrats sedan förslaget lades, men posten gör fortfarande det kortet säger. */
+  /** Ändrat läge eller beloppsskillnad som visas utan att stoppa godkännandet. */
   warning?: { chip: string; text: string };
 }
 
@@ -561,6 +580,21 @@ export async function explainApproval(
     };
   }
 
+  if (action === 'link_payroll_tax_payment') {
+    const facts = await skattebetalningsfakta(client, companyId, input);
+    if (!facts) return none;
+    const debt = facts.tax_ore + facts.employer_contribution_ore;
+    const difference = facts.bank_credit_ore - debt;
+    return {
+      change: { from: CARD_TEXT.forfallen, to: CARD_TEXT.betaldDatum(facts.voucher.voucher_date) },
+      why: 'Verifikatet finns redan i bokföringen och registreras som periodens skattekontobetalning. Inget nytt verifikat bokförs, och perioden räknas som betald från verifikatets datum.',
+      source: { label: 'Skatt', href: `${base}/tax` },
+      ...(difference !== 0 ? { warning: {
+        chip: 'Beloppet skiljer sig',
+        text: `Verifikatet betalar ${kr(facts.bank_credit_ore)}, och periodens skatt och arbetsgivaravgift är ${kr(debt)}. Skillnaden är ${kr(Math.abs(difference))}. Det registrerade beloppet blir verifikatets.`,
+      } } : {}),
+    };
+  }
   if (action === 'link_voucher_and_mark_paid' || action === 'unlink_voucher_and_reset_payment') {
     const faktura = await baklankningsfaktura(client, companyId, input);
     if (!faktura) return none;

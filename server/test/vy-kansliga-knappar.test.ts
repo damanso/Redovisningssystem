@@ -102,6 +102,7 @@ const KANSLIGA_FUNKTIONER: Record<string, readonly string[]> = {
   import_sie: ['importSie'],
   book_payslip: ['bookPayslip'],
   book_payroll_tax: ['bookPayrollTax'],
+  link_payroll_tax_payment: ['linkPayrollTaxPayment'],
   merge_crm_organizations: ['mergeOrganizations'],
   merge_crm_people: ['mergePeople'],
   purge_crm_data: ['purgeCrmData'],
