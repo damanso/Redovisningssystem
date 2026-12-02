@@ -153,6 +153,40 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-02 — 8-3-avslutet-laser-hela-historiken-ocksa-anteckningarna.**
+  Ett avslutat uppdrag tar inte emot någon skrivning, inte heller en
+  anteckning (FR-8). Migrationen `server/migrations/0104_avslut.sql` lägger
+  triggern `uppdrag_anteckning_vagrar_avslutat` på `uppdrag_anteckning` och ger
+  `contracts.avslutat_med_oppna` kolumnkommentaren «FRYST HISTORIK. …». Samma
+  migration ersätter `vagrar_skrivning_pa_avslutat()` med 0068:s kropp och en
+  ändring: vid UPDATE prövas både den gamla och den nya kopplingen också för
+  tabellerna med `contract_id`, så att en ompekning ut ur ett avslutat uppdrag
+  fälls. Funktionen får inget undantag här. Därefter har varje `uppdrag_*`-tabell
+  triggern utom exakt tre: `uppdrag_beslut` (B-1), `uppdrag_dokument` och
+  `uppdrag_dokumentrot` (cache med bara `project_id`). Anteckningstjänsten svarar
+  409 `uppdrag_avslutat` före INSERT, också för en blank text, och panelen
+  Övrigt på Läget visar beskedet i stället för formuläret på ett stängt
+  uppdrag, med tomlägets väg till beskedet. Ingen ny tabell, kolumn, policy,
+  rättighet, åtgärd eller rutt, och inga nya beroenden. Navigationskontraktet
+  ändras inte. Fall: TR a, TR b (en per skrivform), TR c, TR d, TR e, TR h och
+  DK a i `server/test/uppdragsytan-avslutslaset.test.ts`. Inga befintliga prov
+  ändrade. Ingången: inga RESTER, migrationsnummer 0104. Körningar
+  (observerade): Körning 1 typecheck utan fel och 715/715 gröna i 15 filer;
+  Körning 2 typecheck utan fel och 879/879 gröna i 18 filer (tidigare
+  journalförda körningar). Fortsättningen med Codex: Task 3:s rödprövning,
+  Körning 3:s femfilsurval och hela `npm test` stoppades före testfallen av
+  `Error: connect EPERM 127.0.0.1:5433 - Local (undefined:undefined)` i
+  globalSetup, samtliga exit 1. Fullsviten försöktes också efter Task 3:s
+  markering, med samma hinder. Inget fall kunde köras här. `npm run typecheck`
+  kördes i både rött och grönt, båda exit 0. Dokumenten prövades mot HEAD i
+  rödprövningen och återställdes därefter; läskontrollen visar DK a:s
+  dokumentvillkor uppfyllda. Fullsviten är inte verifierad i denna fortsättning;
+  kedjan kör den enligt uppdragets uttryckliga undantag för nekad testdatabas.
+  `npm run build` inte kört (nekas i kedjan); inga tjänster startade.
+  Story 8.4 bygger slutkopian och triggerns snäva undantag. Rött utanför repot
+  före bygget, orört av berättelsen: i provvaktens körning 2026-11-30 var
+  adresskontraktet, bmadglidning, crmintag och scope_grind RÖDA och
+  continuityvakt och modulprov KUNDE_INTE.
 - **2026-12-01 — 9-1-senaste-versionen-ar-hogsta-versionen-och-familjerna-halls-isar-ratt.**
   Familjeregeln för Dokumenten följer FR-43: familjenyckeln i
   `server/src/services/uppdragDokument.ts` behåller handlingens datum och tar
