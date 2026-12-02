@@ -54,7 +54,7 @@ import { SCOPELINJESORTER, type Scopelinjelage, type Scopelinjesort } from '../.
 import { beslutsplats, beskrivHandling } from '../../services/uppdragBeslut.js';
 import { TimmarSchema } from '../../lib/beslutsunderlag.js';
 import { lasPlandelar, lasSvepfarskhet, lasUppdragslage, LEVERABELLAGEN, type Farskhet, type Uppdragslage } from '../../services/uppdragLage.js';
-import { listaUppdragsanteckningar, type Anteckningsrad } from '../../services/uppdragAnteckning.js';
+import { ANTECKNINGSLOGGEN_STANGD, listaUppdragsanteckningar, type Anteckningsrad } from '../../services/uppdragAnteckning.js';
 import {
   lasDokumentforteckning,
   type Dokumentfamilj, type Dokumentforteckning, type Dokumentrad,
@@ -4536,6 +4536,7 @@ function anteckningsformular(companyId: string, l: Uppdragslage): Raw {
 }
 
 function ovrigtpanelen(companyId: string, l: Uppdragslage, lasta: Lasvarde<readonly Anteckningsrad[]>, idag: string): Raw {
+  const oppet = l.uppdrag.status === 'active';
   const flera = l.avtal.length > 1;
   const avtalsnamn = new Map(l.avtal.map((a): [string, string] => [a.contract_id, a.contract_name]));
   const rader = lasta.varde ?? [];
@@ -4547,17 +4548,22 @@ function ovrigtpanelen(companyId: string, l: Uppdragslage, lasta: Lasvarde<reado
         av: ett samtal, ett småuppdrag, en fråga som var besvarad på tio minuter. Raderna går bara att lägga till —
         databasen ger varken ändra eller ta bort på dem — och de står här som underlag den dag ett tillägg ska skrivas.</p>
       ${rader.length === 0
-        // Story 6.3: vägen är fältet nedan — ankaret skapar ingenting, och texten ber inte om en rad.
+        // Story 8.3: vägen finns också när den avslutade loggen saknar formulär.
         ? verifieratTomt('ovrigt_inga', {
           mening: 'Ingen anteckning är skriven ännu.',
-          forklaring: 'Det som sägs i förbifarten — ”kan ni titta på det här också?” — hamnar annars i mejlen och i '
-            + 'huvudet; den första raden du skriver är uppdragets första spår av det.',
-          vag: { mal: 'ankare', id: 'anteckning-text', text: 'Fältet nedan' },
+          forklaring: oppet
+            ? 'Det som sägs i förbifarten — ”kan ni titta på det här också?” — hamnar annars i mejlen och i '
+              + 'huvudet; den första raden du skriver är uppdragets första spår av det.'
+            : 'Uppdraget avslutades utan att någon rad skrevs.',
+          vag: oppet
+            ? { mal: 'ankare', id: 'anteckning-text', text: 'Fältet nedan' }
+            : { mal: 'ankare', id: 'anteckningar-stangda', text: 'Raden nedan' },
         }, 'kort')
         : html`<div class="log" style="border:0;border-radius:0;box-shadow:none;border-top:1px solid var(--line)">
             ${rader.map((r) => anteckningspost(r, avtalsnamn.get(r.contract_id), flera))}
           </div>`}
-      ${anteckningsformular(companyId, l)}
+      ${oppet ? anteckningsformular(companyId, l)
+        : html`<p class="muted" id="anteckningar-stangda" style="margin:0;padding:12px 16px 14px;border-top:1px solid var(--line);font-size:13px">${ANTECKNINGSLOGGEN_STANGD}</p>`}
       ${lasvardesFarskhet(lasta, 'anteckningarna', idag)}
     </div>
   </section>`;

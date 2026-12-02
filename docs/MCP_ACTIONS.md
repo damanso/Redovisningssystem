@@ -2635,7 +2635,11 @@ formulär och inget inmatningsfält.
 - **Aldrig en tyst tom rad.** Tom text fälls av zod-schemat (400
   `validation_error`), blanktecken av tjänsten (400 `tom_anteckning`) och båda av
   0073:s CHECK för kod som inte går genom tjänstelagret. Ett okänt eller
-  främmande `contract_id` ger **404 `not_found`**.
+  främmande `contract_id` ger **404 `not_found`**. På ett avslutat uppdrag svarar
+  åtgärden `409 uppdrag_avslutat` före varje skrivning, och triggern
+  `uppdrag_anteckning_vagrar_avslutat` (Story 8.3) fäller varje annan väg in.
+  Anteckningsloggen är läsbar men stängd, och Läget visar inget
+  anteckningsformulär för ett avslutat uppdrag.
 - **Append-only i rättigheterna, inte i en konvention.** `app` har SELECT +
   INSERT på `uppdrag_anteckning` och ingenting annat — samma tre försvarslinjer
   som `audit_log` (0003) och `uppdrag_bedomning` (0068). Raden går alltså varken

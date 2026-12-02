@@ -5,7 +5,7 @@
 // skrivas är frågan "gjorde vi det här innanför eller utanför avtalet?" en
 // minnesövning. Den här filen är den plats raden får i stället för mejlkorgen.
 //
-// Tre meningar bär filen:
+// Fyra meningar bär filen:
 //
 //   * **Människans egna ord, aldrig systemets** (0072:s princip). Texten skrivs
 //     av en människa och härleds aldrig: ingen AI, inget svep och ingen
@@ -20,12 +20,16 @@
 //     åtgärdskontexten, aldrig ur indatat — samma regel som `satt_av_manniska`,
 //     `tand_av` och `bekraftat_av`: ett fält anroparen fyller i om sig själv är
 //     ett påstående, inte ett spår.
+//   * **Läsbar men stängd efter avslutet.** Tjänsten ger beskedet före INSERT,
+//     och avslutstriggern fäller varje annan skrivväg (Story 8.3, FR-8).
 //
 // Ingenting här gör en rad till ett tillägg eller en scopesignal. Bocken
 // *utanför avtalet* är en markering att läsa, inte en trigger — vägen
 // scopesignal → tillägg (S5.2) är orörd.
 import type { PoolClient } from 'pg';
-import { BadRequestError, NotFoundError } from '../lib/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
+
+export const ANTECKNINGSLOGGEN_STANGD = 'Uppdraget är avslutat. Anteckningsloggen är läsbar men tar inte emot fler rader.';
 
 export interface SkrivAnteckningInput {
   contract_id: string;
@@ -66,17 +70,33 @@ async function kravAvtal(client: PoolClient, companyId: string, contractId: stri
   if (res.rows.length === 0) throw new NotFoundError('contract');
 }
 
+/** Beskedet före skrivningen; avslutstriggern spärrar också ett samtidigt avslut. */
+async function kravOppetUppdrag(client: PoolClient, companyId: string, contractId: string): Promise<void> {
+  const res = await client.query<{ status: string }>(
+    `SELECT p.status FROM contracts c
+       JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
+      WHERE c.id = $1 AND c.company_id = $2`,
+    [contractId, companyId],
+  );
+  if (res.rows[0]?.status === 'closed') {
+    throw new ConflictError('uppdrag_avslutat', ANTECKNINGSLOGGEN_STANGD);
+  }
+}
+
 /**
  * Skriver EN rad i uppdragets anteckningslogg.
  *
  * Raden går inte att ändra eller ta bort efteråt — rättigheterna i 0073 ger
  * `app` SELECT och INSERT och ingenting annat. Det är avsikten: en anteckning
  * som är underlag för ett tillägg är värdelös om den kan putsas i efterhand.
+ * På ett avslutat uppdrag svarar tjänsten 409 uppdrag_avslutat före INSERT
+ * (Story 8.3, FR-8); uppdrag_anteckning_vagrar_avslutat fäller varje annan väg.
  */
 export async function skrivUppdragsanteckning(
   client: PoolClient, companyId: string, userId: string, input: SkrivAnteckningInput,
 ): Promise<Anteckningsrad> {
   await kravAvtal(client, companyId, input.contract_id);
+  await kravOppetUppdrag(client, companyId, input.contract_id);
 
   // Trimningen är lastbärande, inte kosmetik: `"   "` passerar zod-schemats
   // `min(1)` men är ingen anteckning. Den fälls här med ett begripligt svenskt

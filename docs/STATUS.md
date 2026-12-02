@@ -153,6 +153,39 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-02 — 8-3-avslutet-laser-hela-historiken-ocksa-anteckningarna.**
+  Migration 0104 ersätter avslutstriggerns funktion så att UPDATE prövar både
+  den gamla och den nya kopplingen också för tabellerna med contract_id.
+  Anteckningen får sin avslutstrigger för INSERT, UPDATE och DELETE, och
+  contracts.avslutat_med_oppna får kommentaren FRYST HISTORIK med betydelsen
+  av tom array och NULL samt Story 8.2:s enda skrivare. Funktionen får inget
+  undantag här; de tre tabellundantagen är uppdrag_beslut, uppdrag_dokument
+  och uppdrag_dokumentrot. Tjänsten ger 409 uppdrag_avslutat före trimning
+  och INSERT. Lägets Övrigt-panel visar samma besked i stället för formuläret
+  när uppdraget är stängt, med historiken kvar och tomlägets väg till ett
+  befintligt ankare. Husets panel, Public Sans, tokens, fokusmarkering och
+  läsordning behålls för en sammanhållen logg i både tomt och laddat läge;
+  en gammal fliks fel visas genom befintlig notis. Ingen ny CSS eller rutt.
+  Fall: TR a, TR b (tolv skrivformer), TR d, TR h, TR e, TR c och DK a i
+  server/test/uppdragsytan-avslutslaset.test.ts, skrivna före respektive kod.
+  Inga RESTER hittades och inga befintliga prov ändras. Typkontrollen före
+  och efter Task 1–2: exit 0. Vitests röda körningar, Körning 1–2 med sina
+  föreskrivna filter och hela npm test: inte kört — globalSetup stoppas av
+  connect EPERM 127.0.0.1:5433 (exit 1), före fallen. Förutsagt, inte
+  observerat: nya fall och regressioner gröna efter koden. Kedjan kör
+  typkontroll och hela sviten; testkryssen inväntar verkligt gröna utfall.
+  Körning 3:s föreskrivna filter och hela npm test stoppades likadant före
+  fallen; Task 3:s typkontroll före och efter dokumenten gav exit 0.
+  DoD prövad punkt för punkt i berättelsen: gröna testutfall saknas, så
+  Status är kvar in-progress och testkryssen öppna. Inga observerade
+  testregressioner, eftersom fallen aldrig började köras.
+  npm run build inte kört (nekas i kedjan); inga tjänster startade.
+  Story 8.4 bygger slutkopian och triggerns snäva undantag. CRM-kontraktet
+  och navigationskontraktet ändras inte. Utanför repot före bygget, orört:
+  adresskontraktet, bmadglidning, crmintag och scope_grind RÖDA samt
+  continuityvakt och modulprov KUNDE_INTE i provvakten 2026-11-30 enligt
+  berättelsens underlag; deras aktuella läge har inte lästs.
+
 - **2026-12-01 — 9-1-senaste-versionen-ar-hogsta-versionen-och-familjerna-halls-isar-ratt.**
   Familjeregeln för Dokumenten följer FR-43: familjenyckeln i
   `server/src/services/uppdragDokument.ts` behåller handlingens datum och tar
