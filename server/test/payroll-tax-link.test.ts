@@ -418,6 +418,99 @@ describe('åtgärden och kön', () => {
   });
 });
 
+/** Håll A före commit och bevisa att B väntar på just A, utan tidsbaserad kapplöpning. */
+async function underRegistrering<T>(
+  companyId: string,
+  first: (client: PoolClient) => Promise<unknown>,
+  second: () => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  let outcome: Promise<T> | undefined;
+  let settled = false;
+  try {
+    await client.query('BEGIN');
+    await setTenantContext(client, user.userId, companyId);
+    await first(client);
+    const pid = (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+    outcome = second();
+    void outcome.then(() => { settled = true; }, () => { settled = true; });
+    await withAdmin(async (admin) => {
+      for (let i = 0; i < 200; i++) {
+        const r = await admin.query<{ blocked: boolean }>(
+          `SELECT EXISTS (SELECT 1 FROM pg_stat_activity a
+           JOIN pg_locks l ON l.pid = a.pid AND NOT l.granted AND l.locktype = 'advisory'
+           WHERE a.datname = current_database() AND $1::int = ANY(pg_blocking_pids(a.pid))) AS blocked`, [pid],
+        );
+        if (r.rows[0]!.blocked) return;
+        if (settled) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error('konkurrenten väntade inte på registreringens lås');
+    });
+    expect(settled, 'konkurrenten får inte avslutas före COMMIT').toBe(false);
+    await client.query('COMMIT');
+    return await outcome;
+  } finally {
+    // Släpp A innan B inväntas, även när motprovet fäller en utebliven spärr.
+    await client.query('ROLLBACK').catch(() => undefined);
+    await outcome?.catch(() => undefined);
+    client.release();
+  }
+}
+
+const uuidGemener = (id: string) => id.toLowerCase();
+const uuidVersaler = (id: string) => id.toUpperCase();
+const uuidBlandat = (id: string) => id.replace(/[a-f]/gi, (ch, i: number) => i % 2 ? ch.toUpperCase() : ch.toLowerCase());
+
+// Variera båda UUID-delarna: en rättning av enbart voucherId räcker inte.
+describe.each([
+  { fall: 'gemener till versaler', company: uuidGemener, firstId: uuidGemener, secondId: uuidVersaler },
+  { fall: 'versaler till gemener', company: uuidVersaler, firstId: uuidVersaler, secondId: uuidGemener },
+  { fall: 'blandat till versaler', company: uuidBlandat, firstId: uuidBlandat, secondId: uuidVersaler },
+  { fall: 'bolagets skiftläge', company: uuidVersaler, firstId: uuidGemener, secondId: uuidGemener },
+])('UUID-identitet under registrering: $fall', ({ fall, company, firstId, secondId }) => {
+  let b: Lonebolag;
+  beforeAll(async () => { b = await nyttLonebolag(`UUID ${fall} AB`, ['2026-03', '2026-04', '2026-05', '2026-07']); });
+
+  it('S9/A3.7 samma verifikat väntar och avvisas för den andra perioden efter commit', async () => {
+    const voucherId = await skattekontoverifikat(b, '2026-04-16', 3_111_200, 'UUID-samma betalning');
+    const approvalId = await koa(b.companyId, 'link_payroll_tax_payment', { period: '2026-04', voucher_id: secondId(voucherId) });
+    const vouchers = await verifikatantal(b.companyId);
+    expect(await betalningsrader(b.companyId)).toBe(0);
+    const res = await underRegistrering(b.companyId,
+      (client) => linkPayrollTaxPayment(client, company(b.companyId), user.userId, { period: '2026-03', voucherId: firstId(voucherId) }),
+      () => godkann(b.companyId, approvalId),
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body.error).toBe('voucher_already_linked');
+    expect(await betalningar(b.companyId)).toMatchObject([{ period: '2026-03', voucher_id: voucherId }]);
+    expect(await betalningsrader(b.companyId)).toBe(1);
+    expect(await lankAudit(b.companyId)).toHaveLength(1);
+    expect((await vantande(b.companyId)).some((a) => a.id === approvalId)).toBe(true);
+    expect(await verifikatantal(b.companyId)).toBe(vouchers);
+  });
+
+  it.each(['link_payroll_tax_payment', 'book_payroll_tax'])('S10 samma period spärras även mot %s med annan UUID-text för bolaget', async (action) => {
+    const period = action === 'link_payroll_tax_payment' ? '2026-05' : '2026-07';
+    const voucherId = await skattekontoverifikat(b, '2026-06-12', 3_111_200, 'UUID-period');
+    const other = await skattekontoverifikat(b, '2026-06-12', 3_111_200, 'UUID-konkurrent');
+    const vouchers = await verifikatantal(b.companyId);
+    const before = await betalningsrader(b.companyId);
+    const audits = (await lankAudit(b.companyId)).length;
+    const approvalId = await koa(b.companyId, action, { period, ...(action === 'link_payroll_tax_payment' ? { voucher_id: other } : {}) });
+    const res = await underRegistrering(b.companyId,
+      (client) => linkPayrollTaxPayment(client, uuidVersaler(b.companyId), user.userId, { period, voucherId }),
+      () => godkann(b.companyId, approvalId),
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body.error).toBe('already_booked');
+    expect((await vantande(b.companyId)).some((a) => a.id === approvalId)).toBe(true);
+    expect(await betalningsrader(b.companyId)).toBe(before + 1);
+    expect(await lankAudit(b.companyId)).toHaveLength(audits + 1);
+    expect(await verifikatantal(b.companyId)).toBe(vouchers);
+  });
+});
+
 describe('betaldag via kön', () => {
   let b: Lonebolag;
   beforeAll(async () => { b = await nyttLonebolag('Betaldag via kön AB', ['2026-02', '2026-03']); });

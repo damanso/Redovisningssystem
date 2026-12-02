@@ -362,9 +362,14 @@ export async function bookPayslip(
  * transaktionen och släpps vid COMMIT eller ROLLBACK. Prefixet håller nyckeln
  * skild från svepets lås, som tas på bolagets id (uppdragSvep). Registreringen
  * av en befintlig betalning tar samma periodlås före sitt uppslag.
+ * UUID-delarna i båda låsen får databasens kanoniska textform före hashning:
+ * samma bolag/verifikat måste låsas lika oavsett hur UUID:t skrivits.
  */
 async function lockPayrollTaxPeriod(client: PoolClient, companyId: string, period: string): Promise<void> {
-  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`payroll_tax:${companyId}:${period}`]);
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtextextended('payroll_tax:' || $1::uuid::text || ':' || $2::text, 0))",
+    [companyId, period],
+  );
 }
 
 async function assertPeriodUnpaid(client: PoolClient, companyId: string, period: string): Promise<void> {
@@ -376,7 +381,10 @@ async function assertPeriodUnpaid(client: PoolClient, companyId: string, period:
 }
 
 async function lockPayrollTaxVoucher(client: PoolClient, companyId: string, voucherId: string): Promise<void> {
-  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`payroll_tax_voucher:${companyId}:${voucherId}`]);
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtextextended('payroll_tax_voucher:' || $1::uuid::text || ':' || $2::uuid::text, 0))",
+    [companyId, voucherId],
+  );
 }
 
 /** Läser registreringens och förslagskortets gemensamma belopp och referenser (AD-3). */

@@ -153,6 +153,27 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-02 (Story 2.1, omtag efter code-review, FR-23):**
+  - **Ändrat:** båda granskningspunkternas UUID-/låsklass åtgärdad i
+    `server/src/services/payroll.ts`. Bolags- och verifikat-id får databasens
+    kanoniska UUID-text före hashning; periodlåset delas fortsatt av båda
+    skrivvägarna. Samma identitet kan inte välja ett annat lås med skiftläge.
+  - **Prov:** S9/A3.7 och S10 i `server/test/payroll-tax-link.test.ts`,
+    12 parameteriserade samtidighetsfall för gemener, versaler, blandat
+    skiftläge, bolags-id, verifikat-id och båda skrivvägarna. Kräver väntan
+    på hållarens advisory-lås och sedan stabil kod, väntande förslag och
+    oförändrat antal verifikat. Befintliga beteendeassertioner är bevarade.
+  - **Körning:** `npm run typecheck` exit 0 före och efter rättningen;
+    `git diff --check` exit 0. `npm test` före/efter och riktad körning av
+    payroll-tax-link/payroll-tax-dublett: inte kört — globalSetup stoppas
+    av `connect EPERM 127.0.0.1:5433`, exit 1 före fallen. Inga observerade
+    röda/gröna beteendeutfall. Build ej kört enligt uppdragets kommandolista.
+    Kedjan kör hela sviten. Inga nya externa kontroller körda; föregående
+    sessions driftröda prov har inte prövats här.
+  - **Driftnot:** historiska betalningar och CFO-överlämning 268 hanteras
+    av David per förslag i Att göra. Gränssnittet behåller husets kort,
+    typsnitt, färg- och fokustokens; inga tjänster eller driftdata har ändrats.
+
 - **2026-12-02 (Story 2.1, en historisk skattekontobetalning kan registreras utan ny bokföring, FR-23):**
   - **Ändrat:** `link_payroll_tax_payment` är en känslig åtgärd i samma kö
     för agent och människa. Godkännandet registrerar befintligt verifikat,
