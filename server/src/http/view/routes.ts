@@ -11,7 +11,7 @@ import { writeAudit } from '../../services/auditService.js';
 import { OrgNumberSchema, createOwnedCompany } from '../../services/companies.js';
 import { kronorToOre } from '../../domain/money.js';
 import { signToken as signAgentToken } from '../../lib/jwt.js';
-import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, ReferenceNotFoundError } from '../../lib/errors.js';
 import { EmailSchema, UuidSchema, safeText } from '../../lib/validation.js';
 import { csvKronor, toCsv } from '../../lib/csv.js';
 import { generateInvoicePdfFile, getInvoice, listInvoices } from '../../services/invoices.js';
@@ -11485,6 +11485,7 @@ function assertSameOrigin(req: Request): void {
 // omdirigerar tillbaka. Verksamhetsfel vid utförandet (BadRequest, t.ex.
 // "verifikationsdatum utanför räkenskapsåret") visas som notis på Att göra-sidan
 // i stället för en naken felsida — förslaget ligger kvar och kan avvisas.
+// ReferenceNotFoundError är ett verksamhetsfel som visas som notis.
 // NotFoundError (t.ex. en icke-medlem, RLS döljer raden) sväljs INTE — det ska
 // förbli ett 404 så åtkomstgränsen syns.
 // `lyckat` (valfri, Story 1.11): vart ett lyckat beslut leder, när det inte är
@@ -11497,7 +11498,7 @@ async function decideApproval(redirectTo: string, res: import('express').Respons
     // idempotent. ALLA andra verksamhetsfel — även konflikter som "fakturan
     // måste vara bokförd först" eller "redan betald" — måste synas, annars ser
     // Godkänn-knappen död ut och förslaget ligger kvar utan förklaring.
-    if (err instanceof BadRequestError || (err instanceof ConflictError && err.code !== 'not_pending')) {
+    if (err instanceof BadRequestError || (err instanceof ConflictError && err.code !== 'not_pending') || err instanceof ReferenceNotFoundError) {
       res.redirect(`${redirectTo}?fel=${encodeURIComponent(`Kunde inte utföras: ${err.message}`)}`);
       return;
     }

@@ -7,7 +7,7 @@
 
 ## Vad projektet är
 
-Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (223
+Svenskt redovisningssystem för AB (K2), byggt AI-först: ett action-lager (224
 actions) som drivs av antingen **Claude Desktop via MCP** eller **REST-API:t**
 eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärder
 (bokföra, betala, låsa period) kräver alltid mänskligt godkännande i **Att göra**
@@ -152,6 +152,56 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
   i roten först — binärerna hamnar i ROT-`node_modules/.bin/`.
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
+
+- **2026-12-02 (Story 2.1, omtag efter code-review, FR-23):**
+  - **Ändrat:** båda granskningspunkternas UUID-/låsklass åtgärdad i
+    `server/src/services/payroll.ts`. Bolags- och verifikat-id får databasens
+    kanoniska UUID-text före hashning; periodlåset delas fortsatt av båda
+    skrivvägarna. Samma identitet kan inte välja ett annat lås med skiftläge.
+  - **Prov:** S9/A3.7 och S10 i `server/test/payroll-tax-link.test.ts`,
+    12 parameteriserade samtidighetsfall för gemener, versaler, blandat
+    skiftläge, bolags-id, verifikat-id och båda skrivvägarna. Kräver väntan
+    på hållarens advisory-lås och sedan stabil kod, väntande förslag och
+    oförändrat antal verifikat. Befintliga beteendeassertioner är bevarade.
+  - **Körning:** `npm run typecheck` exit 0 före och efter rättningen;
+    `git diff --check` exit 0. `npm test` före/efter och riktad körning av
+    payroll-tax-link/payroll-tax-dublett: inte kört — globalSetup stoppas
+    av `connect EPERM 127.0.0.1:5433`, exit 1 före fallen. Inga observerade
+    röda/gröna beteendeutfall. Build ej kört enligt uppdragets kommandolista.
+    Kedjan kör hela sviten. Inga nya externa kontroller körda; föregående
+    sessions driftröda prov har inte prövats här.
+  - **Driftnot:** historiska betalningar och CFO-överlämning 268 hanteras
+    av David per förslag i Att göra. Gränssnittet behåller husets kort,
+    typsnitt, färg- och fokustokens; inga tjänster eller driftdata har ändrats.
+
+- **2026-12-02 (Story 2.1, en historisk skattekontobetalning kan registreras utan ny bokföring, FR-23):**
+  - **Ändrat:** `link_payroll_tax_payment` är en känslig åtgärd i samma kö
+    för agent och människa. Godkännandet registrerar befintligt verifikat,
+    bankkredit, betaldatum och periodens bokförda skatt/avgift med
+    `payroll_tax.linked` i samma transaktion. Gemensamma faktauppslag,
+    period- och verifikatlås och uppslag före INSERT; inga nya verifikat,
+    migrationer, beroenden eller rutter. Att göra visar postbeteckning,
+    Förfallen → Betald datum, beloppsskillnad utan spärr och fel som notis.
+    Befintliga kort, Public Sans/IBM Plex Mono, färgtokens och synligt fokus
+    används för samma läsordning och tangentbordsstöd. CRM-kontraktet ändras inte.
+  - **Prov:** `server/test/payroll-tax-link.test.ts`: R1, S1–S8,
+    A1–A4/A3.1–A3.6, F1, K1–K4, V1–V3 och D1. Befintliga etikett- och
+    känslighetsvakter har fått åtgärden; D3:s fixturkommentar är uppdaterad.
+    Registerantalet är räknat till 224 och huvudets siffra är synkad.
+  - **Körning:** tester skrivna före respektive produktionsändring.
+    Typkontroll före och efter varje uppgift; uppgift 2 först TS2305 för
+    saknade exporter, därefter exit 0. `npm test` och de filtrerade
+    körningarna: inte kört — globalSetup stoppas av
+    `connect EPERM 127.0.0.1:5433`, exit 1 före testfallen. Inget beteendeprov
+    anges som grönt. Kedjan kör hela sviten enligt uppdragets databasundantag.
+    `npm run build`: inte kört — ingår inte i byggarens tillåtna kommandon.
+    Webbläsarkontroll inte körd; inga tjänster startade. Oförändrad baslinje
+    utanför repot enligt berättelsen: continuityvakt KUNDE_INTE, crmintag,
+    adresskontraktet, bmadglidning, projektstyrning, indexvagar_fr7 och gitlas_prov
+    RÖDA. Dessa har inte körts här.
+  - **Driftnot:** registreringen av de historiska betalningarna och
+    CFO-överlämning 268 är handgrepp i produktionsdata som David godkänner
+    per förslag i Att göra. Inget av detta görs i bygget.
 
 - **2026-12-01 — 9-1-senaste-versionen-ar-hogsta-versionen-och-familjerna-halls-isar-ratt.**
   Familjeregeln för Dokumenten följer FR-43: familjenyckeln i

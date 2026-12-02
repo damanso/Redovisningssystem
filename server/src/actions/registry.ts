@@ -97,7 +97,7 @@ import { listMembers } from '../services/team.js';
 import { listNotifications } from '../services/notifications.js';
 import { importSie, parseSie } from '../services/sieImport.js';
 import { importBankCsv, listBankTransactions, setBankTransactionReconciled } from '../services/bankImport.js';
-import { bookPayrollTax, bookPayslip, createEmployee, createPayslip, listEmployees, listPayslips, payrollYearSummary, recalculateDraftPayslips, setEmployeeActive } from '../services/payroll.js';
+import { bookPayrollTax, bookPayslip, createEmployee, createPayslip, listEmployees, listPayslips, linkPayrollTaxPayment, payrollYearSummary, recalculateDraftPayslips, setEmployeeActive } from '../services/payroll.js';
 import { k2AnnualReport, k2ManagementReport } from '../services/k2.js';
 import { runTaxReminders, setOpeningTaxLoss, setVatPeriod, taxOverview } from '../services/taxes.js';
 import { taxPlanning } from '../services/taxPlanning.js';
@@ -2760,6 +2760,16 @@ export const ACTIONS: readonly ActionDef<never>[] = [
     }).strict(),
     handler: (ctx, i: { period: string; fiscal_year_id?: string; payment_date?: string; amount_ore?: number }) =>
       bookPayrollTax(ctx.client, ctx.companyId, ctx.userId, i),
+  }),
+  // FR-23, AD-3: pekar på ett befintligt verifikat utan ny bokföring.
+  // Känslig eftersom registreringen ändrar vilken skuld som visas som betald.
+  def({
+    name: 'link_payroll_tax_payment',
+    title: 'Registrera befintligt verifikat som skattekontobetalning för löneperiod (ingen ny bokföring)',
+    sensitivity: 'sensitive',
+    inputSchema: z.object({ period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), voucher_id: UuidSchema }).strict(),
+    handler: (ctx, i: { period: string; voucher_id: string }) =>
+      linkPayrollTaxPayment(ctx.client, ctx.companyId, ctx.userId, { period: i.period, voucherId: i.voucher_id }),
   }),
   def({
     name: 'create_receipt',
