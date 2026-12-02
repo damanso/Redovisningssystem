@@ -153,6 +153,36 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-02 — 8-3-avslutet-laser-hela-historiken-ocksa-anteckningarna.**
+  Avslutet låser hela historiken, också anteckningarna (FR-8). Migration
+  `server/migrations/0104_avslut.sql` lägger triggern
+  `uppdrag_anteckning_vagrar_avslutat` (BEFORE INSERT OR UPDATE OR DELETE) på
+  `uppdrag_anteckning` och ger `contracts.avslutat_med_oppna` en
+  kolumnkommentar som börjar med «FRYST HISTORIK.». Samma migration ersätter
+  `vagrar_skrivning_pa_avslutat()` med 0068:s kropp och en ändring: vid UPDATE
+  prövas både den gamla och den nya kopplingen också för tabellerna med
+  `contract_id`, så att en rad inte kan flyttas ut ur ett avslutat uppdrag.
+  Funktionen får inget undantag här, och undantagen från triggern är exakt tre:
+  `uppdrag_beslut` (B-1), `uppdrag_dokument` och `uppdrag_dokumentrot`.
+  `skriv_uppdragsanteckning` svarar 409 `uppdrag_avslutat` före INSERT, också
+  för en blank rad, och panelen Övrigt på Läget visar beskedet i stället för
+  formuläret på ett stängt uppdrag; tomlägets väg pekar då på beskedet. Ingen
+  ny åtgärd, rutt, tabell, kolumn, rättighet eller beroende;
+  navigationskontraktet ändras inte. Fall: TR a, TR b (tolv former), TR c,
+  TR d, TR e, TR h och DK a i `server/test/uppdragsytan-avslutslaset.test.ts`;
+  inga befintliga prov ändrade. Ingången: inga RESTER. Körningar
+  (observerade): varje uppgift röd före koden och grön efter; Körning 1
+  typecheck utan fel och 698/698 gröna i 14 filer; Körning 2 typecheck utan
+  fel och 837/837 gröna i 16 filer; Körning 3 de fem dokumentläsande filerna
+  225/225 gröna (DK a och 8.2:s OD a), typecheck utan fel och hela `npm test`
+  exit 0 med `Test Files  240 passed | 1 skipped (241)` och `Tests  5091
+  passed | 1 skipped (5092)` (det överhoppade fallet är inte berättelsens).
+  `npm run build` inte kört (nekas i kedjan); inga tjänster startade. Skillen
+  impeccable gick inte att starta i sessionen; panelens stängda läge följer
+  berättelsens markup med husets `.muted`. Story 8.4 bygger slutkopian och
+  triggerns undantag. Rött utanför repot före bygget, orört av berättelsen: i
+  provvaktens körning 2026-11-30 adresskontraktet, bmadglidning, crmintag och
+  scope_grind RÖDA och continuityvakt och modulprov KUNDE_INTE.
 - **2026-12-01 — 9-1-senaste-versionen-ar-hogsta-versionen-och-familjerna-halls-isar-ratt.**
   Familjeregeln för Dokumenten följer FR-43: familjenyckeln i
   `server/src/services/uppdragDokument.ts` behåller handlingens datum och tar
