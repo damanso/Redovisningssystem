@@ -11,6 +11,7 @@ import { aiOcrReceipt } from '../../services/aiOcr.js';
 import { checkApprovalDependency } from '../../actions/dependencies.js';
 import { listApprovals } from '../../services/approvals.js';
 import { ATTACH_DOCUMENT_BODY_LIMIT_BYTES } from '../../services/documents.js';
+import { DOKUMENTFORTECKNING_KROPP_BYTES } from '../../services/uppdragDokument.js';
 import { getActor, getUserId, isReadOnly } from '../middleware/authenticate.js';
 
 const ID = z.string().uuid();
@@ -30,9 +31,35 @@ export function isAttachDocumentRequest(method: string, path: string): boolean {
   return method === 'POST' && ATTACH_DOCUMENT_PATH.test(path);
 }
 
-const ATTACH_DOCUMENT_JSON_PARSER = express.json({ limit: ATTACH_DOCUMENT_BODY_LIMIT_BYTES });
+/**
+ * Åtgärderna med egen kroppsgräns, en parser per post skapad en gång. Sluten
+ * tabell med exakt två poster: attach_document (base64 för 10 MB, FR-18) och
+ * skriv_dokumentforteckning (hela projektets förteckning upp till
+ * `DOKUMENTGRANS` rader, FR-43). Allt annat har kvar den globala gränsen på
+ * 1 MB. En Map och inte ett objekt: ett namn ur prototypen, som
+ * `constructor`, är ingen post (lärdom 9).
+ */
+const EGNA_KROPPSPARSRAR: ReadonlyMap<string, ReturnType<typeof express.json>> = new Map([
+  [ATTACH_DOCUMENT_ACTION, express.json({ limit: ATTACH_DOCUMENT_BODY_LIMIT_BYTES })],
+  ['skriv_dokumentforteckning', express.json({ limit: DOKUMENTFORTECKNING_KROPP_BYTES })],
+]);
 
-// Den stora parsern bor här och inte i app.ts: actionsRouter nås bara efter
+const ACTION_PATH = /^\/api\/companies\/[^/]+\/actions\/([^/]+)\/?$/;
+
+/**
+ * Tillåtelselistan för undantaget från den globala JSON-parsern i app.ts
+ * (AD-10): sann bara för POST till åtgärdsrutten för en åtgärd i tabellen
+ * ovan, med eller utan avslutande snedstreck, skiftlägeskänsligt. Ett anrop
+ * som den inte släpper igenom får den globala gränsen på 1 MB, vilket aldrig
+ * öppnar något.
+ */
+export function harEgenKroppsgrans(method: string, path: string): boolean {
+  if (method !== 'POST') return false;
+  const namn = ACTION_PATH.exec(path)?.[1];
+  return namn !== undefined && EGNA_KROPPSPARSRAR.has(namn);
+}
+
+// De stora parsrarna bor här och inte i app.ts: actionsRouter nås bara efter
 // authenticate och requireCompanyAccess, så en oautentiserad klient eller en
 // utan medlemskap i bolaget får aldrig en stor kropp tolkad (FR-18, AD-10).
 // Prejudikatet är bilagans express.raw i routes/receiptFiles.ts. Andra
@@ -40,9 +67,10 @@ const ATTACH_DOCUMENT_JSON_PARSER = express.json({ limit: ATTACH_DOCUMENT_BODY_L
 // Parametertypen är rutten /actions/:action: en mellanvara på rutten avgör
 // typen på req.params också för handlern efter den, och standardtypen hade
 // gjort action till string | string[] där.
-function attachDocumentBody(req: Request<{ action: string }>, res: Response, next: NextFunction): void {
-  if (req.params.action === ATTACH_DOCUMENT_ACTION) {
-    ATTACH_DOCUMENT_JSON_PARSER(req, res, next);
+function egenKropp(req: Request<{ action: string }>, res: Response, next: NextFunction): void {
+  const parser = EGNA_KROPPSPARSRAR.get(req.params.action);
+  if (parser) {
+    parser(req, res, next);
     return;
   }
   next();
@@ -57,7 +85,7 @@ actionsRouter.get('/actions', async (req, res) => {
 });
 
 // Kör en action. Känsliga hamnar i godkännandekö (status: pending_approval).
-actionsRouter.post('/actions/:action', attachDocumentBody, async (req, res) => {
+actionsRouter.post('/actions/:action', egenKropp, async (req, res) => {
   const userId = getUserId(req);
   const companyId = req.companyId!;
   const outcome = await executeAction({

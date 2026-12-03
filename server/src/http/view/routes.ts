@@ -5879,6 +5879,9 @@ viewRouter.get('/c/:companyId/projects/:projectId/rapporterna', pageFor('project
 //     för att låta en tom mapp se ut som ett svar (lärdom 7). Valvets avsnitt bär
 //     sin egen rad, "läst ur valvet": dess rader är lästa ur valvet och inte ur
 //     Drive, och panelens rad hade annars sagt fel källa om dem (Story 9.1).
+//     Har Hermes rapporterat att manifestet saknas visar sidan orsaken som ett
+//     eget tomläge med valvet som källa och rapportens tid, och ingen rad "läst
+//     ur Drive", eftersom ingenting lästes ur Drive (Story 9.2).
 //  5. **Talet överst stämmer med sidans egna rubriker.** "N dokument i M mappar"
 //     räknar valvet som EN plats, för det är en plats på sidan: den som misstror
 //     talet kan räkna `<h2>`-rubrikerna och få samma svar.
@@ -5969,13 +5972,15 @@ function dokumentsida(companyId: string, u: Dokumentunderlag, idag: string): Raw
   const bas = `/app/c/${companyId}/projects/${u.projekt.id}`;
   const f = u.forteckning;
   const aldrigLast = f.last_nar === null && f.antal === 0;
+  const manifestSaknas = f.orsak === 'manifest_saknas';
   return html`<div class="page-head"><div>${eyebrow('Uppdrag')}<h1>Dokumenten</h1>
       <p class="lede">Uppdrag ${String(u.projekt.number)} · ${entityLink(companyId, 'project', u.projekt.id, u.projekt.name)}.
         Vilka underlag hör till uppdraget, var ligger de — och vilken är senaste versionen?</p></div>
       <div class="actions">${
-        aldrigLast ? chip('Inte läst än', 'warn', '○')
-          : f.antal === 0 ? chip('Tom mapp', 'muted', '○')
-            : chip(`${String(f.antal)} dokument`, 'muted')}
+        manifestSaknas ? chip('Manifest saknas', 'warn', '○')
+          : aldrigLast ? chip('Inte läst än', 'warn', '○')
+            : f.antal === 0 ? chip('Tom mapp', 'muted', '○')
+              : chip(`${String(f.antal)} dokument`, 'muted')}
         <a class="btn btn--ghost btn--sm" href="${bas}">← Uppdraget</a></div></div>
     ${subnav(companyId, u.projekt.id, 'dokumenten')}
     <section class="panel" aria-labelledby="dok-oversikt">
@@ -5988,7 +5993,15 @@ function dokumentsida(companyId: string, u: Dokumentunderlag, idag: string): Raw
         ${/* Tomhetens grammatik (FR-22): "vi vet inte" och "det finns inget" är
               två olika besked, och en gemensam nolla hade sagt det senare om det
               första. */ ''}
-        ${aldrigLast
+        ${manifestSaknas
+          ? ofullstandigtUnderlag('dokumenten_manifest_saknas', {
+            mening: 'Förteckningen visas inte: manifest saknas — förteckningen räknas inte om.',
+            forklaring: 'Uppdraget finns i redovisningen men har inget manifest i valvet, så Hermes vet inte vilken '
+              + 'mapp som är uppdragets. Det är ett driftfel, inte en uppgift för dig.',
+            kalla: 'valvet', senast: f.last_nar, idag,
+            vag: { mal: 'sida', bas, sida: 'kontraktet', text: 'Kontraktet' },
+          }, 'kort')
+          : aldrigLast
           ? ofullstandigtUnderlag('dokumenten_aldrig_last', {
             mening: 'Förteckningen har inte lästs än — Hermes läser projektets mappar varje timme.',
             kalla: 'Drive', senast: null, idag,
@@ -6004,7 +6017,7 @@ function dokumentsida(companyId: string, u: Dokumentunderlag, idag: string): Raw
             : html`<p class="muted" style="margin:10px 16px 4px;font-size:13px">Senaste versionen står som rad;
                 äldre versioner av samma underlag ligger hopfällda under den. Länkarna öppnar handlingen i sitt
                 källsystem i en ny flik — appen visar aldrig innehållet, bara var det finns.</p>`}
-        ${f.last_nar === null ? '' : farskhetsrad([`läst ur Drive ${farskhetstid(f.last_nar, idag)}`])}
+        ${f.last_nar === null || manifestSaknas ? '' : farskhetsrad([`läst ur Drive ${farskhetstid(f.last_nar, idag)}`])}
       </div>
     </section>
     ${f.mappar.map((m, i) => mappavsnitt(m.sokvag === '' ? 'Mappens rot' : m.sokvag, `mapp-${String(i)}`, m.familjer))}

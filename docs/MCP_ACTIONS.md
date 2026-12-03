@@ -3067,8 +3067,9 @@ projektets förteckning, och appen lagrar den som **CACHE** och ritar den.
 Migration **0076** ger två CACHE-tabeller. `uppdrag_dokument` bär projektets
 icke-raderade dokument som Hermes läste dem ur Drive och valvet: namn, länk,
 datum och storlek, aldrig innehåll. `uppdrag_dokumentrot` bär projektets
-rotmapp i Drive: namnet, länken och lästidpunkten. Varje rad går att räkna om
-ur källsystemen, och tabellerna får tömmas utan att något förloras utom fart.
+rotmapp i Drive: namnet, länken och lästidpunkten. Migration **0105** ger
+rotraden kolumnen `orsak` (se nedan). Varje rad går att räkna om ur
+källsystemen, och tabellerna får tömmas utan att något förloras utom fart.
 
 **Repot öppnar aldrig Drive eller valvet själv** (ADR-4). Tjänsten
 (`services/uppdragDokument.ts`) har ingen Drive-klient och inget utgående
@@ -3086,10 +3087,19 @@ funktionen parsar. Indata, strikt:
 
 - `project_id` (uuid) — projektet. Det ska finnas i bolaget.
 - `rot` — `{ namn, lank }`, strikt: rotmappens namn (1–300 tecken) och länk
-  (1–2 000 tecken, `https://`).
-- `dokument[]` — högst 5 000 rader. Taket är avsiktligt högt men ändligt: en
-  push är HELA sanningen, så ett tak som klipper hade tystat bort dokument i
-  stället för att fälla anropet. Varje rad är strikt:
+  (1–2 000 tecken, `https://`). Krävs utan `orsak`.
+- `dokument[]` — högst `DOKUMENTGRANS` rader, det namngivna värdet i tjänsten
+  (`services/uppdragDokument.ts`), i dag 10000 rader. Insamlaren
+  (`dokumentforteckning.py`) använder samma värde. Gränsen är en driftgräns
+  som Hermes höjer på båda sidor i samma bygge, och den är avsiktligt ändlig:
+  en push är HELA sanningen, så ett tak som klipper hade tystat bort dokument i
+  stället för att fälla anropet. Kroppen får vara högst
+  `DOKUMENTFORTECKNING_KROPP_BYTES` byte (1 KiB per rad i snitt plus 16 KiB
+  kuvert, i dag 10256384 byte); en större kropp ger 413 `invalid_body` innan
+  schemat läser den. Åtgärden har sin egen kroppsgräns i samma tillåtelselista
+  som `attach_document`, och kroppen tolkas först efter inloggningen och
+  bolagsåtkomsten (AD-10); alla andra rutter har kvar 1 MB. Krävs utan
+  `orsak`. Varje rad är strikt:
   - `kalla` — `drive` eller `valv`, en sluten uppräkning som 0076:s CHECK;
   - `extern_id` — källsystemets eget id (Drive-id, valvets sökväg), 1–300
     tecken;
@@ -3103,6 +3113,19 @@ funktionen parsar. Indata, strikt:
   - `sokvag` (valfri) — mappvägen relativt roten. `''` är roten själv, och det
     är också värdet när fältet saknas;
   - `storlek` (valfri) — ett heltal, noll eller större.
+- `orsak` (valfri) — `manifest_saknas`, en sluten uppräkning
+  (`DOKUMENTORSAKER`, samma värde som CHECK i 0105). Den enda formen med orsak
+  är `{ project_id, orsak: 'manifest_saknas' }`, utan `rot` och `dokument`:
+  Hermes rapporterar att uppdraget finns i redovisningen men saknar manifest i
+  valvet. Pushen ersätter förteckningen med ingenting — projektets rader tas
+  bort, så ingen rad för uppdraget blir kvar som beständig — och sparar
+  orsaken och lästiden i rotraden (`uppdrag_dokumentrot.orsak`, CACHE), i
+  samma transaktion. Sidan Dokumenten visar då tomläget ”manifest saknas —
+  förteckningen räknas inte om” med valvet som källa och rapportens tid
+  (FR-22, FR-35), också när tabellerna tömts före pushen. Nästa vanliga push
+  räknar om rotraden och sätter orsaken till NULL. Schemat är ett objekt med
+  `superRefine` och inte en union, eftersom MCP kräver `type: object` överst;
+  det kräver exakt en av de två formerna.
 
 **Skrivningen ERSÄTTER projektets hela förteckning, den växer inte.** En push
 är hela projektets sanning. Raderna som kom upsertas på (`company_id`,
@@ -3121,12 +3144,16 @@ då över och körningen blir RÖD. Samma indata två gånger ger samma rader oc
 `dubblerat_dokument`: upserten hade tagit det sista och svarat med ett `antal`
 som inte stämmer med raderna. En länk som inte börjar med `https://`, på roten
 eller på en rad, ger 400 `invalid_link_url`. Kontrollen står i tjänsten och som
-CHECK i 0076. Fel form, också fler än 5 000 rader, ger 400 `validation_error`.
-Ett okänt projekt, eller ett projekt i ett annat bolag, ger 404 `not_found`,
-aldrig en tyst tom förteckning.
+CHECK i 0076. Fel form ger 400 `validation_error`: också fler än
+`DOKUMENTGRANS` rader, `orsak` tillsammans med `rot` eller `dokument`, en okänd
+orsak och en kropp med varken `rot` och `dokument` eller `orsak`. En kropp över
+`DOKUMENTFORTECKNING_KROPP_BYTES` ger 413 `invalid_body`. Ett okänt projekt,
+eller ett projekt i ett annat bolag, ger 404 `not_found`, aldrig en tyst tom
+förteckning.
 
 **Svaret** är `{ project_id, antal, borttagna, last_nar }`: antalet rader som
-kom, hur många som togs bort och när förteckningen lästes. `last_nar` är den
+kom, hur många som togs bort och när förteckningen lästes. Manifestpushen
+svarar med `antal` 0 och de borttagna raderna. `last_nar` är den
 enda kolumn som ändras av en oförändrad push, och den säger NÄR förteckningen
 lästes, inte vad den innehåller.
 
@@ -3136,8 +3163,8 @@ dokument grupperade per mapp, senaste versionen först". Indata är bara
 skrivningen. Grupperingen görs i tjänsten, så vyn, REST och MCP får exakt samma
 familjer i samma ordning (FR-23).
 
-- Svaret är `rot` (`{ namn, lank }` eller `null`), `last_nar` (eller `null`),
-  `antal` och grupperingen: `mappar[]` med Drive-raderna, en post
+- Svaret är `rot` (`{ namn, lank }` eller `null`), `orsak` (`manifest_saknas`
+  eller `null`), `last_nar` (eller `null`), `antal` och grupperingen: `mappar[]` med Drive-raderna, en post
   `{ sokvag, familjer[] }` per mapp i bokstavsordning med roten först, och
   `valv[]` med valvets familjer utan mappindelning.
 - En familj är `{ nyckel, senaste, tidigare[] }`. Samma `kalla`, samma
@@ -3159,7 +3186,10 @@ var tom när den lästes. Rotens närvaro i `uppdrag_dokumentrot` är svaret på
 förteckningen HAR lästs, och `last_nar` är `null` bara när den aldrig lästs.
 Saknas roten men inte raderna, dateras förteckningen med radernas senaste
 läsning. "Vi vet inte" och "det finns inget" är två olika besked, och en
-gemensam nolla hade sagt det senare om det första.
+gemensam nolla hade sagt det senare om det första. Ett tredje besked är
+`orsak`: en rotrad med orsaken har inget namn och ingen länk, så `rot` är
+`null`, och `orsak` och `last_nar` säger att uppdraget saknar manifest och när
+Hermes rapporterade det.
 
 ## Händelsernas ursprung (crm 1.1)
 

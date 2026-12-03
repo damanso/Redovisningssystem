@@ -66,15 +66,66 @@ const DokumentradSchema = z.object({
 }).strict();
 
 /**
- * Hela projektets förteckning i ett anrop. Taket 5 000 rader är avsiktligt högt
- * men ändligt: en push är HELA sanningen, så ett tak som klipper hade tystat
- * bort dokument i stället för att fälla anropet.
+ * Högsta antalet rader i en push — en driftgräns, inget tak i löftet (FR-43).
+ * Insamlaren (`dokumentforteckning.py`) använder samma värde, som står i
+ * `docs/MCP_ACTIONS.md`; passerar ett projekt gränsen höjer Hermes den på
+ * båda sidor i samma bygge.
  */
-export const DokumentforteckningSchema = z.object({
-  project_id: UuidSchema,
-  rot: z.object({ namn: safeText(300), lank: safeText(2000) }).strict(),
-  dokument: z.array(DokumentradSchema).max(5000),
-}).strict();
+export const DOKUMENTGRANS = 10_000;
+
+/**
+ * Kroppsgränsen i byte för åtgärdsrutten `skriv_dokumentforteckning`: 1 KiB
+ * per rad i snitt plus samma kuvertmarginal som attach_document
+ * (`DOCUMENT_JSON_ENVELOPE_MARGIN_BYTES`). En verklig rad ur Drive är omkring
+ * 390 byte, så en push vid gränsen ryms inte i den globala gränsen på 1 MB och
+ * hade fällts med 413 innan schemat läst den. Parsern i
+ * http/routes/actions.ts importerar värdet (AD-10).
+ */
+export const DOKUMENTFORTECKNING_KROPP_BYTES = DOKUMENTGRANS * 1024 + 16 * 1024;
+
+/**
+ * Varför ett projekt saknar förteckning, när Hermes vet det. Sluten
+ * uppräkning, som CHECK `uppdrag_dokumentrot_orsak_ck` i 0105.
+ */
+export const DOKUMENTORSAKER = ['manifest_saknas'] as const;
+export type Dokumentorsak = (typeof DOKUMENTORSAKER)[number];
+
+/**
+ * Schemat med gränsen `grans`. Fabriken finns så att gränsen går att pröva vid
+ * ett annat värde än driftens; registret och skrivvägen använder
+ * `DOKUMENTGRANS`.
+ *
+ * Två former, exakt en av dem: `rot` och `dokument` utan `orsak` (en vanlig
+ * push), eller `orsak` utan `rot` och `dokument` (uppdraget saknar manifest i
+ * valvet, Story 9.2). Ett objekt med `superRefine` och inte en `z.union`: MCP
+ * kräver `type: "object"` överst (prejudikat `confirm_crm_value`).
+ */
+export function forteckningsschema(grans: number) {
+  return z.object({
+    project_id: UuidSchema,
+    rot: z.object({ namn: safeText(300), lank: safeText(2000) }).strict().optional(),
+    dokument: z.array(DokumentradSchema).max(grans).optional(),
+    orsak: z.enum(DOKUMENTORSAKER).optional(),
+  }).strict().superRefine((v, ctx) => {
+    const fel = (falt: 'rot' | 'dokument', message: string) =>
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [falt], message });
+    if (v.orsak === undefined) {
+      if (v.rot === undefined) fel('rot', 'rot krävs utan orsak');
+      if (v.dokument === undefined) fel('dokument', 'dokument krävs utan orsak');
+    } else {
+      if (v.rot !== undefined) fel('rot', 'orsak och rot går inte att skicka tillsammans');
+      if (v.dokument !== undefined) fel('dokument', 'orsak och dokument går inte att skicka tillsammans');
+    }
+  });
+}
+
+/**
+ * Hela projektets förteckning i ett anrop. Taket är en driftgräns
+ * (`DOKUMENTGRANS`) som höjs på båda sidor, och det är ändligt: en push är
+ * HELA sanningen, så ett tak som klipper hade tystat bort dokument i stället
+ * för att fälla anropet. Zods `.max` fäller, den klipper aldrig.
+ */
+export const DokumentforteckningSchema = forteckningsschema(DOKUMENTGRANS);
 
 export type DokumentforteckningIndata = z.input<typeof DokumentforteckningSchema>;
 
@@ -375,15 +426,21 @@ export interface Forteckningskvitto {
  * skrivningen inte beror på anroparens ordning; `last_nar` är den enda kolumn
  * som ändras av en oförändrad push, och den säger NÄR förteckningen lästes, inte
  * vad den innehåller.
+ *
+ * `grans` är förvald till `DOKUMENTGRANS`; registret anropar utan den. Indatat
+ * parsas före första SQL-satsen, så ett fällt anrop skriver ingenting.
  */
 export async function skrivDokumentforteckning(
-  client: PoolClient, companyId: string, indata: unknown,
+  client: PoolClient, companyId: string, indata: unknown, grans = DOKUMENTGRANS,
 ): Promise<Forteckningskvitto> {
-  const data = DokumentforteckningSchema.parse(indata);
+  const data = forteckningsschema(grans).parse(indata);
   await kravProjekt(client, companyId, data.project_id);
+  if (data.orsak !== undefined) return skrivOrsak(client, companyId, data.project_id, data.orsak);
 
-  kravLank(data.rot.lank);
-  const rader = [...data.dokument].sort((a, b) =>
+  // Schemats superRefine kräver rot och dokument när orsak saknas.
+  const rot = data.rot!;
+  kravLank(rot.lank);
+  const rader = [...data.dokument!].sort((a, b) =>
     a.kalla === b.kalla ? a.extern_id.localeCompare(b.extern_id, 'sv') : a.kalla.localeCompare(b.kalla));
   const nycklar = new Set<string>();
   for (const r of rader) {
@@ -424,20 +481,52 @@ export async function skrivDokumentforteckning(
     [companyId, data.project_id, rader.map((r) => r.kalla), rader.map((r) => r.extern_id)],
   );
 
-  const rot = await client.query<{ last_nar: Date }>(
-    `INSERT INTO uppdrag_dokumentrot (company_id, project_id, namn, lank, last_nar)
-     VALUES ($1, $2, $3, $4, now())
+  // En vanlig push räknar om rotraden helt, också en orsak som stod där.
+  const rotrad = await client.query<{ last_nar: Date }>(
+    `INSERT INTO uppdrag_dokumentrot (company_id, project_id, namn, lank, orsak, last_nar)
+     VALUES ($1, $2, $3, $4, NULL, now())
      ON CONFLICT (company_id, project_id)
-     DO UPDATE SET namn = EXCLUDED.namn, lank = EXCLUDED.lank, last_nar = now()
+     DO UPDATE SET namn = EXCLUDED.namn, lank = EXCLUDED.lank, orsak = NULL, last_nar = now()
      RETURNING last_nar`,
-    [companyId, data.project_id, data.rot.namn, data.rot.lank],
+    [companyId, data.project_id, rot.namn, rot.lank],
   );
 
   return {
     project_id: data.project_id,
     antal: rader.length,
     borttagna: borttagna.rowCount ?? 0,
-    last_nar: rot.rows[0]!.last_nar.toISOString(),
+    last_nar: rotrad.rows[0]!.last_nar.toISOString(),
+  };
+}
+
+/**
+ * Manifestpushen: Hermes rapporterar att uppdraget saknar manifest i valvet
+ * (Story 9.2, FR-43). Utan manifest finns ingen koppling till mappen, så
+ * förteckningen ersätts med ingenting — ingen rad blir kvar som beständig — och
+ * orsaken sparas i rotraden, som är CACHE och räknas om av nästa vanliga push.
+ * Rotraden bär lästiden, så ytan visar orsaken med färskhet också när
+ * tabellerna tömts före pushen.
+ */
+async function skrivOrsak(
+  client: PoolClient, companyId: string, projectId: string, orsak: Dokumentorsak,
+): Promise<Forteckningskvitto> {
+  const borttagna = await client.query(
+    'DELETE FROM uppdrag_dokument WHERE company_id = $1 AND project_id = $2',
+    [companyId, projectId],
+  );
+  const rotrad = await client.query<{ last_nar: Date }>(
+    `INSERT INTO uppdrag_dokumentrot (company_id, project_id, namn, lank, orsak, last_nar)
+     VALUES ($1, $2, NULL, NULL, $3, now())
+     ON CONFLICT (company_id, project_id)
+     DO UPDATE SET namn = NULL, lank = NULL, orsak = EXCLUDED.orsak, last_nar = now()
+     RETURNING last_nar`,
+    [companyId, projectId, orsak],
+  );
+  return {
+    project_id: projectId,
+    antal: 0,
+    borttagna: borttagna.rowCount ?? 0,
+    last_nar: rotrad.rows[0]!.last_nar.toISOString(),
   };
 }
 
@@ -452,6 +541,13 @@ export interface Dokumentrot {
 
 export interface Dokumentforteckning extends Dokumentgruppering {
   rot: Dokumentrot | null;
+  /**
+   * Varför förteckningen saknas, när Hermes rapporterat det (Story 9.2):
+   * `manifest_saknas` betyder att uppdraget saknar manifest i valvet och att
+   * förteckningen inte räknas om. null efter en vanlig push och när rotraden
+   * saknas.
+   */
+  orsak: Dokumentorsak | null;
   /** När förteckningen lästes ur källan (FR-35). null = aldrig läst. */
   last_nar: string | null;
   antal: number;
@@ -477,15 +573,19 @@ interface Databasrad {
  * `rot === null` OCH `antal === 0` betyder att förteckningen aldrig lästs; en rot
  * utan rader betyder att mappen var tom när den lästes. Skillnaden är hela
  * tomhetens grammatik i vyn (FR-22): "vi vet inte" och "det finns inget" är två
- * olika besked, och en gemensam nolla hade sagt det senare om det första.
+ * olika besked, och en gemensam nolla hade sagt det senare om det första. Ett
+ * tredje besked är `orsak`: förteckningen räknas inte om, och `last_nar` säger
+ * när Hermes rapporterade det (Story 9.2).
  */
 export async function lasDokumentforteckning(
   client: PoolClient, companyId: string, input: { project_id: string },
 ): Promise<Dokumentforteckning> {
   await kravProjekt(client, companyId, input.project_id);
 
-  const rotrad = await client.query<{ namn: string; lank: string; last_nar: Date }>(
-    `SELECT namn, lank, last_nar FROM uppdrag_dokumentrot
+  const rotrad = await client.query<{
+    namn: string | null; lank: string | null; orsak: Dokumentorsak | null; last_nar: Date;
+  }>(
+    `SELECT namn, lank, orsak, last_nar FROM uppdrag_dokumentrot
       WHERE company_id = $1 AND project_id = $2`,
     [companyId, input.project_id],
   );
@@ -518,7 +618,9 @@ export async function lasDokumentforteckning(
     : radtider.length > 0 ? new Date(Math.max(...radtider)).toISOString() : null;
 
   return {
-    rot: rot ? { namn: rot.namn, lank: rot.lank } : null,
+    // En rotrad utan namn bär bara orsaken: det finns ingen mapp att öppna.
+    rot: rot && rot.namn !== null && rot.lank !== null ? { namn: rot.namn, lank: rot.lank } : null,
+    orsak: rot?.orsak ?? null,
     last_nar,
     antal: rader.length,
     ...grupperaDokument(rader),

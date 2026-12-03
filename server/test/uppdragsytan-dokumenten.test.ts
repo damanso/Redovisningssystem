@@ -32,8 +32,11 @@ import { readFile } from 'node:fs/promises';
 import supertest from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ACTIONS, actionManifest } from '../src/actions/registry.js';
+import { withTenantTransaction } from '../src/db/tx.js';
+import { harEgenKroppsgrans } from '../src/http/routes/actions.js';
 import {
-  familjenyckel, grupperaDokument, type Dokumentrad,
+  DOKUMENTFORTECKNING_KROPP_BYTES, DOKUMENTGRANS, familjenyckel, forteckningsschema, grupperaDokument,
+  skrivDokumentforteckning, type Dokumentrad,
 } from '../src/services/uppdragDokument.js';
 import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js';
 import { importeraOchGodkann } from './uppdragImportHelper.js';
@@ -91,6 +94,7 @@ interface Familjsvar {
 }
 interface Forteckningssvar {
   rot: { namn: string; lank: string } | null;
+  orsak: 'manifest_saknas' | null;
   last_nar: string | null;
   antal: number;
   mappar: { sokvag: string; familjer: Familjsvar[] }[];
@@ -1021,6 +1025,23 @@ const begransarDatumregeln = (avsnitt: string): boolean => {
     && !/sorteras raden sist(?! inom samma versionsnummer)/i.test(text);
 };
 
+const BERATTELSEN_9_2 = '9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt';
+
+/**
+ * Sant när avsnittet beskriver gränsen som det namngivna värdet och
+ * manifestets orsak, och inte längre det gamla talet (Story 9.2). Samma
+ * blankteckensnormalisering som `beskriverRegeln`.
+ */
+const beskriverGransen = (avsnitt: string): boolean => {
+  const text = avsnitt.replace(/\s+/g, ' ');
+  return text.includes('DOKUMENTGRANS')
+    && text.includes(`${String(DOKUMENTGRANS)} rader`)
+    && text.includes('orsak')
+    && text.includes('manifest saknas — förteckningen räknas inte om')
+    && !text.includes('högst 5 000 rader')
+    && !text.includes('fler än 5 000 rader');
+};
+
 /** Avsnittet om dokumentförteckningen i MCP_ACTIONS, till nästa rubrik. */
 async function forteckningsavsnittet(): Promise<string> {
   const doc = await readFile(new URL('../../docs/MCP_ACTIONS.md', import.meta.url), 'utf8');
@@ -1062,5 +1083,300 @@ describe('DOK dokumentationen', () => {
     }
     expect(begransarDatumregeln(avsnitt.replace(/\s+/g, ' ')
       .replace('SIST inom samma', 'SIST\n    inom samma'))).toBe(true);
+  });
+
+  it('DOK c MCP_ACTIONS beskriver gränsen som DOKUMENTGRANS och orsaken, och sessionsloggen bär berättelsen', async () => {
+    const avsnitt = await forteckningsavsnittet();
+    expect(beskriverGransen(avsnitt)).toBe(true);
+    // Negativ kontroll: det gamla taket planterat fälls.
+    expect(beskriverGransen(`${avsnitt}\n- \`dokument[]\` — högst 5 000 rader.`)).toBe(false);
+
+    const status = await readFile(new URL('../../docs/STATUS.md', import.meta.url), 'utf8');
+    const logg = status.slice(status.indexOf('## Sessionslogg'));
+    expect(logg.split('\n').some((r) => r.includes(BERATTELSEN_9_2))).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GR — gränsen (Story 9.2, kriterium 1–3): taket är ett namngivet värde som
+// insamlaren kan använda, ett anrop över det fälls i stället för att klippas,
+// och en verklig push över den globala kroppsgränsen tas emot hel
+// ---------------------------------------------------------------------------
+
+/** n rader med unika id i `dok`-form. */
+const raderna = (n: number, prefix: string): Push[] =>
+  Array.from({ length: n }, (_, i) => dok(`${prefix}${String(i)}`, `Underlag ${String(i)}.pdf`));
+
+/**
+ * n rader i den form Hermes skickar ur Drive: ett Drive-id på 33 tecken, en
+ * lång mime-typ, ändringstid, mappväg, storlek och länken med `?usp=drivesdk`.
+ * Alla står i samma mapp, och varje rad är sin egen familj.
+ */
+const driverader = (n: number): Push[] => Array.from({ length: n }, (_, i) => {
+  const id = `1Bx${String(i).padStart(5, '0')}Qm7rT2vLk9WzN4pHc8YdF6sJa`;
+  return {
+    kalla: 'drive',
+    extern_id: id,
+    namn: `Underlagsrapport ${String(i)} NVR-001 Fas 2 arbetsmaterial.docx`,
+    mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    andrad: '2026-11-20T08:15:42.000Z',
+    lank: `https://drive.google.com/file/d/${id}/view?usp=drivesdk`,
+    sokvag: '01_Kunder/NVR - Nordvästra/Fas 2/Underlag',
+    storlek: 48_213 + i,
+  };
+});
+
+describe('GR gränsen', () => {
+  it('GR a gränsen är ett namngivet värde, och schemat fäller en rad för mycket i stället för att klippa', async () => {
+    expect(Number.isInteger(DOKUMENTGRANS)).toBe(true);
+    expect(DOKUMENTGRANS).toBeGreaterThan(5000);
+    const id = '7b0c2e4a-1d3f-4a5b-9c6d-8e7f6a5b4c3d';
+
+    const femtusen = forteckningsschema(5000);
+    const vid = femtusen.safeParse(push(id, raderna(5000, 'gra')));
+    expect(vid.success).toBe(true);
+    // Godtaget är helt: ingenting klipps bort.
+    expect(vid.data?.dokument).toHaveLength(5000);
+    expect(femtusen.safeParse(push(id, raderna(5001, 'gra'))).success).toBe(false);
+
+    // Registrets schema är fabriken med konstanten.
+    const skriv = ACTIONS.find((a) => a.name === 'skriv_dokumentforteckning')!;
+    expect(skriv.inputSchema.safeParse(push(id, raderna(DOKUMENTGRANS, 'gra'))).success).toBe(true);
+    expect(skriv.inputSchema.safeParse(push(id, raderna(DOKUMENTGRANS + 1, 'gra'))).success).toBe(false);
+
+    // Inget annat ställe i tjänsten har ett tal för taket.
+    const kalla = await readFile(new URL('../src/services/uppdragDokument.ts', import.meta.url), 'utf8');
+    expect(kalla).not.toMatch(/\.max\(\s*\d/);
+  });
+
+  it('GR b med gränsen 5 000 fälls en push på 5 001 rader, och förteckningen är orörd', async () => {
+    const projectId = (await ok('create_project', { name: 'GR b gränsen' })).id as string;
+    await ok('skriv_dokumentforteckning', push(projectId, raderna(2, 'grb')));
+    const foreRader = await rader(projectId);
+    const foreLas = await las(projectId);
+
+    const skriv = (grans: number, dokument: Push[]) => withTenantTransaction(user.userId, companyId,
+      (c) => skrivDokumentforteckning(c, companyId, push(projectId, dokument), grans));
+    await expect(skriv(5000, raderna(5001, 'grb'))).rejects.toMatchObject({ name: 'ZodError' });
+    // Gränsen är parametern, inte konstanten: två rader över gränsen 1 fälls också.
+    await expect(skriv(1, raderna(2, 'grb'))).rejects.toMatchObject({ name: 'ZodError' });
+
+    expect(await rader(projectId)).toEqual(foreRader);
+    expect(await las(projectId)).toEqual(foreLas);
+  }, 120_000);
+
+  it('GR c en verklig push på 5 001 rader tas emot genom REST och visas hel i ytan', async () => {
+    const projectId = (await ok('create_project', { name: 'GR c hela förteckningen' })).id as string;
+    const dokument = driverader(5001);
+    expect(dokument[0]!.extern_id).toHaveLength(33);
+    const kropp = push(projectId, dokument);
+    // Över den globala gränsen på 1 MB och inom åtgärdens egen: fallet prövar
+    // verkligen undantaget.
+    const byte = Buffer.byteLength(JSON.stringify(kropp));
+    expect(byte).toBeGreaterThan(1_048_576);
+    expect(byte).toBeLessThanOrEqual(DOKUMENTFORTECKNING_KROPP_BYTES);
+
+    const res = await act('skriv_dokumentforteckning', kropp, agent());
+    expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(200);
+    expect((res.body.result as Record<string, unknown>).antal).toBe(5001);
+    expect((await las(projectId)).antal).toBe(5001);
+
+    const html = innehall(await sida(dokumentvag(projectId)));
+    expect(html).toContain('5001 dokument i 1 mapp');
+    expect(html.split('/file/d/').length - 1).toBe(5001);
+  }, 120_000);
+
+  it('GR d undantaget är exakt de två åtgärderna, och en stor kropp tolkas aldrig före inloggningen', async () => {
+    const bas = '/api/companies/7b0c2e4a-1d3f-4a5b-9c6d-8e7f6a5b4c3d/actions';
+    for (const namn of ['attach_document', 'skriv_dokumentforteckning']) {
+      expect(harEgenKroppsgrans('POST', `${bas}/${namn}`), namn).toBe(true);
+      expect(harEgenKroppsgrans('POST', `${bas}/${namn}/`), `${namn}/`).toBe(true);
+    }
+    const falska: Array<[string, string]> = [
+      ['GET', `${bas}/skriv_dokumentforteckning`],
+      ['POST', `${bas}/las_dokumentforteckning`],
+      ['POST', `${bas}/skriv_dokumentforteckning/x`],
+      ['POST', `${bas}/skriv_dokumentforteckningx`],
+      ['POST', `${bas}/SKRIV_DOKUMENTFORTECKNING`],
+      // Lärdom 9: ett namn ur objektets prototyp är inget namn i tabellen.
+      ['POST', `${bas}/constructor`],
+    ];
+    for (const [metod, sokvag] of falska) {
+      expect(harEgenKroppsgrans(metod, sokvag), `${metod} ${sokvag}`).toBe(false);
+    }
+
+    // Öppen sträng utan avslut: tolkad av någon parser ger den 413 eller 400.
+    // 401 betyder alltså att ingen parser läst den före inloggningen.
+    const trasig2mb = `{"x":"${'a'.repeat(2_097_152)}`;
+    const res = await api.post(`${co()}/actions/skriv_dokumentforteckning`)
+      .set('Content-Type', 'application/json').send(trasig2mb);
+    expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(401);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TOM — tömda tabeller (Story 9.2, kriterium 5): tomläget med färskhet, och
+// nästa push återskapar förteckningen utan annan förlust än fart
+// ---------------------------------------------------------------------------
+
+/** Töm projektets rader i båda tabellerna, förbi hela applikationslagret. */
+async function tom(projectId: string): Promise<void> {
+  await withAdmin(async (c) => {
+    await c.query('DELETE FROM uppdrag_dokument WHERE project_id = $1', [projectId]);
+    await c.query('DELETE FROM uppdrag_dokumentrot WHERE project_id = $1', [projectId]);
+  });
+}
+
+/** Svaret utan radernas id och utan lästider — det som får skilja två läsningar av samma källa. */
+const utanIdOchTid = (f: Forteckningssvar): unknown =>
+  JSON.parse(JSON.stringify(f, (nyckel, varde: unknown) =>
+    (nyckel === 'id' || nyckel === 'last_nar' ? undefined : varde)));
+
+describe('TOM tömda tabeller', () => {
+  it('TOM a tömt visas som oläst med färskhet, och nästa push ger samma förteckning', async () => {
+    const projectId = (await ok('create_project', { name: 'TOM a tömd' })).id as string;
+    await ok('skriv_dokumentforteckning', push(projectId));
+    const fore = await las(projectId);
+    expect(fore.antal).toBe(FORTECKNINGEN.length);
+
+    await tom(projectId);
+    const html = innehall(await sida(dokumentvag(projectId)));
+    expect(html).toContain('data-tomlage="dokumenten_aldrig_last"');
+    expect(html).toContain('Källa: Drive · senast läst aldrig');
+    const tomd = await las(projectId);
+    expect(tomd.rot).toBeNull();
+    expect(tomd.antal).toBe(0);
+    expect(tomd.last_nar).toBeNull();
+    expect(tomd.orsak).toBeNull();
+
+    await ok('skriv_dokumentforteckning', push(projectId));
+    const efter = await las(projectId);
+    expect(utanIdOchTid(efter)).toEqual(utanIdOchTid(fore));
+    expect(typeof efter.last_nar).toBe('string');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MS — manifest saknas (Story 9.2, kriterium 6): samma åtgärd, en sluten
+// orsak, ingen rad kvar och orsaken i rotraden, som är CACHE
+// ---------------------------------------------------------------------------
+
+/** MS a:s två uppdrag: det ena hade rader, det andra var redan tömt. MS c och MS d läser dem igen. */
+let manifestProjekt: string;
+let manifestTomtProjekt: string;
+
+const manifestpush = (projectId: string): Record<string, unknown> =>
+  ({ project_id: projectId, orsak: 'manifest_saknas' });
+
+describe('MS manifest saknas', () => {
+  it('MS a manifestpushen tar bort projektets rader och sparar orsaken, också när tabellerna redan tömts', async () => {
+    manifestProjekt = (await ok('create_project', { name: 'MS a utan manifest' })).id as string;
+    manifestTomtProjekt = (await ok('create_project', { name: 'MS a utan manifest, tömt' })).id as string;
+    await ok('skriv_dokumentforteckning', push(manifestProjekt, raderna(2, 'msa')));
+    await ok('skriv_dokumentforteckning', push(manifestTomtProjekt, raderna(2, 'mst')));
+    await tom(manifestTomtProjekt);
+
+    for (const [projectId, borttagna] of [[manifestProjekt, 2], [manifestTomtProjekt, 0]] as const) {
+      const res = await act('skriv_dokumentforteckning', manifestpush(projectId), agent());
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const kvitto = res.body.result as Record<string, unknown>;
+      expect(kvitto.project_id).toBe(projectId);
+      expect(kvitto.antal).toBe(0);
+      expect(kvitto.borttagna).toBe(borttagna);
+      expect(typeof kvitto.last_nar).toBe('string');
+
+      const f = await las(projectId);
+      expect(f.orsak).toBe('manifest_saknas');
+      expect(f.rot).toBeNull();
+      expect(f.antal).toBe(0);
+      expect(f.mappar).toEqual([]);
+      expect(f.valv).toEqual([]);
+      expect(typeof f.last_nar).toBe('string');
+      expect(await rader(projectId)).toEqual([]);
+    }
+  });
+
+  it('MS b orsaken är en sluten form: fyra fel kroppar ger 400 och skriver ingenting', async () => {
+    const projectId = (await ok('create_project', { name: 'MS b formen' })).id as string;
+    await ok('skriv_dokumentforteckning', push(projectId, raderna(2, 'msb')));
+    const foreRader = await rader(projectId);
+    const foreLas = await las(projectId);
+
+    for (const kropp of [
+      { ...manifestpush(projectId), rot: { namn: 'NVR-001 Fas 2', lank: ROTLANK } },
+      { ...manifestpush(projectId), dokument: [] },
+      { project_id: projectId, orsak: 'annat' },
+      { project_id: projectId },
+    ]) {
+      const res = await act('skriv_dokumentforteckning', kropp, agent());
+      expect(res.status, JSON.stringify(kropp)).toBe(400);
+      expect(res.body.error, JSON.stringify(kropp)).toBe('validation_error');
+    }
+    expect(await rader(projectId)).toEqual(foreRader);
+    expect(await las(projectId)).toEqual(foreLas);
+  });
+
+  it('MS c sidan visar orsaken som eget tomläge med källa och lästid, och ingen Drive-väg', async () => {
+    for (const projectId of [manifestProjekt, manifestTomtProjekt]) {
+      const html = innehall(await sida(dokumentvag(projectId)));
+      expect(html, projectId).toContain('data-tomlage="dokumenten_manifest_saknas"');
+      expect(html, projectId).toContain('data-tomhet="ofullstandigt"');
+      expect(html, projectId).toContain('manifest saknas — förteckningen räknas inte om');
+      expect(html, projectId).toContain('Källa: valvet · senast läst ');
+      expect(html, projectId).not.toContain('senast läst aldrig');
+      expect(html, projectId)
+        .toContain('<span class="chip chip--warn"><span class="chip__i" aria-hidden="true">○</span>Manifest saknas</span>');
+      expect(html, projectId).not.toContain('läst ur Drive');
+      expect(html, projectId).not.toContain('Öppna mappen i Drive');
+      // Varken det olästa eller det tomma beskedet: orsaken är ett eget besked.
+      expect(html, projectId).not.toContain('data-tomlage="dokumenten_aldrig_last"');
+      expect(html, projectId).not.toContain('data-tomlage="dokumenten_tom_mapp"');
+    }
+  });
+
+  it('MS d en vanlig push efter manifestpushen ger roten och raderna tillbaka och orsaken NULL', async () => {
+    await ok('skriv_dokumentforteckning', push(manifestProjekt, raderna(2, 'msa')));
+    const f = await las(manifestProjekt);
+    expect(f.orsak).toBeNull();
+    expect(f.rot).toEqual({ namn: 'NVR-001 Fas 2', lank: ROTLANK });
+    expect(f.antal).toBe(2);
+    expect((await rader(manifestProjekt)).map((r) => r.namn)).toEqual(['Underlag 0.pdf', 'Underlag 1.pdf']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// KAT — kategorin (Story 9.2, kriterium 4 och 6): fortfarande två
+// CACHE-tabeller, och orsaken är en kolumn i rotraden, bunden av CHECK
+// ---------------------------------------------------------------------------
+
+describe('KAT kategorin', () => {
+  it('KAT a de två tabellerna är CACHE, rotraden bär orsaken, och CHECK binder orsaken till en rot utan namn', async () => {
+    const tabeller = await withAdmin(async (c) => (await c.query<{ relname: string; kommentar: string | null }>(
+      `SELECT c.relname, obj_description(c.oid, 'pg_class') AS kommentar
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind = 'r' AND starts_with(c.relname, 'uppdrag_dokument')
+        ORDER BY c.relname`,
+    )).rows);
+    expect(tabeller.map((t) => t.relname)).toEqual(['uppdrag_dokument', 'uppdrag_dokumentrot']);
+    for (const t of tabeller) expect(t.kommentar ?? '', t.relname).toMatch(/^Kategori: CACHE\./);
+
+    const kolumner = await withAdmin(async (c) => (await c.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'uppdrag_dokumentrot'`,
+    )).rows.map((r) => r.column_name));
+    expect(kolumner).toContain('orsak');
+
+    // Negativ kontroll: orsaken på en rotrad som har namn fälls av CHECK, och
+    // likaså en rotrad utan namn och utan orsak.
+    const projectId = (await ok('create_project', { name: 'KAT a villkoret' })).id as string;
+    await ok('skriv_dokumentforteckning', push(projectId, raderna(1, 'kat')));
+    for (const sats of [
+      "UPDATE uppdrag_dokumentrot SET orsak = 'manifest_saknas' WHERE project_id = $1",
+      'UPDATE uppdrag_dokumentrot SET namn = NULL, lank = NULL WHERE project_id = $1',
+    ]) {
+      await expect(withAdmin((c) => c.query(sats, [projectId])), sats)
+        .rejects.toMatchObject({ code: '23514', constraint: 'uppdrag_dokumentrot_orsak_ck' });
+    }
+    expect((await las(projectId)).rot).toEqual({ namn: 'NVR-001 Fas 2', lank: ROTLANK });
   });
 });

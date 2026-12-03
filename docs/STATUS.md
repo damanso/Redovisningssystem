@@ -153,6 +153,35 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-03 — 9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt.**
+  - **Gränsen:** dokumentförteckningens tak är det namngivna värdet
+    `DOKUMENTGRANS` (10000 rader) i `services/uppdragDokument.ts`, och
+    `DokumentforteckningSchema` byggs av fabriken `forteckningsschema(grans)`.
+    `skrivDokumentforteckning` tar en valfri `grans` och parsar före första
+    SQL-satsen. Ett anrop över gränsen fälls, aldrig klipps.
+  - **Kroppsgränsen:** `skriv_dokumentforteckning` får en egen kroppsgräns,
+    `DOKUMENTFORTECKNING_KROPP_BYTES`, i samma slutna tillåtelselista som
+    `attach_document` (`harEgenKroppsgrans` i `http/routes/actions.ts`, två
+    poster). Kroppen tolkas först efter authenticate och requireCompanyAccess
+    (AD-10); allt annat har kvar 1 MB.
+  - **Orsaken:** manifestpushen `{ project_id, orsak: 'manifest_saknas' }`
+    tar bort projektets rader och sparar orsaken i rotraden (CACHE). Sidan
+    Dokumenten visar tomläget `dokumenten_manifest_saknas` (”manifest saknas —
+    förteckningen räknas inte om”, källa valvet med lästid) och chippet
+    Manifest saknas; `las_dokumentforteckning` svarar med `orsak`.
+  - **Migrationen:** `0105_dokumentrot_orsak.sql` ger `uppdrag_dokumentrot`
+    kolumnen `orsak`, släpper NOT NULL på `namn` och `lank` och binder formen
+    med CHECK `uppdrag_dokumentrot_orsak_ck` (`IS NOT DISTINCT FROM`, så att
+    en rot utan namn och utan orsak fälls). Tabellkommentarerna, policyerna
+    och rättigheterna är orörda; ingen ny åtgärd, rutt, tabell eller beroende.
+  Prov: GR a–d, TOM a, MS a–d, KAT a och DOK c i
+  `server/test/uppdragsytan-dokumenten.test.ts`, och tomlägesprovets lista
+  (43 id). Körda: typecheck och berättelsens två provfiler, grönt (se
+  berättelsens Dev Agent Record). Inte körda här enligt Davids beslut 2/12:
+  hela `npm test`, `documents.test.ts` och övriga befintliga prov; kedjan kör
+  dem. `npm run build` inte kört (nekas i kedjan). Hermes insamlare (Story 9.3)
+  skickar ännu ingen manifestpush och har kvar `dok[:5000]`.
+
 - **2026-12-03 — 8-3-avslutet-laser-hela-historiken-ocksa-anteckningarna.**
   Migrationen `server/migrations/0104_avslut.sql` lägger triggern
   `uppdrag_anteckning_vagrar_avslutat` på anteckningsloggen, ger
