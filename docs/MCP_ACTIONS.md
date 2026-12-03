@@ -548,6 +548,12 @@ Tid lagras som **heltal minuter** (0,42 h = 25 min), utlägg som **heltal ören*
   eller svaret stannar eller bryts mitt i) ger felet
   «Kunde inte nå kärnan på {adress}: {orsak} — kör self_check» (FR-28). Ett
   HTTP-fel med kropp återges som «Fel (HTTP {status}): {kropp}».
+- Vid start väntar servern ut ett nät som inte är uppe än (`uppstart.ts`,
+  2026-12-03): når den inte kärnan, eller svarar kärnan 5xx, försöker den igen
+  med pauserna 1, 2, 4 och 8 s i högst 30 s och loggar varje försök på stderr.
+  Claude Desktop startar servern samtidigt som appen, ofta innan Tailscale och
+  DNS är uppe, och utan väntan gav det ett falskt startfel. Nekar kärnan (4xx,
+  t.ex. ett utgånget token) avslutas servern direkt med felet, som förut.
 
 ### Tidspostens livscykel (PRD_TIDSRAPPORTERING §9 steg 1)
 
