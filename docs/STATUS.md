@@ -153,6 +153,30 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-03 — 10-6-ett-markt-tidsforslag-avgors-med-ett-klick (FR-44, NFR-4).**
+  Ny ren regel `server/src/lib/forslagsmarkering.ts`: den slutna listan
+  `FORSLAGSMARKERINGAR` (`Möjlig dubblett:`, `Möjlig felroutning:`), den fasta
+  orsaken `MARKERAD_ORSAK` och `arMarktForslag` (status `forslag`,
+  `uncertainty = 'hog'`, skiftlägeskänslig delsträng i `reasoning`). Kön
+  POST `/c/:companyId/tid/forslag/rad`: Faktureras ej utan orsak läser posten
+  med `withTenantTransaction` + `listTimeEntries` (company_id ur
+  medlemskapet), och ett märkt förslag får den fasta orsaken till
+  `approve_time_entries`; en skriven orsak vinner. Orsaksfältets hjälptext
+  säger för ett märkt förslag att orsak inte krävs för Faktureras ej (samma
+  `<span class="muted">`, inget nytt element, ingen ny klass eller knapp).
+  `updateTimeEntry`, `approveTimeEntries`, registret, MCP_ACTIONS och
+  migrationerna är orörda; REST och MCP utan orsak svarar som förut
+  (människa 400 `adjustment_reason_required`, agent 403 `human_required`).
+  Prov: EK1–EK7 sist i köns block i `server/test/tidsforslag.test.ts`.
+  `npm test -- test/tidsforslag.test.ts`: rött före modulen (`Cannot find
+  module '../src/lib/forslagsmarkering.js'`), 46/46 gröna efter Task 1;
+  2 failed | 48 passed före POST-vägen (EK1 på hjälptexten, EK2 på felraden),
+  50/50 gröna efter. `npm run typecheck` exit 0 efter båda uppgifterna.
+  `npm run build` inte kört: sandlådan nekade kommandot («This command
+  requires approval»). Hela sviten, andra provfiler och provvakten kördes
+  inte enligt Davids beslut 2/12; kedjan kör regression före granskning.
+  Ingenting är driftsatt av bygget.
+
 - **2026-12-03 — Omtag 9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt, fyra granskningsfynd.**
   `uppdragDokument.ts` låser projektet med FOR NO KEY UPDATE före båda
   pushformernas första cachemutation; en tömd cache saknar därför inte lås.

@@ -18,6 +18,7 @@ import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { app, api, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
 import { ACTIONS } from '../src/actions/registry.js';
+import { arMarktForslag, FORSLAGSMARKERINGAR, MARKERAD_ORSAK } from '../src/lib/forslagsmarkering.js';
 import type { UnbilledTimeReport } from '../src/services/timeReports.js';
 
 const PASSWORD = 'mycket-hemligt-losen-123';
@@ -121,6 +122,20 @@ async function postaFormular(
   const location = res.headers.location as string;
   const q = new URL(location, 'http://localhost').searchParams;
   return { ok: q.get('ok'), fel: q.get('fel'), location };
+}
+
+/** Ett förslags kort i kön: från dess aria-labelledby till nästa </article>. */
+function artikel(html: string, id: string): string {
+  const start = html.indexOf(`aria-labelledby="f-${id}"`);
+  expect(start, `kortet för ${id} saknas i kön`).toBeGreaterThan(-1);
+  return html.slice(start, html.indexOf('</article>', start));
+}
+
+/** Auditraderna `time_entry.updated` för en post, lästa förbi app-rollen. */
+async function uppdateringar(id: string): Promise<Record<string, unknown>[]> {
+  return withAdmin(async (c) => (await c.query<{ details: Record<string, unknown> }>(
+    "SELECT details FROM audit_log WHERE action = 'time_entry.updated' AND entity_id = $1 ORDER BY id", [id],
+  )).rows.map((r) => r.details));
 }
 
 beforeAll(async () => {
@@ -890,6 +905,148 @@ describe('/tid/forslag — kön', () => {
     expect(faktura.time_entries).toBe(1);
     expect((await post(godkand)).status).toBe('fakturerad');
     expect((await post(vantande)).status).toBe('forslag');
+  });
+
+  // Story 10.6 (FR-44, NFR-4): ett förslag som Hermes märkt som möjlig
+  // dubblett eller möjlig felroutning kostar ett klick, aldrig en skriven
+  // orsak. Fallen EK1–EK7; listan är hela listan (epics.md, Story 10.6).
+  it('EK7: arMarktForslag tar bara forslag med hög osäkerhet och en av de två markeringarna', () => {
+    expect([...FORSLAGSMARKERINGAR]).toEqual(['Möjlig dubblett:', 'Möjlig felroutning:']);
+
+    const markt = { status: 'forslag', uncertainty: 'hog' };
+    const dubblett = 'Kalendermöte. Möjlig dubblett: kalenderposten 09:00–10:00 samma dag.';
+    expect(arMarktForslag({ ...markt, reasoning: dubblett })).toBe(true);
+    expect(arMarktForslag({ ...markt, reasoning: 'Mötesanalys. Möjlig felroutning: NVR Fas 2 har samma möte.' })).toBe(true);
+
+    expect(arMarktForslag({ ...markt, status: 'godkand', reasoning: dubblett })).toBe(false);
+    expect(arMarktForslag({ ...markt, uncertainty: 'medel', reasoning: dubblett })).toBe(false);
+    expect(arMarktForslag({ ...markt, uncertainty: null, reasoning: dubblett })).toBe(false);
+    expect(arMarktForslag({ ...markt, reasoning: 'Mailspår utan längd' })).toBe(false);
+    expect(arMarktForslag({ ...markt, reasoning: null })).toBe(false);
+    expect(arMarktForslag({ ...markt, reasoning: 'Kalendermöte. möjlig dubblett: kalenderposten.' })).toBe(false);
+  });
+
+  it('EK5: ett märkt förslag flyttas och godkänns med uppdragsvalet, utan orsak', async () => {
+    const id = await ettForslag({
+      project_id: iltProjekt, source_ref: 'calendar:ek5', uncertainty: 'hog',
+      reasoning: 'Mötesanalys. Möjlig felroutning: NVR Pilot har en kalenderpost samma tid.',
+    });
+    const svar = await postaFormular(`/app/c/${companyId}/tid/forslag/rad`, {
+      id, atgard: 'godkann', project_id: nvrPilot, back: kon(),
+    });
+    expect(svar.fel, `oväntat fel: ${svar.fel}`).toBeNull();
+    expect(svar.ok).toContain('flyttat');
+    const rad = await post(id);
+    expect(rad.status).toBe('godkand');
+    expect(rad.project_id).toBe(nvrPilot);
+    expect(rad.adjustment_reason).toBeNull();
+  });
+
+  it('EK6: approve_time_entries utan orsak på ett märkt förslag svarar som i dag — människan 400, agenten 403', async () => {
+    const id = await ettForslag({
+      project_id: iltProjekt, source_ref: 'calendar:ek6', uncertainty: 'hog',
+      reasoning: 'Kalendermöte. Möjlig dubblett: kalenderposten 13:00–14:00 samma dag.',
+    });
+    // Den fasta orsaken fylls bara i av vyns POST-väg: REST och MCP går genom
+    // executeAction och schemat, som inte vet något om markeringen.
+    const manniska = await act('approve_time_entries', { ids: [id], status: 'ignorerad' });
+    expect(manniska.status, JSON.stringify(manniska.body)).toBe(400);
+    expect(manniska.body.error).toBe('adjustment_reason_required');
+
+    const hermes = await act('approve_time_entries', { ids: [id], status: 'ignorerad' }, agent());
+    expect(hermes.status, JSON.stringify(hermes.body)).toBe(403);
+    expect(hermes.body.error).toBe('human_required');
+
+    const rad = await post(id);
+    expect(rad.status).toBe('forslag');
+    expect(rad.adjustment_reason).toBeNull();
+  });
+
+  it('EK1: ett märkt dubblettförslag ignoreras utan orsak i ett POST och bär den fasta orsaken', async () => {
+    const id = await ettForslag({
+      project_id: iltProjekt, source_ref: 'calendar:ek1', uncertainty: 'hog',
+      reasoning: 'Kalendermöte. Möjlig dubblett: kalenderposten 09:00–10:00 samma dag.',
+    });
+    const kort = artikel(await sida(kon()), id);
+    expect(kort).toContain('· krävs för justera — inte för Faktureras ej, förslaget är märkt');
+    expect(kort).not.toContain('krävs för justera och faktureras ej');
+
+    // Som webbläsaren skickar formuläret: orsaksfältet följer med, tomt.
+    const svar = await postaFormular(`/app/c/${companyId}/tid/forslag/rad`, {
+      id, atgard: 'ignorera', project_id: iltProjekt, adjustment_reason: '', back: kon(),
+    });
+    expect(svar.fel, `oväntat fel: ${svar.fel}`).toBeNull();
+    expect(svar.ok).toContain('Posten faktureras inte');
+
+    const rad = await post(id);
+    expect(rad.status).toBe('ignorerad');
+    expect(rad.billable_minutes).toBe(0);
+    expect(rad.adjustment_reason).toBe(MARKERAD_ORSAK);
+    const logg = await uppdateringar(id);
+    expect(logg).toHaveLength(1);
+    expect(logg[0]!.skal).toBe(MARKERAD_ORSAK);
+  });
+
+  it('EK2: ett märkt felroutningsförslag ignoreras utan orsak i ett POST och bär den fasta orsaken', async () => {
+    const id = await ettForslag({
+      project_id: iltProjekt, source_ref: 'calendar:ek2', uncertainty: 'hog',
+      reasoning: 'Mötesanalys. Möjlig felroutning: NVR Pilot har en kalenderpost samma tid.',
+    });
+    const svar = await postaFormular(`/app/c/${companyId}/tid/forslag/rad`, {
+      id, atgard: 'ignorera', project_id: iltProjekt, back: kon(),
+    });
+    expect(svar.fel, `oväntat fel: ${svar.fel}`).toBeNull();
+    expect(svar.ok).toContain('Posten faktureras inte');
+
+    const rad = await post(id);
+    expect(rad.status).toBe('ignorerad');
+    expect(rad.billable_minutes).toBe(0);
+    expect(rad.adjustment_reason).toBe(MARKERAD_ORSAK);
+    const logg = await uppdateringar(id);
+    expect(logg).toHaveLength(1);
+    expect(logg[0]!.skal).toBe(MARKERAD_ORSAK);
+  });
+
+  it('EK3: ett omärkt förslag kräver orsak som i dag — också med hög osäkerhet utan markering', async () => {
+    const omarkt = await ettForslag({ project_id: iltProjekt, source_ref: 'calendar:ek3a' });
+    const utanText = await ettForslag({
+      project_id: iltProjekt, source_ref: 'gmail:ek3b', source: 'mail', minutes: 0,
+      uncertainty: 'hog', reasoning: 'Mailspår utan längd',
+    });
+    const html = await sida(kon());
+
+    for (const id of [omarkt, utanText]) {
+      const kort = artikel(html, id);
+      expect(kort).toContain('· krävs för justera och faktureras ej');
+      expect(kort).not.toContain('förslaget är märkt');
+
+      const svar = await postaFormular(`/app/c/${companyId}/tid/forslag/rad`, {
+        id, atgard: 'ignorera', project_id: iltProjekt, back: kon(),
+      });
+      expect(svar.ok).toBeNull();
+      expect(svar.fel).toContain('adjustment_reason');
+
+      const rad = await post(id);
+      expect(rad.status).toBe('forslag');
+      expect(rad.adjustment_reason).toBeNull();
+      expect(await uppdateringar(id)).toEqual([]);
+    }
+  });
+
+  it('EK4: en orsak som David skriver på ett märkt förslag sparas i stället för den fasta', async () => {
+    const id = await ettForslag({
+      project_id: iltProjekt, source_ref: 'calendar:ek4', uncertainty: 'hog',
+      reasoning: 'Kalendermöte. Möjlig dubblett: kalenderposten 15:00–15:30 samma dag.',
+    });
+    const svar = await postaFormular(`/app/c/${companyId}/tid/forslag/rad`, {
+      id, atgard: 'ignorera', project_id: iltProjekt, adjustment_reason: 'Samma möte som kalenderposten', back: kon(),
+    });
+    expect(svar.fel, `oväntat fel: ${svar.fel}`).toBeNull();
+
+    const rad = await post(id);
+    expect(rad.status).toBe('ignorerad');
+    expect(rad.adjustment_reason).toBe('Samma möte som kalenderposten');
+    expect(rad.adjustment_reason).not.toBe(MARKERAD_ORSAK);
   });
 });
 
