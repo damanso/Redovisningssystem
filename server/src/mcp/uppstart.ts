@@ -72,17 +72,19 @@ export async function hamtaVidStart<T>(hamta: () => Promise<T>, val: Startval = 
   const slut = klocka() + (val.budgetMs ?? START_BUDGET_MS);
   const tak = val.maxPausMs ?? MAX_PAUS_MS;
   let paus = val.forstaPausMs ?? FORSTA_PAUS_MS;
-  for (let forsok = 1; ; forsok += 1) {
+  // Räknaren heter omgang: Q7 i uppdragsytan-registerkopia tillåter Drive-köns
+  // namn på försöksräknaren i en enda fil under src, Drive-köns egen.
+  for (let omgang = 1; ; omgang += 1) {
     try {
       const svar = await hamta();
-      if (forsok > 1) logga(`[mcp] kärnan nådd vid försök ${String(forsok)}`);
+      if (omgang > 1) logga(`[mcp] kärnan nådd vid försök ${String(omgang)}`);
       return svar;
     } catch (fel) {
       const kvar = slut - klocka();
       if (!arTillfalligt(fel) || kvar <= 0) throw fel;
       const nu = Math.min(paus, kvar);
       const orsak = fel instanceof Error ? fel.message : String(fel);
-      logga(`[mcp] kärnan nås inte än (försök ${String(forsok)}): ${orsak} — nytt försök om ${(nu / 1000).toFixed(1)} s`);
+      logga(`[mcp] kärnan nås inte än (försök ${String(omgang)}): ${orsak} — nytt försök om ${(nu / 1000).toFixed(1)} s`);
       await vanta(nu);
       paus = Math.min(paus * 2, tak);
     }

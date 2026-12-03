@@ -178,7 +178,12 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
   sviten körs av CI. Den lokala Mac-installationen är INTE uppdaterad (se
   Driftläge); bara `server/dist/mcp/` där är utbytt mot det här bygget,
   eftersom Claude Desktop kör MCP-servern därifrån. Den gamla filen ligger kvar
-  som `server.js.fore-2026-12-03`.
+  som `server.js.fore-2026-12-03`. Första CI-körningen (47090771941) föll på
+  Q7 i `uppdragsytan-registerkopia`: identifieraren `forsok` får bara stå i
+  Drive-köns fil under `src`, också i kommentarer, och loopräknaren i
+  `uppstart.ts` hette så. Räknaren heter nu `omgang`. Samma dag bekräftade en
+  riktig omstart av Macen fixen: servern fick ENOTFOUND tre gånger, nådde
+  kärnan vid försök 4 och Claude loggade inget startfel.
 
 - **2026-12-03 — 8-3-avslutet-laser-hela-historiken-ocksa-anteckningarna.**
   Migrationen `server/migrations/0104_avslut.sql` lägger triggern
