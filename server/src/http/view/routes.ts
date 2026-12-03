@@ -70,6 +70,7 @@ import {
 } from '../../lib/uppdragsplan.js';
 import { ContractDraftSchema, type ContractDraftFields, type Kundtraff } from '../../services/contractExtraction.js';
 import { TIDSHJALP, hhmm as tidHhMm, parseDuration } from '../../lib/duration.js';
+import { arMarktForslag, MARKERAD_ORSAK } from '../../lib/forslagsmarkering.js';
 import { assertEventInOrganization, assertPersonInOrganization, getEventFields, type EventFields, customerRelationSummary, getOrganization, getRetention, listCommitments, listOrganizations, listPeople } from '../../services/crmRelations.js';
 import { correctedEventFields, correctedOrganizationFields, parseOpenForm, correctedCustomerFields, parseEditTarget, nameTakenOrganization, mergeCandidate, parseThreadCursor, formatThreadCursor, THREAD_CURSOR_ERROR, parsePersonParam, PERSON_PARAM_ERROR, daysSince, correctedPersonFields, captureTexts, promisedAtFromForm, RETENTION_MISSING_ERROR, retentionPeriodText } from '../../lib/crmRules.js';
 import type { ProvenanceSource } from '../../services/crmProvenance.js';
@@ -6471,7 +6472,7 @@ function underlagslista(companyId: string, entryId: string, lankar: TimeEntryLin
 interface Forslagsrad {
   id: string; project_id: string; project_number: number; project_name: string;
   work_date: string; description: string; minutes: number; billable_minutes: number;
-  contract_part_id: string | null; source: string; source_ref: string | null;
+  status: string; contract_part_id: string | null; source: string; source_ref: string | null;
   uncertainty: string | null; reasoning: string | null; overlaps_manual: boolean;
   duration_hhmm: string; billable_duration_hhmm: string;
 }
@@ -6626,7 +6627,9 @@ viewRouter.get('/c/:companyId/tid/forslag', pageFor('tid/forslag', 'Tidsförslag
                       ${delval(r)}
                       ${tidsfalt(`deb-${r.id}`, 'billable_duration', 'Debiterbar tid', r.billable_duration_hhmm, { bredd: '150px', hjalpId: `deb-${r.id}` })}
                       <label class="field" style="margin:0;flex:2 1 220px"><span>Orsak
-                          <span class="muted" style="font-weight:400">· krävs för justera och faktureras ej</span></span>
+                          <span class="muted" style="font-weight:400">${arMarktForslag(r)
+                            ? '· krävs för justera — inte för Faktureras ej, förslaget är märkt'
+                            : '· krävs för justera och faktureras ej'}</span></span>
                         <input type="text" name="adjustment_reason" maxlength="300"
                           placeholder="T.ex. 30 min var intern administration"></label>
                       ${tidsregeln(`deb-${r.id}`)}
@@ -6670,7 +6673,18 @@ viewRouter.post('/c/:companyId/tid/forslag/rad', page(async (req, res) => {
   const atgard = fritext(b, 'atgard');
   const del = fritext(b, 'contract_part_id');
   const projekt = fritext(b, 'project_id');
-  const skal = fritext(b, 'adjustment_reason');
+  let skal = fritext(b, 'adjustment_reason');
+
+  // Story 10.6 (FR-44): ett förslag som Hermes märkt som möjlig dubblett eller
+  // felroutning ignoreras med ett klick. Märkningen läses ur bolagets egna
+  // tabeller (company_id ur medlemskapet), aldrig ur ett formulärfält, och den
+  // fasta orsaken fylls bara i här. updateTimeEntry kräver orsaken som förut.
+  if (atgard === 'ignorera' && !skal) {
+    const rader = await withTenantTransaction(getUserId(req), companyId, (client) =>
+      listTimeEntries(client, companyId, { time_entry_id: id }));
+    const rad = rader[0] as undefined | { status: string; uncertainty: string | null; reasoning: string | null };
+    if (rad && arMarktForslag(rad)) skal = MARKERAD_ORSAK;
+  }
 
   // "Byt avtalsdel" ändrar bara klassificeringen och lämnar posten som
   // förslag — den går därför genom update_time_entry, inte genom
