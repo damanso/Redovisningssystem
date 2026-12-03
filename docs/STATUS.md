@@ -153,6 +153,33 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-03 — MCP-servern väntar ut nätet vid start (Davids felanmälan,
+  utanför PRD).** Claude Desktop startar MCP-servern i samma stund som appen
+  öppnas, ofta innan Tailscale och DNS är uppe på Macen. Första hämtningen av
+  action-manifestet föll då på `getaddrinfo ENOTFOUND david-brain…`, processen
+  avslutades med `fatalt fel` och Claude visade ett startfel (Claude-loggen
+  2026-11-22, 2026-11-23 och 2026-12-03), fast samma server startade felfritt
+  när Claude försökte igen sekunder senare. Nya `server/src/mcp/uppstart.ts`:
+  `hamtaVidStart` försöker igen vid `KarnanNasInte` och 5xx, med pauserna 1,
+  2, 4 och 8 s, högst 30 s (`START_BUDGET_MS`, under klientens tidsgräns för
+  `initialize`), och loggar varje försök på stderr. Ett 4xx (kärnan nekar,
+  t.ex. ett utgånget token) kastas direkt som förut. `fetchManifest` kastar
+  `ManifestFel` med statusen och samma text som förut. Ingen ny åtgärd, rutt,
+  migration eller beroende; E0-vakten i `mcp-felomslag` håller (ordet `fetch`
+  står fortfarande bara i `hamta`). Prov: `server/test/mcp-uppstart.test.ts`,
+  U1–U7 (regeln med låtsad tid) och S1–S2 (servern som barnprocess: en kärna
+  som kommer upp först efter starten, en kärna som svarar 401). Körda på
+  Macen: `npm run typecheck` och `npm run build` utan fel; `mcp-uppstart` och
+  `mcp-felomslag` 26/26 gröna (utan databas-setupen, Postgres kördes inte
+  där); S1 rött före (med den gamla raden dog servern på `ECONNREFUSED` efter
+  159 ms) och grönt efter. E2E med Claude Desktops egen konfig mot driften:
+  `initialize` efter 0,5 s, 226 verktyg, `self_check` ok; mot ett DNS-namn som
+  inte finns: sju försök på 30,1 s, sedan `fatalt fel` med ENOTFOUND. Hela
+  sviten körs av CI. Den lokala Mac-installationen är INTE uppdaterad (se
+  Driftläge); bara `server/dist/mcp/` där är utbytt mot det här bygget,
+  eftersom Claude Desktop kör MCP-servern därifrån. Den gamla filen ligger kvar
+  som `server.js.fore-2026-12-03`.
+
 - **2026-12-03 — 8-3-avslutet-laser-hela-historiken-ocksa-anteckningarna.**
   Migrationen `server/migrations/0104_avslut.sql` lägger triggern
   `uppdrag_anteckning_vagrar_avslutat` på anteckningsloggen, ger

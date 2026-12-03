@@ -21,6 +21,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { TIMEOUT_MS, KarnanNasInte, anropaKarnan, karnfel, type Karnsvar } from './karnanrop.js';
+import { ManifestFel, hamtaVidStart } from './uppstart.js';
 
 interface ManifestEntry {
   name: string;
@@ -136,7 +137,7 @@ async function api(path: string, init?: RequestInit): Promise<{ status: number; 
 async function fetchManifest(): Promise<ManifestEntry[]> {
   const { status, body } = await api(`/api/companies/${COMPANY_ID}/actions`);
   if (status !== 200 || !body || typeof body !== 'object' || !('actions' in body)) {
-    throw new Error(`kunde inte hämta action-manifestet (HTTP ${status}): ${JSON.stringify(body)}`);
+    throw new ManifestFel(status, body);
   }
   return (body as { actions: ManifestEntry[] }).actions;
 }
@@ -157,7 +158,9 @@ function textResult(text: string, isError = false): { content: { type: 'text'; t
 
 async function main(): Promise<void> {
   requireEnv();
-  const manifest = await fetchManifest();
+  // Nätet är ofta inte uppe när Claude Desktop startar servern. uppstart.ts
+  // väntar ut det i stället för att avsluta och ge ett falskt startfel.
+  const manifest = await hamtaVidStart(fetchManifest);
   const byName = new Map(manifest.map((a) => [a.name, a] as const));
 
   const server = new Server(
