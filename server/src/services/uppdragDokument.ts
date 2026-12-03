@@ -360,9 +360,11 @@ export function grupperaDokument(rader: readonly Dokumentrad[]): Dokumentgrupper
  * databasfel, och aldrig en tyst tom förteckning. Samma uppslag som `kravAvtal`
  * i `uppdragAnteckning.ts`.
  */
-async function kravProjekt(client: PoolClient, companyId: string, projectId: string): Promise<void> {
+async function kravProjekt(
+  client: PoolClient, companyId: string, projectId: string, forSkrivning = false,
+): Promise<void> {
   const res = await client.query(
-    'SELECT 1 FROM projects WHERE id = $1 AND company_id = $2',
+    `SELECT 1 FROM projects WHERE id = $1 AND company_id = $2${forSkrivning ? ' FOR NO KEY UPDATE' : ''}`,
     [projectId, companyId],
   );
   if (res.rows.length === 0) throw new NotFoundError('project');
@@ -402,7 +404,11 @@ export async function skrivDokumentforteckning(
   client: PoolClient, companyId: string, indata: unknown, grans = DOKUMENTGRANS,
 ): Promise<Forteckningskvitto> {
   const data = forteckningsschema(grans).parse(indata);
-  await kravProjekt(client, companyId, data.project_id);
+  // Båda formerna ersätter samma cache. Lås den beständiga föräldern före
+  // första mutation, även när cachetabellerna är tomma. NO KEY UPDATE låter
+  // främmande nycklars KEY SHARE passera; låset hålls av anroparens transaktion
+  // till commit, så nästa push ser hela den föregåendes förteckning (FR-43).
+  await kravProjekt(client, companyId, data.project_id, true);
 
   if (data.orsak !== undefined) {
     const borttagna = await client.query(
@@ -516,6 +522,17 @@ interface Databasrad {
   last_nar: Date;
 }
 
+interface Databasrot {
+  rot_namn: string | null;
+  rot_lank: string | null;
+  rot_orsak: (typeof DOKUMENTORSAKER)[number] | null;
+  rot_last_nar: Date | null;
+}
+
+// FULL JOIN ger en rad också för en rot utan dokument. Dokumentets icke-NULL
+// id skiljer riktiga dokumentrader från den tomma sidan av joinen.
+type Databaslage = Databasrot & (Databasrad | { [K in keyof Databasrad]: null });
+
 /**
  * Projektets förteckning, grupperad och sorterad — exakt det svar vyn ritar
  * (FR-23).
@@ -530,22 +547,23 @@ export async function lasDokumentforteckning(
 ): Promise<Dokumentforteckning> {
   await kravProjekt(client, companyId, input.project_id);
 
-  const rotrad = await client.query<{
-    namn: string | null; lank: string | null; orsak: (typeof DOKUMENTORSAKER)[number] | null; last_nar: Date;
-  }>(
-    `SELECT namn, lank, orsak, last_nar FROM uppdrag_dokumentrot
-      WHERE company_id = $1 AND project_id = $2`,
-    [companyId, input.project_id],
-  );
-  const res = await client.query<Databasrad>(
-    `SELECT id, kalla, extern_id, namn, mime, andrad, lank, sokvag, storlek, last_nar
-       FROM uppdrag_dokument
-      WHERE company_id = $1 AND project_id = $2
-      ORDER BY kalla, sokvag, namn`,
+  // En sats ger rot, orsak och dokument samma snapshot under READ COMMITTED.
+  // Två SELECT kan blanda lägen om en push committar emellan dem. FULL JOIN
+  // bevarar både tom rot och dokument vars rot har tömts ur cachen (FR-35).
+  const res = await client.query<Databaslage>(
+    `SELECT r.namn AS rot_namn, r.lank AS rot_lank, r.orsak AS rot_orsak, r.last_nar AS rot_last_nar,
+            d.id, d.kalla, d.extern_id, d.namn, d.mime, d.andrad, d.lank, d.sokvag, d.storlek, d.last_nar
+       FROM (SELECT company_id, project_id, namn, lank, orsak, last_nar FROM uppdrag_dokumentrot
+              WHERE company_id = $1 AND project_id = $2) r
+       FULL JOIN (SELECT company_id, project_id, id, kalla, extern_id, namn, mime, andrad, lank, sokvag, storlek, last_nar
+                    FROM uppdrag_dokument WHERE company_id = $1 AND project_id = $2) d
+         ON r.company_id = d.company_id AND r.project_id = d.project_id
+      ORDER BY d.kalla, d.sokvag, d.namn, d.id`,
     [companyId, input.project_id],
   );
 
-  const rader: Dokumentrad[] = res.rows.map((r) => ({
+  const dokument = res.rows.filter((r): r is Databasrot & Databasrad => r.id !== null);
+  const rader: Dokumentrad[] = dokument.map((r) => ({
     id: r.id,
     kalla: r.kalla,
     extern_id: r.extern_id,
@@ -556,18 +574,18 @@ export async function lasDokumentforteckning(
     sokvag: r.sokvag,
     storlek: r.storlek,
   }));
-  const rot = rotrad.rows[0];
+  const rot = res.rows[0];
   // Lästidpunkten kommer ur roten när den finns. Faller tillbaka på radernas
   // senaste läsning, så att en förteckning vars rot saknas ändå daterar sina tal
   // i stället för att påstå att ingenting lästs.
-  const radtider = res.rows.map((r) => r.last_nar.getTime());
-  const last_nar = rot
-    ? rot.last_nar.toISOString()
+  const radtider = dokument.map((r) => r.last_nar.getTime());
+  const last_nar = rot?.rot_last_nar != null
+    ? rot.rot_last_nar.toISOString()
     : radtider.length > 0 ? new Date(Math.max(...radtider)).toISOString() : null;
 
   return {
-    orsak: rot?.orsak ?? null,
-    rot: rot?.namn != null && rot.lank !== null ? { namn: rot.namn, lank: rot.lank } : null,
+    orsak: rot?.rot_orsak ?? null,
+    rot: rot?.rot_namn != null && rot.rot_lank !== null ? { namn: rot.rot_namn, lank: rot.rot_lank } : null,
     last_nar,
     antal: rader.length,
     ...grupperaDokument(rader),

@@ -153,6 +153,24 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-03 — Omtag 9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt, fyra granskningsfynd.**
+  `uppdragDokument.ts` låser projektet med FOR NO KEY UPDATE före båda
+  pushformernas första cachemutation; en tömd cache saknar därför inte lås.
+  Rot, orsak, dokument och lästider läses i en enda SQL-snapshot, så samtidiga
+  pushar inte blandar tomlägen och dokument. Samma action och CACHE-tabeller.
+  SAM a/b i `uppdragsytan-dokumenten.test.ts` tillför 15 deterministiska fall:
+  båda skrivformer och ordningar, tom/befintlig cache, skilda/delade nycklar,
+  samt läsövergångar mellan manifest och dokument, också utan rotrad.
+  MCP_ACTIONS beskriver samtidigheten; ingen kontraktsändring mot CRM.
+  `npm run typecheck` exit 0 före och efter båda kodändringarna.
+  Vitestförsöken före och efter respektive ändring avbröts före provinsamling:
+  `Error: connect EPERM 127.0.0.1:5433 - Local (undefined:undefined)`, exit 1.
+  Beteendeutfallen är förutsagda, inte observerade. Befintliga provfiler,
+  hela sviten och provvakten kördes inte enligt Davids beslut 2/12; kedjan tar
+  regression före granskning. Build och driftprov inte körda; externa provs
+  tillstånd inte mätt i omtaget. Befintlig form, tokens och tangentbordsfokus
+  används för oläst, tomt, laddat och manifestfel; ingen ny UI-komponent.
+
 - **2026-12-03 — 9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt.**
   Gränsen är `DOKUMENTGRANS` (10 000) med schemafabrik och avvisning före SQL.
   Kroppsgränsen är `DOKUMENTFORTECKNING_KROPP_BYTES`, efter bolagsåtkomsten.

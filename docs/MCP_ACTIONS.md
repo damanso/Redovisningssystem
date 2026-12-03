@@ -3125,8 +3125,11 @@ funktionen parsar. Indata, strikt:
 **Skrivningen ERSÄTTER projektets hela förteckning, den växer inte.** En push
 är hela projektets sanning. Raderna som kom upsertas på (`company_id`,
 `project_id`, `kalla`, `extern_id`), 0076:s `uppdrag_dokument_uk`, projektets
-övriga rader tas bort och roten upsertas, i SAMMA transaktion. Det som inte
-kommer med tas alltså bort, och en tom `dokument[]` tömmer projektets
+övriga rader tas bort och roten upsertas, i SAMMA transaktion. Båda
+pushformerna tar samma projektlås före första cachemutation och håller det
+till commit, också när cachetabellerna är tomma. Samtidiga pushar ersätter
+alltså varandra som hela förteckningar. Det som inte kommer med tas bort,
+och en tom `dokument[]` tömmer projektets
 förteckning: det är det svaret källsystemet gav, och en tom mapp ska visas som
 tom. Det är så "inte raderad" hålls sann; en tabell som bara kunde växa hade
 visat papperskorgen som om den var Drive. Därför skickar
@@ -3153,7 +3156,9 @@ lästes, inte vad den innehåller.
 dokument grupperade per mapp, senaste versionen först". Indata är bara
 `project_id`, strikt, och ett okänt projekt ger 404 `not_found` som vid
 skrivningen. Grupperingen görs i tjänsten, så vyn, REST och MCP får exakt samma
-familjer i samma ordning (FR-23).
+familjer i samma ordning (FR-23). Rot, orsak, dokument och lästider hämtas i
+en enda SQL-sats från samma databassnapshot, så en samtidig push aldrig
+blandar delar av två förteckningar i ett lässvar.
 
 - Svaret är `rot` (`{ namn, lank }` eller `null`), `last_nar` (eller `null`),
   `orsak` (`manifest_saknas` eller `null`), `antal` och grupperingen:
