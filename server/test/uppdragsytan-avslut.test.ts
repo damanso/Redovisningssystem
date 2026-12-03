@@ -293,8 +293,8 @@ describe('(f) vyn', () => {
   it('visar panelen med de öppna leverabelkoderna, JS-fritt', async () => {
     // Fryst historik från ett avslut före regelns införande.
     const u = await nyttUppdrag('Äldre avslutslista', { L1: 'godkand', L2: 'levererad', L4: 'pagar' });
-    await ok('set_project_status', { project_id: u.projektId, status: 'closed' });
     await withAdmin((c) => c.query('UPDATE contracts SET avslutat_med_oppna=$1 WHERE id=$2', [['L2', 'L4'], u.avtalId]));
+    await ok('set_project_status', { project_id: u.projektId, status: 'closed' });
     const html = await sida(`/app/c/${companyId}/projects/${u.projektId}`);
     expect(html).toContain('Öppet vid avslutet');
     const start = html.indexOf('aria-labelledby="avslut-oppet"');

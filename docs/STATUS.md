@@ -153,6 +153,44 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-03 — 8-3-avslutet-laser-hela-historiken-ocksa-anteckningarna.**
+  Migrationen `server/migrations/0104_avslut.sql` lägger triggern
+  `uppdrag_anteckning_vagrar_avslutat` på anteckningsloggen, ger
+  `contracts.avslutat_med_oppna` kolumnkommentaren FRYST HISTORIK och lägger
+  triggern `contracts_avslutslista_vagrar_avslutat` på kolumnen (0095:s och
+  0097:s form). Triggerfunktionen `vagrar_skrivning_pa_avslutat` är ersatt med
+  0068:s kropp och en ändring: vid UPDATE prövas både den gamla och den nya
+  kopplingen också för tabellerna med `contract_id`, så att en rad varken kan
+  föras in i eller flyttas ut ur ett avslutat uppdrag. Funktionen får inget
+  undantag här. Varje `uppdrag_*`-tabell har nu triggern utom tre:
+  `uppdrag_beslut` (B-1), `uppdrag_dokument` och `uppdrag_dokumentrot`.
+  Anteckningstjänsten svarar 409 `uppdrag_avslutat` före INSERT, också för en
+  blank text, och panelen Övrigt på Läget visar beskedet i stället för
+  formuläret på ett stängt uppdrag (tomlägets väg pekar då på beskedet).
+  Avslutsprovets fall (f) skriver nu listan före `set_project_status` (två
+  rader i omvänd ordning). Ingen ny åtgärd, rutt, policy, rättighet eller
+  beroende; navigationskontraktet och CRM-kontraktet ändras inte. Inga RESTER
+  vid ingången. Fall: TR a, TR b, TR c, TR d, TR e, TR h, TR i och DK a i
+  `server/test/uppdragsytan-avslutslaset.test.ts`, med sparrar-provets
+  `vagrar_skrivning_pa_avslutat` och avslutsprovet som oförändrade vakter.
+  Körningar (observerade): Körning 1 typecheck utan fel och 792/792 gröna i 18
+  filer; Körning 2 typecheck utan fel och 885/885 gröna i 18 filer; Körning 3
+  typecheck utan fel, 232/232 gröna i 5 filer och hela `npm test`: `Test Files
+  241 passed | 1 skipped (242)`, `Tests 5164 passed | 1 skipped (5165)`, exit 0
+  (1353,30 s). Det befintliga överhoppade provet är `zz-tillfallig-rollvy`.
+  Sandlådans EPERM mot 127.0.0.1:5433 noterades; samma testkommandon kunde
+  sedan köras med databasåtkomst efter automatisk behörighetskontroll.
+  DK a verifierades rött mot anteckningspunktens tidigare lydelse och grönt
+  efter återinförd 8.3-text. Steg 9:s fulla slutregression: samma 5 164 gröna
+  och ett befintligt överhoppat test, exit 0 (1249,68 s). DoD-prövningen
+  punkt för punkt finns i berättelsens Dev Agent Record: 26/26 godkända.
+  Berättelsen och sprintstatus står review för kedjans code-review.
+  `npm run build` inte kört (nekas i kedjan); inga
+  tjänster startade. Story 8.4 bygger slutkopian och triggerns undantag.
+  Rött utanför repot före bygget, orört av berättelsen: adresskontraktet,
+  bmadglidning, crmintag och scope_grind RÖDA och continuityvakt och modulprov
+  KUNDE_INTE i provvaktens körning 2026-11-30.
+
 - **2026-12-03 (Story 1.4 (redovisning), FR-43):**
   - **Ändrat:** betalningsmottagaren på en befintlig leverantör har en enda
     skrivare, `updateSupplierPaymentDetails`, bakom den känsliga
