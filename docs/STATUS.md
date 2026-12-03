@@ -153,6 +153,23 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-03 — 9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt, omtag efter granskningen.**
+  - **En push i taget:** `skrivDokumentforteckning` tar transaktionslåset
+    `pg_advisory_xact_lock` på `uppdrag_dokumentforteckning:<bolag>:<projekt>`
+    (`enPushITaget`, samma form som `setVatBoxAccounts`) före första
+    mutationen, för både den vanliga pushen och manifestpushen. Utan låset
+    kunde en manifestpush lämna orsaken ihop med en samtidig pushs dokument,
+    två vanliga pushar lämna unionen av sina dokument, och två pushar låsa ut
+    varandra (deadlock).
+  - **En ögonblicksbild:** `lasDokumentforteckning` läser projektet, roten,
+    orsaken och raderna i en enda sats (projektet som ankare, LEFT JOIN på de
+    två tabellerna), så svaret är alltid en committad förteckning.
+  - Prov: SAM a (varje ordnat par av fyra pushar, den ena pausad efter varje
+    sats i tur och ordning, före tömt och med förteckning) och SAM b (läsningen
+    pausad efter varje sats medan en push committar) i
+    `server/test/uppdragsytan-dokumenten.test.ts`. MCP_ACTIONS säger båda
+    egenskaperna. Ingen migration, rutt eller beroende tillkom.
+
 - **2026-12-03 — 9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt.**
   - **Gränsen:** dokumentförteckningens tak är det namngivna värdet
     `DOKUMENTGRANS` (10000 rader) i `services/uppdragDokument.ts`, och

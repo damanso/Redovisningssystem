@@ -3138,7 +3138,11 @@ visat papperskorgen som om den var Drive. Därför skickar
 `dokumentforteckning.py` aldrig en källa som inte gick att läsa: en tom lista
 efter ett Drive-fel hade raderat hela förteckningen i ytan. Projektet hoppas
 då över och körningen blir RÖD. Samma indata två gånger ger samma rader och
-`borttagna: 0`.
+`borttagna: 0`. Två pushar till samma projekt körs en i taget: skrivningen
+tar ett transaktionslås per bolag och projekt före första ändringen, för båda
+formerna, så den andra väntar in den första och ersätter dess förteckning
+helt. Det som står kvar är alltid EN pushs förteckning, aldrig två pushars
+dokument under en rot och aldrig orsaken ihop med en vanlig pushs dokument.
 
 **Fel.** Samma dokument (`kalla` och `extern_id`) två gånger i en push ger 400
 `dubblerat_dokument`: upserten hade tagit det sista och svarat med ett `antal`
@@ -3161,7 +3165,9 @@ lästes, inte vad den innehåller.
 dokument grupperade per mapp, senaste versionen först". Indata är bara
 `project_id`, strikt, och ett okänt projekt ger 404 `not_found` som vid
 skrivningen. Grupperingen görs i tjänsten, så vyn, REST och MCP får exakt samma
-familjer i samma ordning (FR-23).
+familjer i samma ordning (FR-23). Projektet, roten, orsaken och raderna läses
+i en enda sats och alltså ur samma ögonblicksbild: svaret är alltid en
+committad förteckning, aldrig roten före en push och raderna efter den.
 
 - Svaret är `rot` (`{ namn, lank }` eller `null`), `orsak` (`manifest_saknas`
   eller `null`), `last_nar` (eller `null`), `antal` och grupperingen: `mappar[]` med Drive-raderna, en post

@@ -29,6 +29,8 @@
 // YTA och DOK står sist, och de förväntningar i (a) och (b) som mätte den äldre
 // regeln är omskrivna i samma bygge.
 import { readFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
+import type { PoolClient } from 'pg';
 import supertest from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ACTIONS, actionManifest } from '../src/actions/registry.js';
@@ -36,7 +38,7 @@ import { withTenantTransaction } from '../src/db/tx.js';
 import { harEgenKroppsgrans } from '../src/http/routes/actions.js';
 import {
   DOKUMENTFORTECKNING_KROPP_BYTES, DOKUMENTGRANS, familjenyckel, forteckningsschema, grupperaDokument,
-  skrivDokumentforteckning, type Dokumentrad,
+  lasDokumentforteckning, skrivDokumentforteckning, type Dokumentrad,
 } from '../src/services/uppdragDokument.js';
 import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js';
 import { importeraOchGodkann } from './uppdragImportHelper.js';
@@ -1379,4 +1381,188 @@ describe('KAT kategorin', () => {
     }
     expect((await las(projectId)).rot).toEqual({ namn: 'NVR-001 Fas 2', lank: ROTLANK });
   });
+});
+
+// ---------------------------------------------------------------------------
+// SAM — samtidighet (granskningens fynd, kriterium 4 och 6): två pushar till
+// samma projekt lämnar alltid EN pushs förteckning, och en läsning ser alltid
+// EN committad förteckning. Aldrig manifestets orsak ihop med en vanlig pushs
+// dokument, aldrig två pushars dokument under en rot, och aldrig en vanlig rot
+// ihop med manifestpushens tomma lista, som sidan hade kallat en tom mapp.
+//
+// Fallen räknar inte med hur många satser tjänsten har. Den ena transaktionen
+// pausas efter sin n:te sats, för n = 1, 2, … tills pausen inte längre kommer,
+// och vid pausen släpps den andra in tills den antingen har committat eller
+// väntar på ett lås som den pausade håller (`pg_blocking_pids`, samma mätning
+// som crm-event-provenance). Varje ställe där en READ COMMITTED-transaktion
+// kan få se en annans commit prövas alltså, för varje ordnat par av pushar.
+// ---------------------------------------------------------------------------
+
+/**
+ * Klienten tjänsten får: efter sin n:te sats kör den `mellan` och väntar in
+ * den. Har tjänsten färre än n satser kommer pausen aldrig. Tjänsten anropar
+ * bara `query`.
+ */
+function pausandeKlient(client: PoolClient, n: number, mellan: () => Promise<void>): PoolClient {
+  let satser = 0;
+  return {
+    query: async (text: string, values?: unknown[]) => {
+      const res = await client.query(text, values);
+      satser += 1;
+      if (satser === n) await mellan();
+      return res;
+    },
+  } as unknown as PoolClient;
+}
+
+/** Felet ett löfte slutade med, eller null. */
+const felet = (p: Promise<unknown>): Promise<unknown> => p.then(() => null, (e: unknown) => e);
+
+const pid = async (c: PoolClient): Promise<number> =>
+  (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+
+interface Inslappt {
+  /** Den andra transaktionen. Väntas in först när den pausade har committat. */
+  klar: Promise<unknown>;
+  /** Sant när den andra stod och väntade på ett lås som den pausade höll. */
+  vantade: boolean;
+}
+
+/**
+ * Släpper in `skriv` i en egen transaktion medan transaktionen `pausad` står
+ * still, och återvänder när den andra är klar eller väntar på `pausad` —
+ * längre än så kan den inte komma förrän den pausade committat.
+ */
+async function slappIn(pausad: number, skriv: (c: PoolClient) => Promise<unknown>): Promise<Inslappt> {
+  const lage = { pid: null as number | null, klar: false };
+  const klar = withTenantTransaction(user.userId, companyId, async (c) => {
+    lage.pid = await pid(c);
+    return skriv(c);
+  });
+  // Koppla hanteraren direkt, så ett fel i den andra inte blir ett osett avslag.
+  klar.then(() => { lage.klar = true; }, () => { lage.klar = true; });
+  const vantade = await withAdmin(async (admin) => {
+    const slut = Date.now() + 10_000;
+    while (Date.now() < slut) {
+      if (lage.klar) return false;
+      if (lage.pid !== null && (await admin.query<{ b: boolean }>(
+        'SELECT $1::int = ANY(pg_blocking_pids($2::int)) AS b', [pausad, lage.pid])).rows[0]!.b) return true;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error('den andra transaktionen blev varken klar eller väntade på den pausade');
+  });
+  return { klar, vantade };
+}
+
+/**
+ * Fyra pushar som var och en ersätter allt. B delar ett dokument med A (samma
+ * nyckel, annat namn) och C delar inget med någon, och båda har en egen rot:
+ * två vanliga pushar som krockar på en rad och två som aldrig ser varandra är
+ * två olika sammanflätningar, och en blandning syns i raderna och i roten.
+ */
+const PUSHARNA = {
+  M: (p: string): Record<string, unknown> => manifestpush(p),
+  A: (p: string): Record<string, unknown> => push(p, [dok('sam1', 'Avtal A.pdf'), dok('sam2', 'Bilaga A.pdf')]),
+  B: (p: string): Record<string, unknown> => ({
+    ...push(p, [dok('sam2', 'Bilaga B.pdf'), dok('sam3', 'Protokoll B.pdf')]),
+    rot: { namn: 'NVR-001 Fas 3', lank: `${ROTLANK}-fas-3` },
+  }),
+  C: (p: string): Record<string, unknown> => ({
+    ...push(p, [dok('sam4', 'Kalkyl C.xlsx')]),
+    rot: { namn: 'NVR-001 Fas 4', lank: `${ROTLANK}-fas-4` },
+  }),
+};
+type Pushnamn = keyof typeof PUSHARNA;
+const PUSHNAMNEN = Object.keys(PUSHARNA) as Pushnamn[];
+/** Varje ordnat par av två olika pushar. */
+const PARVIS: Array<[Pushnamn, Pushnamn]> =
+  PUSHNAMNEN.flatMap((a) => PUSHNAMNEN.filter((b) => b !== a).map((b): [Pushnamn, Pushnamn] => [a, b]));
+/** Förteckningen före en skrivning: delar sam1 med A och sam3 med B, så båda tar bort och skriver över rader. */
+const FORE = (p: string): Record<string, unknown> =>
+  push(p, [dok('sam1', 'Avtal 0.pdf'), dok('sam3', 'Protokoll 0.pdf')]);
+
+describe('SAM samtidighet', () => {
+  /** Varje pushs förteckning när den är ensam: det enda en läsning får se, och det enda två pushar får lämna. */
+  const facit = new Map<Pushnamn, unknown>();
+  /** Vilken pushs förteckning svaret är, eller null när det är en blandning. */
+  const vems = (svar: unknown): Pushnamn | null =>
+    PUSHNAMNEN.find((namn) => isDeepStrictEqual(facit.get(namn), svar)) ?? null;
+
+  beforeAll(async () => {
+    for (const namn of PUSHNAMNEN) {
+      const p = (await ok('create_project', { name: `SAM facit ${namn}` })).id as string;
+      await ok('skriv_dokumentforteckning', PUSHARNA[namn](p));
+      facit.set(namn, utanIdOchTid(await las(p)));
+    }
+    expect(PUSHNAMNEN.map((namn) => vems(facit.get(namn)))).toEqual(PUSHNAMNEN);
+  });
+
+  it('SAM a två pushar till samma projekt lämnar EN pushs förteckning, var den ena än pausas', async () => {
+    // Alla fall körs och varje fynd listas, så ett rött varv visar hela klassen
+    // och inte bara första fyndet. Ett fel i någon av pusharna är också ett fynd:
+    // två pushar som låser ut varandra (deadlock) har tappat en push.
+    const fynd: string[] = [];
+    let vantade = 0;
+    for (const forelage of ['tömt', 'förteckning'] as const) {
+      for (const [forst, andra] of PARVIS) {
+        for (let n = 1; ; n += 1) {
+          const fall = `${forelage}: ${forst} pausad efter sats ${String(n)}, ${andra} emellan`;
+          const p = (await ok('create_project', { name: `SAM a ${forst}${andra} ${String(n)}` })).id as string;
+          await ok('skriv_dokumentforteckning', FORE(p));
+          if (forelage === 'tömt') await tom(p);
+
+          const paus: { inslappt?: Inslappt } = {};
+          const forstaFel = await felet(withTenantTransaction(user.userId, companyId, async (c) => {
+            const pausad = await pid(c);
+            const klient = pausandeKlient(c, n, async () => {
+              paus.inslappt = await slappIn(pausad, (c2) => skrivDokumentforteckning(c2, companyId, PUSHARNA[andra](p)));
+            });
+            await skrivDokumentforteckning(klient, companyId, PUSHARNA[forst](p));
+          }));
+          if (paus.inslappt === undefined) {
+            expect(forstaFel, fall).toBeNull();
+            break;
+          }
+          const andraFel = await felet(paus.inslappt.klar);
+          if (paus.inslappt.vantade) vantade += 1;
+          for (const e of [forstaFel, andraFel]) if (e !== null) fynd.push(`${fall}: ${(e as Error).message}`);
+          const blev = vems(utanIdOchTid(await las(p)));
+          if (blev !== forst && blev !== andra) fynd.push(`${fall}: blandning`);
+        }
+      }
+    }
+    expect(fynd).toEqual([]);
+    // Fallen prövade verkligen samtidighet: minst en gång stod den andra och väntade på den pausade.
+    expect(vantade).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('SAM b en läsning ser EN committad förteckning, också när en push committar mellan dess satser', async () => {
+    const fynd: string[] = [];
+    let pausade = 0;
+    for (const [fore, efter] of PARVIS) {
+      for (let n = 1; ; n += 1) {
+        const fall = `${fore} läst, ${efter} committad efter läsningens sats ${String(n)}`;
+        const p = (await ok('create_project', { name: `SAM b ${fore}${efter} ${String(n)}` })).id as string;
+        await ok('skriv_dokumentforteckning', PUSHARNA[fore](p));
+
+        const paus: { inslappt?: Inslappt } = {};
+        const svar = await withTenantTransaction(user.userId, companyId, async (c) => {
+          const pausad = await pid(c);
+          const klient = pausandeKlient(c, n, async () => {
+            paus.inslappt = await slappIn(pausad, (c2) => skrivDokumentforteckning(c2, companyId, PUSHARNA[efter](p)));
+          });
+          return lasDokumentforteckning(klient, companyId, { project_id: p });
+        });
+        if (paus.inslappt === undefined) break;
+        await paus.inslappt.klar;
+        pausade += 1;
+        const blev = vems(utanIdOchTid(svar as unknown as Forteckningssvar));
+        if (blev !== fore && blev !== efter) fynd.push(`${fall}: blandning`);
+        // Pushen committade verkligen under läsningen: efteråt står den andras förteckning.
+        expect(vems(utanIdOchTid(await las(p))), fall).toBe(efter);
+      }
+    }
+    expect(fynd).toEqual([]);
+    expect(pausade).toBeGreaterThanOrEqual(PARVIS.length);
+  }, 120_000);
 });

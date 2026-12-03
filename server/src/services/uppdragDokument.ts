@@ -410,6 +410,22 @@ function kravLank(lank: string): void {
   }
 }
 
+/**
+ * En push i taget per projekt. Under READ COMMITTED ser varje sats bara det
+ * som redan committats, så två samtidiga pushar ser inte varandras rader: två
+ * vanliga pushar hade lämnat unionen av sina dokument under en av rötterna, och
+ * en manifestpush vars DELETE gått före en vanlig pushs commit hade lämnat
+ * orsaken ihop med den pushens dokument, som sidan visar. Med låset väntar den
+ * andra in den första och ersätter dess förteckning helt, så att det som står
+ * kvar alltid är EN pushs sanning. Transaktionslåset släpps vid COMMIT eller
+ * ROLLBACK; prefixet håller nyckeln skild från andra lås (samma form som
+ * `setVatBoxAccounts`).
+ */
+async function enPushITaget(client: PoolClient, companyId: string, projectId: string): Promise<void> {
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))',
+    [`uppdrag_dokumentforteckning:${companyId}:${projectId}`]);
+}
+
 export interface Forteckningskvitto {
   project_id: string;
   antal: number;
@@ -429,12 +445,16 @@ export interface Forteckningskvitto {
  *
  * `grans` är förvald till `DOKUMENTGRANS`; registret anropar utan den. Indatat
  * parsas före första SQL-satsen, så ett fällt anrop skriver ingenting.
+ *
+ * Funktionen är den enda skrivvägen till förteckningen, och den tar projektets
+ * lås före första mutationen, för BÅDA grenarna (`enPushITaget`).
  */
 export async function skrivDokumentforteckning(
   client: PoolClient, companyId: string, indata: unknown, grans = DOKUMENTGRANS,
 ): Promise<Forteckningskvitto> {
   const data = forteckningsschema(grans).parse(indata);
   await kravProjekt(client, companyId, data.project_id);
+  await enPushITaget(client, companyId, data.project_id);
   if (data.orsak !== undefined) return skrivOrsak(client, companyId, data.project_id, data.orsak);
 
   // Schemats superRefine kräver rot och dokument när orsak saknas.
@@ -566,6 +586,17 @@ interface Databasrad {
   last_nar: Date;
 }
 
+/** Rotradens kolumner, som läsningens sats bär på varje rad. NULL när rotraden saknas. */
+interface Rotkolumner {
+  rot_namn: string | null;
+  rot_lank: string | null;
+  rot_orsak: Dokumentorsak | null;
+  rot_last_nar: Date | null;
+}
+
+/** En rad ur läsningens sats: roten och ett dokument, eller bara roten (`id` NULL) när projektet saknar dokument. */
+type Lasrad = Rotkolumner & (Databasrad | { id: null });
+
 /**
  * Projektets förteckning, grupperad och sorterad — exakt det svar vyn ritar
  * (FR-23).
@@ -580,24 +611,28 @@ interface Databasrad {
 export async function lasDokumentforteckning(
   client: PoolClient, companyId: string, input: { project_id: string },
 ): Promise<Dokumentforteckning> {
-  await kravProjekt(client, companyId, input.project_id);
-
-  const rotrad = await client.query<{
-    namn: string | null; lank: string | null; orsak: Dokumentorsak | null; last_nar: Date;
-  }>(
-    `SELECT namn, lank, orsak, last_nar FROM uppdrag_dokumentrot
-      WHERE company_id = $1 AND project_id = $2`,
+  // EN sats, alltså EN ögonblicksbild. Under READ COMMITTED får varje sats sin
+  // egen, och en push som committade mellan två frågor hade gett roten före
+  // pushen och raderna efter den: manifestets orsak ihop med en vanlig pushs
+  // dokument, eller en vanlig rot ihop med manifestpushens tomma lista, som
+  // sidan hade kallat en tom mapp. Projektet är ankaret: utan rad finns det
+  // inte i bolaget (samma svar som `kravProjekt`), roten — eller NULL — står på
+  // varje rad, och ett projekt utan dokument ger en rad med `id` NULL.
+  const res = await client.query<Lasrad>(
+    `SELECT r.namn AS rot_namn, r.lank AS rot_lank, r.orsak AS rot_orsak, r.last_nar AS rot_last_nar,
+            d.id, d.kalla, d.extern_id, d.namn, d.mime, d.andrad, d.lank, d.sokvag, d.storlek, d.last_nar
+       FROM projects p
+       LEFT JOIN uppdrag_dokumentrot r ON r.company_id = p.company_id AND r.project_id = p.id
+       LEFT JOIN uppdrag_dokument d ON d.company_id = p.company_id AND d.project_id = p.id
+      WHERE p.id = $2 AND p.company_id = $1
+      ORDER BY d.kalla, d.sokvag, d.namn`,
     [companyId, input.project_id],
   );
-  const res = await client.query<Databasrad>(
-    `SELECT id, kalla, extern_id, namn, mime, andrad, lank, sokvag, storlek, last_nar
-       FROM uppdrag_dokument
-      WHERE company_id = $1 AND project_id = $2
-      ORDER BY kalla, sokvag, namn`,
-    [companyId, input.project_id],
-  );
+  const rot = res.rows[0];
+  if (rot === undefined) throw new NotFoundError('project');
+  const dokumentrader = res.rows.filter((r): r is Rotkolumner & Databasrad => r.id !== null);
 
-  const rader: Dokumentrad[] = res.rows.map((r) => ({
+  const rader: Dokumentrad[] = dokumentrader.map((r) => ({
     id: r.id,
     kalla: r.kalla,
     extern_id: r.extern_id,
@@ -608,19 +643,18 @@ export async function lasDokumentforteckning(
     sokvag: r.sokvag,
     storlek: r.storlek,
   }));
-  const rot = rotrad.rows[0];
   // Lästidpunkten kommer ur roten när den finns. Faller tillbaka på radernas
   // senaste läsning, så att en förteckning vars rot saknas ändå daterar sina tal
   // i stället för att påstå att ingenting lästs.
-  const radtider = res.rows.map((r) => r.last_nar.getTime());
-  const last_nar = rot
-    ? rot.last_nar.toISOString()
+  const radtider = dokumentrader.map((r) => r.last_nar.getTime());
+  const last_nar = rot.rot_last_nar !== null
+    ? rot.rot_last_nar.toISOString()
     : radtider.length > 0 ? new Date(Math.max(...radtider)).toISOString() : null;
 
   return {
     // En rotrad utan namn bär bara orsaken: det finns ingen mapp att öppna.
-    rot: rot && rot.namn !== null && rot.lank !== null ? { namn: rot.namn, lank: rot.lank } : null,
-    orsak: rot?.orsak ?? null,
+    rot: rot.rot_namn !== null && rot.rot_lank !== null ? { namn: rot.rot_namn, lank: rot.rot_lank } : null,
+    orsak: rot.rot_orsak,
     last_nar,
     antal: rader.length,
     ...grupperaDokument(rader),
