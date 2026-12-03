@@ -34,7 +34,7 @@ const OrgRollSchema = z.enum(ORG_ROLLER);
 const ContractRoleInputSchema = z.object({
   person_id: UuidSchema, contract_id: UuidSchema, role: z.enum(CONTRACT_ROLES),
 }).strict();
-import { createCustomer, createSupplier, getCustomer, getSupplier, listCustomers, listSuppliers, updateCustomer, updateSupplier } from '../services/parties.js';
+import { createCustomer, createSupplier, getCustomer, getSupplier, listCustomers, listSuppliers, updateCustomer, updateSupplier, updateSupplierPaymentDetails } from '../services/parties.js';
 import { createInvoice, bookInvoice, getInvoice, listInvoices, recordInvoicePayment } from '../services/invoices.js';
 import { bookReceipt, createReceipt, listReceipts } from '../services/receipts.js';
 import {
@@ -1313,7 +1313,7 @@ export const ACTIONS: readonly ActionDef<never>[] = [
       }),
     handler: (ctx, i) => {
       const { supplier_id, ...falt } = i as Record<string, unknown> & { supplier_id: string };
-      return updateSupplier(ctx.client, ctx.companyId, ctx.userId, supplier_id, falt);
+      return updateSupplierPaymentDetails(ctx.client, ctx.companyId, ctx.userId, supplier_id, falt);
     },
   }),
   def({

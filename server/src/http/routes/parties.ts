@@ -31,7 +31,16 @@ const SupplierCreate = z.object({
   bankgiro: safeText(20).optional(),
   plusgiro: safeText(20).optional(),
 }).strict();
-const SupplierUpdate = SupplierCreate.partial().extend({ is_active: z.boolean().optional() }).strict();
+// bankgiro och plusgiro saknas med flit, och `.strict()` gör utelämnandet till
+// en spärr (400): betalningsmottagaren ändras bara genom den känsliga
+// update_supplier_payment_details (FR-43, AD-1).
+const SupplierUpdate = z.object({
+  name: safeText(200).optional(),
+  org_number: safeText(20).optional(),
+  email: safeText(254).optional(),
+  phone: safeText(50).optional(),
+  is_active: z.boolean().optional(),
+}).strict();
 
 const ArticleCreate = z.object({
   article_number: safeText(50),

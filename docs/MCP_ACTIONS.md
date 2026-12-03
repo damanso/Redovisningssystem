@@ -40,6 +40,8 @@ En MCP-server ansluter med ett **agent-token** (se nedan) och mappar
 `tools/list` → manifestet och `tools/call` → action-anropet. Känsliga verktyg
 returnerar `202 pending_approval` — de körs aldrig förrän en människa godkänt.
 
+`PATCH /api/companies/:companyId/suppliers/:id` tar inte `bankgiro` eller `plusgiro`; se «Grundregistren och betalningsmottagaren» nedan.
+
 ## Förtroendegräns: människa vs agent
 
 - **Agent-token** (`actor: 'agent'`) mintas av en ägare
@@ -49,6 +51,34 @@ returnerar `202 pending_approval` — de körs aldrig förrän en människa godk
 
 Detta är människa-i-loopen: en AI (Cowork/Hermes) kan föreslå och begära, men en
 människa måste godkänna allt som flyttar pengar eller låser en period.
+
+## Grundregistren och betalningsmottagaren (Story 1.4, FR-43)
+
+Leverantörens betalningsmottagare (bankgiro och plusgiro) ändras bara genom `update_supplier_payment_details`, som köas för en människas godkännande.
+
+- **Grundregistren** (kunder, leverantörer och artiklar) skapas, rättas och
+  inaktiveras med `is_active: false`. Standardlistningen visar de aktiva, och
+  `include_inactive` visar alla: `?include_inactive=true` på
+  `GET /api/companies/:companyId/customers`, `/suppliers` och `/articles`, och
+  `include_inactive: true` till `list_customers` och `list_suppliers`.
+- `create_customer`, `create_supplier`, `update_customer` och `update_supplier`
+  är `write`; `list_customers` och `list_suppliers` är `read`. Artiklar har
+  ingen åtgärd och nås över REST.
+- `update_supplier` och `PATCH /api/companies/:companyId/suppliers/:id`
+  avvisar `bankgiro` och `plusgiro` med 400 `validation_error` innan något
+  skrivs. En ny leverantör får ha bankgiro och plusgiro (`create_supplier`,
+  `POST /api/companies/:companyId/suppliers`): den har ingen betalström att
+  styra om.
+- `update_supplier_payment_details` är `sensitive`: anropet ger 202
+  `pending_approval` för både agent och människa, och ändringen verkställs
+  först när en människa godkänt. Godkännandet skriver auditraden
+  `supplier.payment_details_updated` i samma transaktion som
+  `action.approved_executed`. Raden bär vilka fält som ändrats (`fields`),
+  aldrig värdena: auditloggen är append-only, och GDPR-raderingen nollar
+  fälten på leverantören. Det nya värdet står i förslagets indata i Att göra.
+- **Vyn:** "Begär ändring" på leverantörskortet köar samma åtgärd och leder
+  till Att göra. Ett fel i begäran visas som notis på kortet, liksom fel vid
+  rättning och Aktivera/Inaktivera på kund- och leverantörskortet.
 
 ## Prompt-injection-skydd (plan §4)
 

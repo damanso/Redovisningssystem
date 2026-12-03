@@ -153,6 +153,44 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-03 (Story 1.4 (redovisning), FR-43):**
+  - **Ändrat:** betalningsmottagaren på en befintlig leverantör har en enda
+    skrivare, `updateSupplierPaymentDetails`, bakom den känsliga
+    `update_supplier_payment_details`. Vanlig rättning saknar betalningsfälten
+    i tjänstens tillåtelselista; REST-schemat avvisar dem med 400
+    `validation_error`. Godkännandet låser leverantören och skriver
+    `supplier.payment_details_updated` med endast fältnamnen i samma
+    transaktion som ändringen. Importprovet bevakar http-lagret.
+    Vyns ogiltiga betalningsbegäran leder till felnotisen på kortet;
+    ett köat förslag leder fortsatt till Att göra. MCP_ACTIONS beskriver
+    grundregistrens livscykel och REST-spärren. CRM-kontraktet ändras inte.
+  - **Prov:** P1.1–P1.4, B1.1–B1.2, R2.1–R2.5, G3.1–G3.5,
+    T3.1–T3.3, V4.1–V4.5 och D5.1–D5.2 i
+    `server/test/party-update.test.ts`, samt VK1.4 i
+    `server/test/vy-kansliga-knappar.test.ts`. Dokumentproven har
+    planterade fel; tenant-, agent-, audit- och vyfallen använder riktig DB.
+    Uppgift 1–4 och deras tidigare röd–grön-loggar fanns i arbetskopian
+    vid fortsättningen. Uppgift 5:s röd-fas försöktes med dokumenttillägget
+    borttaget före återställningen; inga andra dokumentdelar ändrades.
+  - **Körning i fortsättningen:** `npm run typecheck` exit 0 före och efter
+    dokumentprovets röd-fas. `npm test` och riktade körningar före/efter
+    dokumentändringen: inte kört — `Error: connect EPERM 127.0.0.1:5433 -
+    Local (undefined:undefined)`, exit 1 före testfallen. Vitest skriver
+    också `No test files found, exiting with code 1`. Inget beteendeprov
+    påstås vara grönt i denna fortsättning; kedjan kör hela sviten enligt
+    uppdragets databasundantag. Slutgrind: `npm run typecheck` exit 0,
+    `npm run build` (`tsc`) exit 0, `git diff --check` exit 0.
+    Hela `npm test` stoppas på samma `connect EPERM`, exit 1 före fallen.
+  - **Formspråk:** befintliga paneler, fält och felnotisen används med
+    Public Sans/IBM Plex Mono och husets färg- och fokustokens, så läsordning,
+    etiketter och tangentbordsfokus följer samma kort. Tomma och laddade
+    lägen serverrenderas som förut. Ingen webbläsarkontroll körd och inga
+    tjänster startade.
+  - **Utanför repot:** enligt berättelsens baslinje står adresskontraktet,
+    bmadglidning och rollpassen_fr47 RÖDA, continuityvakt KUNDE_INTE.
+    Dessa har inte körts här; inga nya rutter tillkommer. Driftsättning
+    och hälsokontroll görs av kedjan efter godkänd code-review.
+
 - **2026-12-02 (Story 2.1, omtag efter code-review, FR-23):**
   - **Ändrat:** båda granskningspunkternas UUID-/låsklass åtgärdad i
     `server/src/services/payroll.ts`. Bolags- och verifikat-id får databasens
