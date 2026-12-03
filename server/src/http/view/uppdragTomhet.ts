@@ -46,6 +46,7 @@ export const VERIFIERAT_TOMT_ID = [
 export const OFULLSTANDIGT_ID = [
   'register_inlasning_misslyckad', 'scopelinje_ej_inlast', 'troskel_ej_svept', 'dokumenten_aldrig_last',
   'kontraktet_parter_ej_inlast', 'bedomning_kostnader_olast', 'kontraktet_utkastfragor_ej_lasta',
+  'dokumenten_manifest_saknas',
 ] as const;
 
 /** Något saknas i underlaget: ett avtal, ett tak, ett datum. */

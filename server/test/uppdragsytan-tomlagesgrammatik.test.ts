@@ -284,6 +284,7 @@ const PROVETS_VERIFIERAT_TOMT = [
 const PROVETS_OFULLSTANDIGT = [
   'register_inlasning_misslyckad', 'scopelinje_ej_inlast', 'troskel_ej_svept', 'dokumenten_aldrig_last',
   'kontraktet_parter_ej_inlast', 'bedomning_kostnader_olast', 'kontraktet_utkastfragor_ej_lasta',
+  'dokumenten_manifest_saknas',
 ] as const;
 const PROVETS_SAKNAS = [
   'inget_avtal', 'ram_saknas', 'register_ej_fryst', 'scopelinje_utkast', 'matt_inga', 'planen_inga_datum',
@@ -316,16 +317,16 @@ function ritaId(id: string, form: Tomlagesform = 'sida', mening = 'M.', senast: 
 // ---------------------------------------------------------------------------
 
 describe('TG1 ritaren och listan (ren)', () => {
-  it('TG1 a provets tre listor är dörrarnas listor, och TOMLAGEN bär 42 id med slaget ur provets lista', () => {
+  it('TG1 a provets tre listor är dörrarnas listor, och TOMLAGEN bär 43 id med slaget ur provets lista', () => {
     expect(PROVETS_VERIFIERAT_TOMT).toHaveLength(21);
-    expect(PROVETS_OFULLSTANDIGT).toHaveLength(7);
+    expect(PROVETS_OFULLSTANDIGT).toHaveLength(8);
     expect(PROVETS_SAKNAS).toHaveLength(14);
     expect(new Set(VERIFIERAT_TOMT_ID)).toEqual(new Set(PROVETS_VERIFIERAT_TOMT));
     expect(new Set(OFULLSTANDIGT_ID)).toEqual(new Set(PROVETS_OFULLSTANDIGT));
     expect(new Set(SAKNAS_ID)).toEqual(new Set(PROVETS_SAKNAS));
     expect([...TOMHETSSLAG]).toEqual(['verifierat_tomt', 'ofullstandigt', 'saknas']);
     const nycklar = Object.keys(TOMLAGEN);
-    expect(nycklar).toHaveLength(42);
+    expect(nycklar).toHaveLength(43);
     for (const id of nycklar) {
       expect(TOMLAGEN[id as keyof typeof TOMLAGEN], id).toBe(PROVETS_SLAG[id]);
     }
@@ -891,6 +892,8 @@ describe('TG8 källtextregeln', () => {
     fallen.add('kontraktet_utkast_inga_fragor');
     fallen.add('kontraktet_utkastfragor_ej_lasta');
     fallen.add('kontraktet_ingen_version');
+    // Story 9.2:s MS c prövar manifestorsaken med båda cachelägena.
+    fallen.add('dokumenten_manifest_saknas');
     expect([...fallen].sort()).toEqual(Object.keys(TOMLAGEN).sort());
   });
 

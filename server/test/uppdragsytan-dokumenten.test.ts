@@ -34,7 +34,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock }
 import { ACTIONS, actionManifest } from '../src/actions/registry.js';
 import {
   familjenyckel, grupperaDokument, type Dokumentrad,
+  DOKUMENTGRANS, DOKUMENTFORTECKNING_KROPP_BYTES, forteckningsschema, skrivDokumentforteckning,
+  lasDokumentforteckning,
 } from '../src/services/uppdragDokument.js';
+import { harEgenKroppsgrans } from '../src/http/routes/actions.js';
+import { withTenantTransaction } from '../src/db/tx.js';
 import { LEVERANSKONTRAKT_NVR001 } from './fixtures/leveranskontrakt-nvr-001.js';
 import { importeraOchGodkann } from './uppdragImportHelper.js';
 import { api, app, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
@@ -90,6 +94,7 @@ interface Familjsvar {
   tidigare: { namn: string }[];
 }
 interface Forteckningssvar {
+  orsak: 'manifest_saknas' | null;
   rot: { namn: string; lank: string } | null;
   last_nar: string | null;
   antal: number;
@@ -1063,4 +1068,341 @@ describe('DOK dokumentationen', () => {
     expect(begransarDatumregeln(avsnitt.replace(/\s+/g, ' ')
       .replace('SIST inom samma', 'SIST\n    inom samma'))).toBe(true);
   });
+
+  it('DOK c kontraktet anger den namngivna gränsen och manifestorsaken', async () => {
+    const beskriverMottagaren = (avsnitt: string): boolean => {
+      const text = avsnitt.replace(/\s+/g, ' ');
+      return text.includes('DOKUMENTGRANS') && text.includes(`${DOKUMENTGRANS} rader`)
+        && text.includes('orsak') && text.includes('manifest saknas — förteckningen räknas inte om')
+        && !text.includes('högst 5 000 rader') && !text.includes('fler än 5 000 rader');
+    };
+    const avsnitt = await forteckningsavsnittet();
+    expect(beskriverMottagaren(avsnitt)).toBe(true);
+    expect(beskriverMottagaren(`${avsnitt}\n- dokument[] — högst 5 000 rader.`)).toBe(false);
+    const status = await readFile(new URL('../../docs/STATUS.md', import.meta.url), 'utf8');
+    expect(status.slice(status.indexOf('## Sessionslogg')).split('\n').some((r) =>
+      r.includes('9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt'))).toBe(true);
+  });
+
+});
+
+
+// Story 9.2: gränsen fäller hela anropet innan någon SQL skriver.
+describe('GR gränsen', () => {
+  it('GR a gränsen är namngiven och schemat fäller i stället för att klippa', () => {
+    expect(Number.isInteger(DOKUMENTGRANS)).toBe(true);
+    expect(DOKUMENTGRANS).toBeGreaterThan(5000);
+    const lista = Array.from({ length: 5001 }, (_, i) => dok(`gr-${i}`, `Handling ${i}.pdf`));
+    const projectId = '00000000-0000-4000-8000-000000000001';
+    expect(forteckningsschema(5000).safeParse(push(projectId, lista.slice(0, 5000))).success).toBe(true);
+    expect(forteckningsschema(5000).safeParse(push(projectId, lista)).success).toBe(false);
+    const schema = ACTIONS.find((a) => a.name === 'skriv_dokumentforteckning')!.inputSchema;
+    expect(schema.safeParse(push(projectId,
+      Array.from({ length: DOKUMENTGRANS + 1 }, (_, i) => dok(`gr-${i}`, `Handling ${i}.pdf`)))).success).toBe(false);
+  });
+
+  it('GR b en push över provets gräns lämnar rader och lässvar orörda', async () => {
+    const projectId = (await ok('create_project', { name: 'GR b orörd förteckning' })).id as string;
+    await ok('skriv_dokumentforteckning', push(projectId, FORTECKNINGEN.slice(0, 2)));
+    const fore = { rader: await rader(projectId), svar: await las(projectId) };
+    const lista = Array.from({ length: 5001 }, (_, i) => dok(`gr-${i}`, `Handling ${i}.pdf`));
+    await expect(withTenantTransaction(user.userId, companyId, (c) =>
+      skrivDokumentforteckning(c, companyId, push(projectId, lista), 5000)))
+      .rejects.toMatchObject({ name: 'ZodError' });
+    expect({ rader: await rader(projectId), svar: await las(projectId) }).toEqual(fore);
+  }, 120_000);
+
+  it('GR c agentens realistiska 5001 rader över 1 MB tas emot och visas hela', async () => {
+    const projectId = (await ok('create_project', { name: 'GR c stor förteckning' })).id as string;
+    const lista = Array.from({ length: 5001 }, (_, i) => {
+      const id = `drive${String(i).padStart(28, '0')}`;
+      return dok(id, `Underlag ${i}.docx`, {
+        mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        andrad: '2026-12-03T08:30:00Z', sokvag: 'Underlag/Projektets dokument', storlek: 123456,
+        lank: `https://drive.google.com/file/d/${id}/view?usp=drivesdk`,
+      });
+    });
+    expect(lista.every((r) => r.extern_id.length === 33)).toBe(true);
+    const kropp = push(projectId, lista);
+    expect(Buffer.byteLength(JSON.stringify(kropp))).toBeGreaterThan(1_048_576);
+    expect(Buffer.byteLength(JSON.stringify(kropp))).toBeLessThan(DOKUMENTFORTECKNING_KROPP_BYTES);
+    const res = await act('skriv_dokumentforteckning', kropp, agent());
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.result).toMatchObject({ antal: 5001 });
+    expect((await las(projectId)).antal).toBe(5001);
+    const html = innehall(await sida(dokumentvag(projectId)));
+    expect(html).toContain('5001 dokument i 1 mapp');
+    expect(html.match(/\/file\/d\//g) ?? []).toHaveLength(5001);
+  }, 120_000);
+
+  it('GR d tillåtelselistan är sluten och stora kroppar tolkas först efter inloggning', async () => {
+    expect(DOKUMENTFORTECKNING_KROPP_BYTES).toBe(DOKUMENTGRANS * 1024 + 16 * 1024);
+    for (const namn of ['attach_document', 'skriv_dokumentforteckning']) {
+      const path = `${co()}/actions/${namn}`;
+      expect(harEgenKroppsgrans('POST', path)).toBe(true);
+      expect(harEgenKroppsgrans('POST', `${path}/`)).toBe(true);
+      for (const [method, vag] of [
+        ['GET', path], ['POST', `${path}/extra`], ['POST', `${path}s`],
+        ['POST', `${co()}/actions/${namn.toUpperCase()}`],
+      ]) expect(harEgenKroppsgrans(method!, vag!), `${method} ${vag}`).toBe(false);
+    }
+    for (const namn of ['las_dokumentforteckning', 'constructor', '__proto__']) {
+      expect(harEgenKroppsgrans('POST', `${co()}/actions/${namn}`)).toBe(false);
+    }
+    const res = await api.post(`${co()}/actions/skriv_dokumentforteckning`)
+      .send({ x: 'a'.repeat(2_097_152) });
+    expect(res.status, JSON.stringify(res.body)).toBe(401);
+  });
+
+});
+
+
+// Story 9.2: CACHE kan tömmas och nästa push återskapar svaret.
+describe('TOM tömda tabeller', () => {
+  it('TOM a tömning visas med källa och nästa push återställer innehållet', async () => {
+    const projectId = (await ok('create_project', { name: 'TOM a omräkning' })).id as string;
+    await ok('skriv_dokumentforteckning', push(projectId));
+    const fore = await las(projectId);
+    await withAdmin(async (c) => {
+      await c.query('DELETE FROM uppdrag_dokument WHERE company_id=$1 AND project_id=$2', [companyId, projectId]);
+      await c.query('DELETE FROM uppdrag_dokumentrot WHERE company_id=$1 AND project_id=$2', [companyId, projectId]);
+    });
+    const html = innehall(await sida(dokumentvag(projectId)));
+    expect(html).toContain('data-tomlage="dokumenten_aldrig_last"');
+    expect(html).toContain('Källa: Drive · senast läst aldrig');
+    expect(await las(projectId)).toMatchObject({ rot: null, antal: 0, last_nar: null, orsak: null });
+    await ok('skriv_dokumentforteckning', push(projectId));
+    const innehallsdata = (v: unknown) => JSON.parse(JSON.stringify(v,
+      (key, value: unknown) => key === 'id' || key === 'last_nar' ? undefined : value)) as unknown;
+    expect(innehallsdata(await las(projectId))).toEqual(innehallsdata(fore));
+  });
+});
+
+/** MS a:s två uppdrag används igen av MS c och MS d. */
+const manifestProjekt: string[] = [];
+
+describe('MS manifest saknas', () => {
+  it('MS a orsaken ersätter både en befintlig och en tömd förteckning', async () => {
+    for (const tomd of [false, true]) {
+      const projectId = (await ok('create_project', { name: `MS a ${tomd ? 'tömd' : 'befintlig'}` })).id as string;
+      manifestProjekt.push(projectId);
+      await ok('skriv_dokumentforteckning', push(projectId, FORTECKNINGEN.slice(0, 2)));
+      if (tomd) await withAdmin(async (c) => {
+        await c.query('DELETE FROM uppdrag_dokument WHERE company_id=$1 AND project_id=$2', [companyId, projectId]);
+        await c.query('DELETE FROM uppdrag_dokumentrot WHERE company_id=$1 AND project_id=$2', [companyId, projectId]);
+      });
+      const res = await act('skriv_dokumentforteckning', { project_id: projectId, orsak: 'manifest_saknas' }, agent());
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body.result).toMatchObject({ project_id: projectId, antal: 0, borttagna: tomd ? 0 : 2 });
+      const f = await las(projectId);
+      expect(f).toMatchObject({ orsak: 'manifest_saknas', rot: null, antal: 0, mappar: [], valv: [] });
+      expect(typeof f.last_nar).toBe('string');
+      expect(Number.isNaN(Date.parse(f.last_nar!))).toBe(false);
+      expect(await rader(projectId)).toEqual([]);
+    }
+  });
+
+  it('MS b blandade och okända orsaksformer skriver ingenting', async () => {
+    const projectId = (await ok('create_project', { name: 'MS b ogiltiga former' })).id as string;
+    await ok('skriv_dokumentforteckning', push(projectId, FORTECKNINGEN.slice(0, 2)));
+    const fore = { rader: await rader(projectId), svar: await las(projectId) };
+    for (const kropp of [
+      { project_id: projectId, orsak: 'manifest_saknas', rot: { namn: 'Rot', lank: ROTLANK } },
+      { project_id: projectId, orsak: 'manifest_saknas', dokument: [] },
+      { project_id: projectId, orsak: 'annat' },
+      { project_id: projectId },
+    ]) {
+      const res = await act('skriv_dokumentforteckning', kropp, agent());
+      expect(res.status, JSON.stringify(res.body)).toBe(400);
+      expect(res.body.error).toBe('validation_error');
+      expect({ rader: await rader(projectId), svar: await las(projectId) }).toEqual(fore);
+    }
+  });
+
+  it('MS c båda orsaksfallen visar eget tomläge med valvets färskhet', async () => {
+    expect(manifestProjekt).toHaveLength(2);
+    for (const projectId of manifestProjekt) {
+      const html = innehall(await sida(dokumentvag(projectId)));
+      expect(html).toContain('data-tomlage="dokumenten_manifest_saknas"');
+      expect(html).toContain('data-tomhet="ofullstandigt"');
+      expect(html).toContain('manifest saknas — förteckningen räknas inte om');
+      expect(html).toContain('Källa: valvet · senast läst');
+      expect(html).not.toContain('aldrig');
+      expect(html).toContain('Manifest saknas');
+      expect(html).not.toContain('läst ur Drive');
+      expect(html).not.toContain('Öppna mappen i Drive');
+      expect(html).toContain(`href="/app/c/${companyId}/projects/${projectId}/kontraktet">Kontraktet</a>`);
+    }
+  });
+
+  it('MS d en vanlig push tar bort orsaken och återställer roten och raderna', async () => {
+    expect(manifestProjekt).toHaveLength(2);
+    const projectId = manifestProjekt[0]!;
+    await ok('skriv_dokumentforteckning', push(projectId));
+    expect(await las(projectId)).toMatchObject({
+      orsak: null, rot: { namn: 'NVR-001 Fas 2', lank: ROTLANK }, antal: FORTECKNINGEN.length,
+    });
+    expect(await rader(projectId)).toHaveLength(FORTECKNINGEN.length);
+  });
+});
+
+describe('KAT kategorin', () => {
+  it('KAT a bara de två CACHE-tabellerna bär dokumenten och CHECK binder orsaken till en saknad rot', async () => {
+    const tabeller = await withAdmin(async (c) => (await c.query<{ namn: string; kommentar: string }>(
+      `SELECT relname AS namn, obj_description(oid, 'pg_class') AS kommentar FROM pg_class
+        WHERE relnamespace='public'::regnamespace AND relkind='r' AND relname LIKE 'uppdrag_dokument%'
+        ORDER BY relname`,
+    )).rows);
+    expect(tabeller.map((r) => r.namn)).toEqual(['uppdrag_dokument', 'uppdrag_dokumentrot']);
+    for (const t of tabeller) expect(t.kommentar).toMatch(/^Kategori: CACHE\./);
+    const kolumner = await withAdmin(async (c) => (await c.query<{ column_name: string }>(
+      "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='uppdrag_dokumentrot'",
+    )).rows.map((r) => r.column_name));
+    expect(kolumner).toContain('orsak');
+    const projectId = (await ok('create_project', { name: 'KAT a rotradens CHECK' })).id as string;
+    await ok('skriv_dokumentforteckning', push(projectId));
+    await expect(withAdmin((c) => c.query(
+      "UPDATE uppdrag_dokumentrot SET orsak='manifest_saknas' WHERE company_id=$1 AND project_id=$2",
+      [companyId, projectId],
+    ))).rejects.toMatchObject({ code: '23514', constraint: 'uppdrag_dokumentrot_orsak_ck' });
+  });
+});
+
+// Story 9.2, AI-Review 1/3: ersättning gäller också samtidiga pushar.
+// A har skrivit men inte committat när B startar. Databasens låsväntan är
+// barriären, aldrig en gissad paus. B ska vänta före varje cachemutation,
+// även utan rotrad. Alla transaktioner släpps och inväntas också vid provfel.
+describe('SAM samtidiga ersättningar', () => {
+  const former = ['vanlig', 'manifest'] as const;
+  for (const befintlig of [false, true]) {
+    for (const forsta of former) for (const andra of former) {
+      for (const delad of forsta === 'vanlig' && andra === 'vanlig' ? [false, true] : [false]) {
+        it(`SAM a ${befintlig ? 'befintlig' : 'tom'} cache, ${forsta} → ${andra}, ${delad ? 'delade' : 'skilda'} nycklar`, async () => {
+          const projectId = (await ok('create_project', { name: 'SAM samtidig ersättning' })).id as string;
+          if (befintlig) await ok('skriv_dokumentforteckning', push(projectId));
+          const aRader = [dok('a', 'Första.pdf'), dok('v', 'Första.md', { kalla: 'valv' })];
+          const bRader = [dok(delad ? 'a' : 'b', 'Andra.pdf'), dok('w', 'Andra.md', { kalla: 'valv' })];
+          const kropp = (form: typeof former[number], lista: Push[], namn: string) => form === 'manifest'
+            ? { project_id: projectId, orsak: 'manifest_saknas' }
+            : { ...push(projectId, lista), rot: { namn, lank: ROTLANK } };
+          let aRedo!: () => void;
+          let slapp!: () => void;
+          let bRedo!: () => void;
+          const skriven = new Promise<void>((r) => { aRedo = r; });
+          const fortsatt = new Promise<void>((r) => { slapp = r; });
+          const startad = new Promise<void>((r) => { bRedo = r; });
+          // Fånga felen direkt så ett fel aldrig lämnar ett ohanterat löfte.
+          const fel = <T>(p: Promise<T>) => p.then(() => null, (e: unknown) => e);
+          const a = fel(withTenantTransaction(user.userId, companyId, async (c) => {
+            try { await skrivDokumentforteckning(c, companyId, kropp(forsta, aRader, 'Första roten')); }
+            finally { aRedo(); }
+            await fortsatt;
+          }));
+          await skriven;
+          let pid = 0;
+          let avgjord = false;
+          const b = fel(withTenantTransaction(user.userId, companyId, async (c) => {
+            try { pid = (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid; }
+            finally { bRedo(); }
+            await skrivDokumentforteckning(c, companyId, kropp(andra, bRader, 'Andra roten'));
+          })).then((e) => { avgjord = true; return e; });
+          let vantandeSats = '';
+          let utfall: unknown[] = [];
+          try {
+            await startad;
+            await withAdmin(async (c) => {
+              const slut = Date.now() + 5000;
+              while (!avgjord && Date.now() < slut) {
+                const r = await c.query<{ query: string }>(
+                  `SELECT query FROM pg_stat_activity
+                    WHERE datname=current_database() AND pid=$1 AND cardinality(pg_blocking_pids(pid))>0`, [pid],
+                );
+                if (r.rows[0]) { vantandeSats = r.rows[0].query; break; }
+                await new Promise((r) => setTimeout(r, 10));
+              }
+            });
+          } finally {
+            slapp();
+            utfall = await Promise.all([a, b]);
+          }
+          expect(utfall).toEqual([null, null]);
+          // Ett lås först i rotens upsert är för sent: osynliga dokument kan
+          // redan ha undgått B:s DELETE. Föräldern finns även i tom cache.
+          expect(vantandeSats, 'B måste vänta på projektet före första cachemutation').toMatch(/FROM projects\b/i);
+          const svar = await las(projectId);
+          expect(svar).toMatchObject(andra === 'manifest'
+            ? { orsak: 'manifest_saknas', rot: null, antal: 0, mappar: [], valv: [] }
+            : { orsak: null, rot: { namn: 'Andra roten', lank: ROTLANK }, antal: bRader.length });
+          expect(await rader(projectId)).toEqual(andra === 'manifest' ? [] : bRader.map((r) => ({
+            namn: r.namn, kalla: r.kalla, sokvag: '',
+          })));
+          const html = innehall(await sida(dokumentvag(projectId)));
+          if (andra === 'manifest') {
+            expect(html).toContain('data-tomlage="dokumenten_manifest_saknas"');
+            expect(html).not.toContain('/file/d/');
+          } else {
+            expect(html).not.toContain('data-tomlage="dokumenten_manifest_saknas"');
+            for (const r of bRader) expect(html).toContain(r.namn);
+            expect(html).not.toContain('Första.pdf');
+          }
+        });
+      }
+    }
+  }
+});
+
+// AI-Review 2/4: en verklig push committar direkt efter den första cache-
+// läsningen, innan tjänsten får dess svar. Inga databasresultat ersätts: spionen
+// vidarebefordrar varje fråga till Postgres. Två SELECT ger ett blandat svar;
+// en gemensam snapshot ger hela det gamla svaret och nästa läsning det nya.
+describe('SAM läsningen ser en hel förteckning', () => {
+  for (const [fran, till] of [
+    ['dokument', 'manifest'], ['manifest', 'dokument'], ['dokument', 'andra_dokument'],
+    ['olast', 'dokument'], ['utan_rot', 'manifest'],
+  ] as const) {
+    it(`SAM b ${fran} → ${till} committar vid läsgränsen utan att blanda rot och dokument`, async () => {
+      const projectId = (await ok('create_project', { name: `SAM snapshot ${fran}` })).id as string;
+      const manifest = { project_id: projectId, orsak: 'manifest_saknas' };
+      if (fran !== 'olast') await ok('skriv_dokumentforteckning', fran === 'manifest'
+        ? manifest : push(projectId));
+      if (fran === 'utan_rot') await withAdmin((c) => c.query(
+        'DELETE FROM uppdrag_dokumentrot WHERE company_id=$1 AND project_id=$2', [companyId, projectId],
+      ));
+      const fore = await las(projectId);
+      const nyaRader = [dok('ny-drive', 'Ny handling.pdf'), dok('ny-valv', 'Ny handling.md', { kalla: 'valv' })];
+      const nyPush = till === 'manifest' ? manifest
+        : { ...push(projectId, nyaRader), rot: { namn: 'Ny rot', lank: ROTLANK } };
+      let pushad = false;
+      const underLasningen = await withTenantTransaction(user.userId, companyId, async (c) => {
+        const query = c.query.bind(c);
+        const spion = vi.spyOn(c, 'query').mockImplementation((async (sql: string, values?: unknown[]) => {
+          const res = await query(sql, values);
+          if (!pushad && /\bFROM\s+uppdrag_dokument(?:rot)?\b/i.test(sql)) {
+            pushad = true;
+            await withTenantTransaction(user.userId, companyId, (skrivare) =>
+              skrivDokumentforteckning(skrivare, companyId, nyPush));
+          }
+          return res;
+        }) as typeof c.query);
+        try { return await lasDokumentforteckning(c, companyId, { project_id: projectId }); }
+        finally { spion.mockRestore(); }
+      });
+      expect(pushad, 'provet måste faktiskt committa mellan läsningen och svaret').toBe(true);
+      expect(underLasningen).toEqual(fore);
+      const efter = await las(projectId);
+      expect(efter).toMatchObject(till === 'manifest'
+        ? { orsak: 'manifest_saknas', rot: null, antal: 0, mappar: [], valv: [] }
+        : { orsak: null, rot: { namn: 'Ny rot', lank: ROTLANK }, antal: nyaRader.length });
+      expect(efter).not.toEqual(fore);
+      const html = innehall(await sida(dokumentvag(projectId)));
+      if (till === 'manifest') {
+        expect(html).toContain('data-tomlage="dokumenten_manifest_saknas"');
+        expect(html).not.toContain('Mappen är tom i Drive');
+        expect(html).not.toContain('/file/d/');
+      } else {
+        expect(html).not.toContain('data-tomlage="dokumenten_manifest_saknas"');
+        for (const r of nyaRader) expect(html).toContain(r.namn);
+      }
+    });
+  }
 });

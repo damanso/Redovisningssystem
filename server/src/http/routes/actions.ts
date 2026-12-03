@@ -11,6 +11,7 @@ import { aiOcrReceipt } from '../../services/aiOcr.js';
 import { checkApprovalDependency } from '../../actions/dependencies.js';
 import { listApprovals } from '../../services/approvals.js';
 import { ATTACH_DOCUMENT_BODY_LIMIT_BYTES } from '../../services/documents.js';
+import { DOKUMENTFORTECKNING_KROPP_BYTES } from '../../services/uppdragDokument.js';
 import { getActor, getUserId, isReadOnly } from '../middleware/authenticate.js';
 
 const ID = z.string().uuid();
@@ -30,19 +31,33 @@ export function isAttachDocumentRequest(method: string, path: string): boolean {
   return method === 'POST' && ATTACH_DOCUMENT_PATH.test(path);
 }
 
-const ATTACH_DOCUMENT_JSON_PARSER = express.json({ limit: ATTACH_DOCUMENT_BODY_LIMIT_BYTES });
+/** Sluten lista: övriga åtgärder har kvar den globala gränsen på 1 MB. */
+const KROPPSGRANSER = {
+  attach_document: ATTACH_DOCUMENT_BODY_LIMIT_BYTES,
+  skriv_dokumentforteckning: DOKUMENTFORTECKNING_KROPP_BYTES,
+} as const;
 
-// Den stora parsern bor här och inte i app.ts: actionsRouter nås bara efter
+const JSON_PARSERS = new Map(Object.entries(KROPPSGRANSER)
+  .map(([namn, limit]) => [namn, express.json({ limit })] as const));
+
+/** Exakt POST-rutt, skiftlägeskänsligt, med eller utan avslutande snedstreck. */
+export function harEgenKroppsgrans(method: string, path: string): boolean {
+  const match = /^\/api\/companies\/[^/]+\/actions\/([^/]+)\/?$/.exec(path);
+  return method === 'POST' && match !== null && Object.hasOwn(KROPPSGRANSER, match[1]!);
+}
+
+// De stora parsrarna bor här och inte i app.ts: actionsRouter nås bara efter
 // authenticate och requireCompanyAccess, så en oautentiserad klient eller en
-// utan medlemskap i bolaget får aldrig en stor kropp tolkad (FR-18, AD-10).
+// utan medlemskap i bolaget får aldrig en stor kropp tolkad (FR-18, FR-43, AD-10).
 // Prejudikatet är bilagans express.raw i routes/receiptFiles.ts. Andra
 // åtgärder har redan fått sin kropp läst av den globala parsern (1 MB).
 // Parametertypen är rutten /actions/:action: en mellanvara på rutten avgör
 // typen på req.params också för handlern efter den, och standardtypen hade
 // gjort action till string | string[] där.
-function attachDocumentBody(req: Request<{ action: string }>, res: Response, next: NextFunction): void {
-  if (req.params.action === ATTACH_DOCUMENT_ACTION) {
-    ATTACH_DOCUMENT_JSON_PARSER(req, res, next);
+function actionBody(req: Request<{ action: string }>, res: Response, next: NextFunction): void {
+  const parser = JSON_PARSERS.get(req.params.action);
+  if (parser) {
+    parser(req, res, next);
     return;
   }
   next();
@@ -57,7 +72,7 @@ actionsRouter.get('/actions', async (req, res) => {
 });
 
 // Kör en action. Känsliga hamnar i godkännandekö (status: pending_approval).
-actionsRouter.post('/actions/:action', attachDocumentBody, async (req, res) => {
+actionsRouter.post('/actions/:action', actionBody, async (req, res) => {
   const userId = getUserId(req);
   const companyId = req.companyId!;
   const outcome = await executeAction({
