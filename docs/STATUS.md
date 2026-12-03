@@ -153,6 +153,22 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-03 — 9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt, andra omtaget efter granskningen.**
+  - **Låsets nyckel är databasens id, inte anroparens text:** `enPushITaget`
+    bygger nyckeln i SQL av `$1::uuid::text` och `$2::uuid::text`, alltså
+    Postgres kanoniska form med gemener. Förut var nyckeln texten som kom in,
+    och `project_id` (eller bolags-id:t) i versaler och i gemener — samma uuid
+    för databasen — tog två olika lås, så förra omtagets samtidighetsfel stod
+    kvar för den som stavade id:t olika.
+  - Prov: SAM c i `server/test/uppdragsytan-dokumenten.test.ts` prövar fyra
+    stavningar (projektet i versaler, projektet blandat, bolaget i versaler,
+    båda blandade) mot husets i båda riktningarna, för manifestpushen mot en
+    vanlig push och två disjunkta vanliga pushar, före tömt och med
+    förteckning; rött före rättelsen med 112 fynd. SAM a och SAM c kräver nu
+    också att den andra pushen väntade på den pausade minst en gång per par.
+    MCP_ACTIONS säger att låset gäller id:t som uuid. Ingen migration, rutt
+    eller beroende tillkom.
+
 - **2026-12-03 — 9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt, omtag efter granskningen.**
   - **En push i taget:** `skrivDokumentforteckning` tar transaktionslåset
     `pg_advisory_xact_lock` på `uppdrag_dokumentforteckning:<bolag>:<projekt>`

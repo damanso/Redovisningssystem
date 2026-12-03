@@ -420,10 +420,19 @@ function kravLank(lank: string): void {
  * kvar alltid är EN pushs sanning. Transaktionslåset släpps vid COMMIT eller
  * ROLLBACK; prefixet håller nyckeln skild från andra lås (samma form som
  * `setVatBoxAccounts`).
+ *
+ * Nyckeln byggs av databasens text för de två id:na, aldrig av anroparens:
+ * Postgres läser `ABC…` och `abc…` som samma uuid, men som text är de två
+ * nycklar, och två pushar till samma projekt hade då inte väntat in varandra.
+ * `uuid::text` är alltid den kanoniska formen med gemener, så varje stavning
+ * som satserna nedan läser som samma projekt tar samma lås.
  */
 async function enPushITaget(client: PoolClient, companyId: string, projectId: string): Promise<void> {
-  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))',
-    [`uppdrag_dokumentforteckning:${companyId}:${projectId}`]);
+  await client.query(
+    `SELECT pg_advisory_xact_lock(hashtextextended(
+       'uppdrag_dokumentforteckning:' || $1::uuid::text || ':' || $2::uuid::text, 0))`,
+    [companyId, projectId],
+  );
 }
 
 export interface Forteckningskvitto {

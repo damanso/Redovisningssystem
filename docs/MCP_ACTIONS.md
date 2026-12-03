@@ -3141,7 +3141,8 @@ då över och körningen blir RÖD. Samma indata två gånger ger samma rader oc
 `borttagna: 0`. Två pushar till samma projekt körs en i taget: skrivningen
 tar ett transaktionslås per bolag och projekt före första ändringen, för båda
 formerna, så den andra väntar in den första och ersätter dess förteckning
-helt. Det som står kvar är alltid EN pushs förteckning, aldrig två pushars
+helt. Låset gäller id:t som uuid, inte som text: `project_id` i versaler och
+i gemener är samma projekt och samma lås. Det som står kvar är alltid EN pushs förteckning, aldrig två pushars
 dokument under en rot och aldrig orsaken ihop med en vanlig pushs dokument.
 
 **Fel.** Samma dokument (`kalla` och `extern_id`) två gånger i en push ger 400

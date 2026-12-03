@@ -1396,6 +1396,8 @@ describe('KAT kategorin', () => {
 // väntar på ett lås som den pausade håller (`pg_blocking_pids`, samma mätning
 // som crm-event-provenance). Varje ställe där en READ COMMITTED-transaktion
 // kan få se en annans commit prövas alltså, för varje ordnat par av pushar.
+// Samma projekt är samma projekt i varje stavning av dess id (SAM c): två
+// pushar som stavar bolagets eller projektets id olika ska vänta in varandra.
 // ---------------------------------------------------------------------------
 
 /**
@@ -1480,6 +1482,36 @@ const PARVIS: Array<[Pushnamn, Pushnamn]> =
 /** Förteckningen före en skrivning: delar sam1 med A och sam3 med B, så båda tar bort och skriver över rader. */
 const FORE = (p: string): Record<string, unknown> =>
   push(p, [dok('sam1', 'Avtal 0.pdf'), dok('sam3', 'Protokoll 0.pdf')]);
+const FORELAGEN = ['tömt', 'förteckning'] as const;
+type Forelage = (typeof FORELAGEN)[number];
+
+/**
+ * Hur en push stavar bolagets och projektets id. Postgres läser alla
+ * stavningarna som samma uuid, men som text är de olika, och en push som får
+ * sitt id i en annan stavning ska ändå vänta in en annan push till samma
+ * projekt.
+ */
+interface Stavning {
+  namn: string;
+  bolag: (id: string) => string;
+  projekt: (id: string) => string;
+}
+const somDet = (id: string): string => id;
+const versaler = (id: string): string => id.toUpperCase();
+/** Varannan bokstav i versaler: varken gemener eller versaler rakt igenom. */
+const blandat = (id: string): string => {
+  let i = 0;
+  return id.replace(/[a-f]/g, (t) => (i++ % 2 === 0 ? t.toUpperCase() : t));
+};
+/** Husets egen stavning: gemener, som `requireCompanyAccess` och databasen ger. */
+const GEMENER: Stavning = { namn: 'gemener', bolag: somDet, projekt: somDet };
+/** Samma två id i fyra andra stavningar. */
+const STAVNINGAR: Stavning[] = [
+  { namn: 'projektet i versaler', bolag: somDet, projekt: versaler },
+  { namn: 'projektet blandat', bolag: somDet, projekt: blandat },
+  { namn: 'bolaget i versaler', bolag: versaler, projekt: somDet },
+  { namn: 'båda blandade', bolag: blandat, projekt: blandat },
+];
 
 describe('SAM samtidighet', () => {
   /** Varje pushs förteckning när den är ensam: det enda en läsning får se, och det enda två pushar får lämna. */
@@ -1497,43 +1529,63 @@ describe('SAM samtidighet', () => {
     expect(PUSHNAMNEN.map((namn) => vems(facit.get(namn)))).toEqual(PUSHNAMNEN);
   });
 
+  /**
+   * Pushen `forst` pausas efter sin n:te sats, för n = 1, 2, … tills pausen
+   * inte längre kommer, och pushen `andra` släpps in vid pausen; var och en får
+   * bolagets och projektets id i sin stavning. Varje fynd läggs i `fynd`: en
+   * blandning, ett fel i någon av pusharna (två pushar som låser ut varandra
+   * har tappat en push), och ett par där den andra aldrig väntade på den
+   * pausade — då serialiserades pusharna aldrig, och att inget blandades var tur.
+   */
+  async function provaParet(
+    fynd: string[], forelage: Forelage,
+    [forst, stavForst]: [Pushnamn, Stavning], [andra, stavAndra]: [Pushnamn, Stavning],
+  ): Promise<void> {
+    const med = (namn: Pushnamn, stav: Stavning): string => (stav === GEMENER ? namn : `${namn} (${stav.namn})`);
+    const skriv = (c: PoolClient, namn: Pushnamn, stav: Stavning, p: string) =>
+      skrivDokumentforteckning(c, stav.bolag(companyId), PUSHARNA[namn](stav.projekt(p)));
+    const paret = `${forelage}: ${med(forst, stavForst)} och ${med(andra, stavAndra)}`;
+    let vantade = false;
+    for (let n = 1; ; n += 1) {
+      const fall = `${forelage}: ${med(forst, stavForst)} pausad efter sats ${String(n)}, ${med(andra, stavAndra)} emellan`;
+      const p = (await ok('create_project', { name: `SAM ${forelage} ${forst}${andra} ${String(n)}` })).id as string;
+      if (stavForst !== stavAndra) {
+        // Fallet prövar verkligen två stavningar av samma id.
+        expect([stavForst.bolag(companyId), stavForst.projekt(p)], fall)
+          .not.toEqual([stavAndra.bolag(companyId), stavAndra.projekt(p)]);
+      }
+      await ok('skriv_dokumentforteckning', FORE(p));
+      if (forelage === 'tömt') await tom(p);
+
+      const paus: { inslappt?: Inslappt } = {};
+      const forstaFel = await felet(withTenantTransaction(user.userId, companyId, async (c) => {
+        const pausad = await pid(c);
+        const klient = pausandeKlient(c, n, async () => {
+          paus.inslappt = await slappIn(pausad, (c2) => skriv(c2, andra, stavAndra, p));
+        });
+        await skriv(klient, forst, stavForst, p);
+      }));
+      if (paus.inslappt === undefined) {
+        expect(forstaFel, fall).toBeNull();
+        break;
+      }
+      const andraFel = await felet(paus.inslappt.klar);
+      if (paus.inslappt.vantade) vantade = true;
+      for (const e of [forstaFel, andraFel]) if (e !== null) fynd.push(`${fall}: ${(e as Error).message}`);
+      const blev = vems(utanIdOchTid(await las(p)));
+      if (blev !== forst && blev !== andra) fynd.push(`${fall}: blandning`);
+    }
+    if (!vantade) fynd.push(`${paret}: den andra väntade aldrig på den pausade`);
+  }
+
   it('SAM a två pushar till samma projekt lämnar EN pushs förteckning, var den ena än pausas', async () => {
     // Alla fall körs och varje fynd listas, så ett rött varv visar hela klassen
-    // och inte bara första fyndet. Ett fel i någon av pusharna är också ett fynd:
-    // två pushar som låser ut varandra (deadlock) har tappat en push.
+    // och inte bara första fyndet.
     const fynd: string[] = [];
-    let vantade = 0;
-    for (const forelage of ['tömt', 'förteckning'] as const) {
-      for (const [forst, andra] of PARVIS) {
-        for (let n = 1; ; n += 1) {
-          const fall = `${forelage}: ${forst} pausad efter sats ${String(n)}, ${andra} emellan`;
-          const p = (await ok('create_project', { name: `SAM a ${forst}${andra} ${String(n)}` })).id as string;
-          await ok('skriv_dokumentforteckning', FORE(p));
-          if (forelage === 'tömt') await tom(p);
-
-          const paus: { inslappt?: Inslappt } = {};
-          const forstaFel = await felet(withTenantTransaction(user.userId, companyId, async (c) => {
-            const pausad = await pid(c);
-            const klient = pausandeKlient(c, n, async () => {
-              paus.inslappt = await slappIn(pausad, (c2) => skrivDokumentforteckning(c2, companyId, PUSHARNA[andra](p)));
-            });
-            await skrivDokumentforteckning(klient, companyId, PUSHARNA[forst](p));
-          }));
-          if (paus.inslappt === undefined) {
-            expect(forstaFel, fall).toBeNull();
-            break;
-          }
-          const andraFel = await felet(paus.inslappt.klar);
-          if (paus.inslappt.vantade) vantade += 1;
-          for (const e of [forstaFel, andraFel]) if (e !== null) fynd.push(`${fall}: ${(e as Error).message}`);
-          const blev = vems(utanIdOchTid(await las(p)));
-          if (blev !== forst && blev !== andra) fynd.push(`${fall}: blandning`);
-        }
-      }
+    for (const forelage of FORELAGEN) {
+      for (const [forst, andra] of PARVIS) await provaParet(fynd, forelage, [forst, GEMENER], [andra, GEMENER]);
     }
     expect(fynd).toEqual([]);
-    // Fallen prövade verkligen samtidighet: minst en gång stod den andra och väntade på den pausade.
-    expect(vantade).toBeGreaterThan(0);
   }, 120_000);
 
   it('SAM b en läsning ser EN committad förteckning, också när en push committar mellan dess satser', async () => {
@@ -1565,4 +1617,23 @@ describe('SAM samtidighet', () => {
     expect(fynd).toEqual([]);
     expect(pausade).toBeGreaterThanOrEqual(PARVIS.length);
   }, 120_000);
+
+  it('SAM c samma id i en annan stavning är samma projekt: två pushar lämnar EN pushs förteckning', async () => {
+    // Granskningens fynd: ett projekt-id i versaler och ett i gemener är samma
+    // uuid för Postgres men olika text. Varje stavning i STAVNINGAR prövas mot
+    // husets i båda riktningarna, för manifestpushen mot en vanlig push och för
+    // två vanliga pushar som inte delar någon rad (då finns inget radlås som av
+    // en slump serialiserar dem), i båda ordningarna och från båda förelägena.
+    const fynd: string[] = [];
+    const KORSVIS: Array<[Pushnamn, Pushnamn]> = [['M', 'A'], ['A', 'M'], ['A', 'C'], ['C', 'A']];
+    for (const forelage of FORELAGEN) {
+      for (const [forst, andra] of KORSVIS) {
+        for (const stav of STAVNINGAR) {
+          await provaParet(fynd, forelage, [forst, GEMENER], [andra, stav]);
+          await provaParet(fynd, forelage, [forst, stav], [andra, GEMENER]);
+        }
+      }
+    }
+    expect(fynd).toEqual([]);
+  }, 240_000);
 });
