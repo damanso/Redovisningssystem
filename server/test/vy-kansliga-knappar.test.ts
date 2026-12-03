@@ -85,8 +85,8 @@ const KANSLIGA_FUNKTIONER: Record<string, readonly string[]> = {
   anonymize_party: ['anonymizeParty'],
   book_supplier_invoice: ['bookSupplierInvoice'],
   register_supplier_payment: ['recordSupplierPayment'],
-  // updateSupplier delas med write och REST; FR-43:s lucka stängs av Story 1.4.
-  update_supplier_payment_details: [],
+  // Betalningsfältens enda skrivare på en befintlig leverantör (Story 1.4, FR-43).
+  update_supplier_payment_details: ['updateSupplierPaymentDetails'],
   run_recurring_invoices: ['runDueRecurringInvoices'],
   update_contract: ['updateContract'],
   upsert_contract_part: ['upsertContractPart'],
@@ -200,6 +200,22 @@ describe('Importprovet: ingen känslig tjänstefunktion i http (Story 1.12)', ()
       const fynd = importbrister(kopia);
       expect(fynd).toHaveLength(1);
       for (const del of ord) expect(fynd[0]).toContain(del);
+    }
+  });
+
+  it('VK1.4 betalningsmottagarens enda skrivare fälls i http-lagret (Story 1.4)', () => {
+    const fil = 'http/routes/parties.ts';
+    const planteringar = [
+      "import { updateSupplierPaymentDetails } from '../../services/parties.js';",
+      'parties.updateSupplierPaymentDetails(c, b, u, id, {});',
+    ];
+    for (const text of planteringar) {
+      const kopia = new Map(kallor());
+      expect(importbrister(kopia)).toEqual([]);
+      kopia.set(fil, `${kopia.get(fil)}\n${text}`);
+      const fynd = importbrister(kopia);
+      expect(fynd).toHaveLength(1);
+      for (const del of [fil, 'updateSupplierPaymentDetails', 'update_supplier_payment_details']) expect(fynd[0]).toContain(del);
     }
   });
 });

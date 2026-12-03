@@ -10715,7 +10715,8 @@ viewRouter.post('/c/:companyId/customers/:partyId/aktiv', page(async (req, res) 
 
 // Betalningsmottagare: egen rutt, egen action, sensitivity 'sensitive'.
 // Landar i godkannandekon precis som GDPR-anonymiseringen - manniska i loopen
-// innan pengarna kan bytas riktning.
+// innan pengarna kan bytas riktning. Ett fel visas pa leverantorskortet, inte
+// pa Att gora (UX «Inga tysta utfall», Story 1.4); ett koat forslag gar dit.
 viewRouter.post('/c/:companyId/suppliers/:partyId/payment', page(async (req, res) => {
   assertSameOrigin(req);
   const companyId = parseCompanyId(req.params.companyId);
@@ -10727,7 +10728,7 @@ viewRouter.post('/c/:companyId/suppliers/:partyId/payment', page(async (req, res
     if (typeof v === 'string' && v.trim()) input[f] = v.trim();
   }
   await runViewAction(req, res, companyId, 'update_supplier_payment_details', input,
-    `/app/c/${companyId}/approvals`);
+    `/app/c/${companyId}/suppliers/${partyId}`);
 }));
 
 viewRouter.get('/c/:companyId/suppliers', registerPage('suppliers', 'Leverantörer', 'Företag du köper av och betalar.',

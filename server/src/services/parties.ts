@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { ConflictError, NotFoundError } from '../lib/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors.js';
 import { buildAllowlistedUpdate } from '../lib/updateBuilder.js';
 import { writeAudit } from './auditService.js';
 import { assertKanAktiveras } from './gdpr.js';
@@ -113,10 +113,13 @@ export async function updateCustomer(
 
 // ---- Leverantörer ----
 const SUPPLIER_COLUMNS = `id, supplier_number, name, org_number, email, phone, bankgiro, plusgiro, is_active, created_at`;
+// bankgiro och plusgiro saknas med flit: betalningsfälten skrivs bara av
+// updateSupplierPaymentDetails, bakom den känsliga åtgärden (FR-43, AD-1). Så
+// kan ingen anropare av updateSupplier styra om en betalström.
 const SUPPLIER_UPDATE = {
-  name: 'name', org_number: 'org_number', email: 'email', phone: 'phone',
-  bankgiro: 'bankgiro', plusgiro: 'plusgiro', is_active: 'is_active',
+  name: 'name', org_number: 'org_number', email: 'email', phone: 'phone', is_active: 'is_active',
 } as const;
+const SUPPLIER_PAYMENT_UPDATE = { bankgiro: 'bankgiro', plusgiro: 'plusgiro' } as const;
 
 export async function createSupplier(
   client: PoolClient, companyId: string, userId: string, input: Record<string, unknown>,
@@ -164,6 +167,36 @@ export async function updateSupplier(
   if (!result.rows[0]) throw new NotFoundError('supplier');
   await writeAudit(client, { companyId, userId, action: 'supplier.updated', entityType: 'supplier', entityId: id, details: { fields: Object.keys(input) } });
   return result.rows[0];
+}
+
+/**
+ * Den enda skrivaren av betalningsfälten (bankgiro, plusgiro) på en befintlig
+ * leverantör (FR-43). Bara handlaren för den känsliga åtgärden
+ * update_supplier_payment_details anropar den, så ändringen verkställs först
+ * när en människa godkänt förslaget. http-lagret importerar den aldrig
+ * (importprovet i vy-kansliga-knappar). Auditraden bär bara fältnamnen:
+ * värdena hade annars överlevt GDPR-raderingen i den append-only auditloggen.
+ */
+export async function updateSupplierPaymentDetails(
+  client: PoolClient, companyId: string, userId: string, id: string, input: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const finns = await client.query('SELECT id FROM suppliers WHERE id = $1 AND company_id = $2 FOR UPDATE', [id, companyId]);
+  if (!finns.rows[0]) throw new NotFoundError('supplier');
+  const update = buildAllowlistedUpdate(SUPPLIER_PAYMENT_UPDATE, input);
+  if (!update) {
+    throw new BadRequestError('payment_details_required', 'ange bankgiro eller plusgiro — annars finns ingenting att ändra');
+  }
+  const result = await client.query(
+    `UPDATE suppliers SET ${update.setSql} WHERE id=$${update.values.length + 1} AND company_id=$${update.values.length + 2}
+     RETURNING ${SUPPLIER_COLUMNS}`,
+    [...update.values, id, companyId],
+  );
+  // Samma regel som buildAllowlistedUpdate: egen nyckel med ett värde (lärdom 9).
+  const fields = Object.keys(SUPPLIER_PAYMENT_UPDATE).filter((k) => Object.hasOwn(input, k) && input[k] !== undefined);
+  await writeAudit(client, {
+    companyId, userId, action: 'supplier.payment_details_updated', entityType: 'supplier', entityId: id, details: { fields },
+  });
+  return result.rows[0]!;
 }
 
 // ---- Artiklar ----
