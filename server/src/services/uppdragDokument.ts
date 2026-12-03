@@ -43,6 +43,9 @@ import { IsoDateTimeSchema, UuidSchema, safeText } from '../lib/validation.js';
 export const DOKUMENTKALLOR = ['drive', 'valv'] as const;
 export type Dokumentkalla = (typeof DOKUMENTKALLOR)[number];
 
+/** Känd orsak till att förteckningen inte kan räknas om (FR-43). */
+export const DOKUMENTORSAKER = ['manifest_saknas'] as const;
+
 /**
  * Mappvägen. Roten är `''` och inte NULL: en mapp är alltid en sträng, och två
  * sätt att säga "roten" hade blivit två grupper i vyn.
@@ -65,16 +68,35 @@ const DokumentradSchema = z.object({
   storlek: z.number().int().nonnegative().safe().optional(),
 }).strict();
 
+/** Driftgräns som höjs på både insamlarens och mottagarens sida (FR-43). */
+export const DOKUMENTGRANS = 10_000;
+
+/** 1 KiB per rad i snitt och 16 KiB för JSON-kuvertet (FR-43, AD-10). */
+export const DOKUMENTFORTECKNING_KROPP_BYTES = DOKUMENTGRANS * 1024 + 16 * 1024;
+
 /**
- * Hela projektets förteckning i ett anrop. Taket 5 000 rader är avsiktligt högt
- * men ändligt: en push är HELA sanningen, så ett tak som klipper hade tystat
+ * Hela projektets förteckning i ett anrop. Taket är en driftgräns som höjs på
+ * båda sidor: en push är HELA sanningen, så ett tak som klipper hade tystat
  * bort dokument i stället för att fälla anropet.
  */
-export const DokumentforteckningSchema = z.object({
-  project_id: UuidSchema,
-  rot: z.object({ namn: safeText(300), lank: safeText(2000) }).strict(),
-  dokument: z.array(DokumentradSchema).max(5000),
-}).strict();
+export function forteckningsschema(grans: number) {
+  return z.object({
+    project_id: UuidSchema,
+    rot: z.object({ namn: safeText(300), lank: safeText(2000) }).strict().optional(),
+    dokument: z.array(DokumentradSchema).max(grans).optional(),
+    orsak: z.enum(DOKUMENTORSAKER).optional(),
+  }).strict().superRefine((data, ctx) => {
+    // MCP kräver ett objekt överst. Exakt en form, aldrig en blandning.
+    const vanlig = data.rot !== undefined && data.dokument !== undefined && data.orsak === undefined;
+    const orsak = data.orsak !== undefined && data.rot === undefined && data.dokument === undefined;
+    if (!vanlig && !orsak) ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'ange rot och dokument, eller enbart orsak',
+    });
+  });
+}
+
+export const DokumentforteckningSchema = forteckningsschema(DOKUMENTGRANS);
 
 export type DokumentforteckningIndata = z.input<typeof DokumentforteckningSchema>;
 
@@ -377,13 +399,36 @@ export interface Forteckningskvitto {
  * vad den innehåller.
  */
 export async function skrivDokumentforteckning(
-  client: PoolClient, companyId: string, indata: unknown,
+  client: PoolClient, companyId: string, indata: unknown, grans = DOKUMENTGRANS,
 ): Promise<Forteckningskvitto> {
-  const data = DokumentforteckningSchema.parse(indata);
+  const data = forteckningsschema(grans).parse(indata);
   await kravProjekt(client, companyId, data.project_id);
 
-  kravLank(data.rot.lank);
-  const rader = [...data.dokument].sort((a, b) =>
+  if (data.orsak !== undefined) {
+    const borttagna = await client.query(
+      'DELETE FROM uppdrag_dokument WHERE company_id = $1 AND project_id = $2',
+      [companyId, data.project_id],
+    );
+    const rot = await client.query<{ last_nar: Date }>(
+      `INSERT INTO uppdrag_dokumentrot (company_id, project_id, namn, lank, orsak, last_nar)
+       VALUES ($1, $2, NULL, NULL, $3, now())
+       ON CONFLICT (company_id, project_id)
+       DO UPDATE SET namn = NULL, lank = NULL, orsak = EXCLUDED.orsak, last_nar = now()
+       RETURNING last_nar`,
+      [companyId, data.project_id, data.orsak],
+    );
+    return {
+      project_id: data.project_id,
+      antal: 0,
+      borttagna: borttagna.rowCount ?? 0,
+      last_nar: rot.rows[0]!.last_nar.toISOString(),
+    };
+  }
+
+  // superRefine har krävt båda fälten i den vanliga formen.
+  const dokumentrot = data.rot!;
+  kravLank(dokumentrot.lank);
+  const rader = [...data.dokument!].sort((a, b) =>
     a.kalla === b.kalla ? a.extern_id.localeCompare(b.extern_id, 'sv') : a.kalla.localeCompare(b.kalla));
   const nycklar = new Set<string>();
   for (const r of rader) {
@@ -425,12 +470,12 @@ export async function skrivDokumentforteckning(
   );
 
   const rot = await client.query<{ last_nar: Date }>(
-    `INSERT INTO uppdrag_dokumentrot (company_id, project_id, namn, lank, last_nar)
-     VALUES ($1, $2, $3, $4, now())
+    `INSERT INTO uppdrag_dokumentrot (company_id, project_id, namn, lank, orsak, last_nar)
+     VALUES ($1, $2, $3, $4, NULL, now())
      ON CONFLICT (company_id, project_id)
-     DO UPDATE SET namn = EXCLUDED.namn, lank = EXCLUDED.lank, last_nar = now()
+     DO UPDATE SET namn = EXCLUDED.namn, lank = EXCLUDED.lank, orsak = NULL, last_nar = now()
      RETURNING last_nar`,
-    [companyId, data.project_id, data.rot.namn, data.rot.lank],
+    [companyId, data.project_id, dokumentrot.namn, dokumentrot.lank],
   );
 
   return {
@@ -451,6 +496,7 @@ export interface Dokumentrot {
 }
 
 export interface Dokumentforteckning extends Dokumentgruppering {
+  orsak: (typeof DOKUMENTORSAKER)[number] | null;
   rot: Dokumentrot | null;
   /** När förteckningen lästes ur källan (FR-35). null = aldrig läst. */
   last_nar: string | null;
@@ -474,7 +520,7 @@ interface Databasrad {
  * Projektets förteckning, grupperad och sorterad — exakt det svar vyn ritar
  * (FR-23).
  *
- * `rot === null` OCH `antal === 0` betyder att förteckningen aldrig lästs; en rot
+ * Utan orsak betyder `rot === null` OCH `antal === 0` att förteckningen aldrig lästs; en rot
  * utan rader betyder att mappen var tom när den lästes. Skillnaden är hela
  * tomhetens grammatik i vyn (FR-22): "vi vet inte" och "det finns inget" är två
  * olika besked, och en gemensam nolla hade sagt det senare om det första.
@@ -484,8 +530,10 @@ export async function lasDokumentforteckning(
 ): Promise<Dokumentforteckning> {
   await kravProjekt(client, companyId, input.project_id);
 
-  const rotrad = await client.query<{ namn: string; lank: string; last_nar: Date }>(
-    `SELECT namn, lank, last_nar FROM uppdrag_dokumentrot
+  const rotrad = await client.query<{
+    namn: string | null; lank: string | null; orsak: (typeof DOKUMENTORSAKER)[number] | null; last_nar: Date;
+  }>(
+    `SELECT namn, lank, orsak, last_nar FROM uppdrag_dokumentrot
       WHERE company_id = $1 AND project_id = $2`,
     [companyId, input.project_id],
   );
@@ -518,7 +566,8 @@ export async function lasDokumentforteckning(
     : radtider.length > 0 ? new Date(Math.max(...radtider)).toISOString() : null;
 
   return {
-    rot: rot ? { namn: rot.namn, lank: rot.lank } : null,
+    orsak: rot?.orsak ?? null,
+    rot: rot?.namn != null && rot.lank !== null ? { namn: rot.namn, lank: rot.lank } : null,
     last_nar,
     antal: rader.length,
     ...grupperaDokument(rader),

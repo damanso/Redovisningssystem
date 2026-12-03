@@ -7,7 +7,7 @@ import { pool } from '../db/pool.js';
 import { authenticate, rejectReadOnlyWrites } from './middleware/authenticate.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { authRouter } from './routes/auth.js';
-import { isAttachDocumentRequest } from './routes/actions.js';
+import { harEgenKroppsgrans } from './routes/actions.js';
 import { sessionsAnvandare } from './view/auth.js';
 import { withTransaction } from '../db/tx.js';
 import { companiesRouter } from './routes/companies.js';
@@ -52,13 +52,13 @@ export function createApp(): express.Express {
       referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     }),
   );
-  // 1 MB gäller varje JSON-kropp utom åtgärdsrutten för attach_document:
-  // base64 för ett dokument på 10 MB ryms inte i 1 MB (FR-18). Den rutten får
-  // sin egen parser i routes/actions.ts, monterad först efter authenticate och
+  // 1 MB gäller utom för den slutna listan i routes/actions.ts: attach_document
+  // och skriv_dokumentforteckning behöver större kroppar (FR-18, FR-43). Deras
+  // egna parsrar är monterade först efter authenticate och
   // requireCompanyAccess, så ingen stor kropp tolkas före dem (AD-10).
   const globalJsonParser = express.json({ limit: '1mb' });
   app.use((req, res, next) => {
-    if (isAttachDocumentRequest(req.method, req.path)) {
+    if (harEgenKroppsgrans(req.method, req.path)) {
       next();
       return;
     }

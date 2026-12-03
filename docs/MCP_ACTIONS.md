@@ -3073,7 +3073,8 @@ projektets förteckning, och appen lagrar den som **CACHE** och ritar den.
 Migration **0076** ger två CACHE-tabeller. `uppdrag_dokument` bär projektets
 icke-raderade dokument som Hermes läste dem ur Drive och valvet: namn, länk,
 datum och storlek, aldrig innehåll. `uppdrag_dokumentrot` bär projektets
-rotmapp i Drive: namnet, länken och lästidpunkten. Varje rad går att räkna om
+rotmapp i Drive: namnet, länken och lästidpunkten, eller orsaken till att
+förteckningen inte kan räknas om (migration **0105**). Varje rad går att räkna om
 ur källsystemen, och tabellerna får tömmas utan att något förloras utom fart.
 
 **Repot öppnar aldrig Drive eller valvet själv** (ADR-4). Tjänsten
@@ -3091,11 +3092,15 @@ tjänsten (prejudikat `SvepIndataSchema`): det är samma strikta form som
 funktionen parsar. Indata, strikt:
 
 - `project_id` (uuid) — projektet. Det ska finnas i bolaget.
-- `rot` — `{ namn, lank }`, strikt: rotmappens namn (1–300 tecken) och länk
-  (1–2 000 tecken, `https://`).
-- `dokument[]` — högst 5 000 rader. Taket är avsiktligt högt men ändligt: en
-  push är HELA sanningen, så ett tak som klipper hade tystat bort dokument i
-  stället för att fälla anropet. Varje rad är strikt:
+- `rot` (vanliga formen) — `{ namn, lank }`, strikt: rotmappens namn
+  (1–300 tecken) och länk (1–2 000 tecken, `https://`).
+- `dokument[]` (vanliga formen) — gränsen är det namngivna värdet
+  `DOKUMENTGRANS` i `services/uppdragDokument.ts`, i dag 10000 rader.
+  Insamlaren använder samma värde. Taket är en driftgräns som höjs på båda
+  sidor; en push över gränsen fälls, aldrig klipps. Kroppen får vara högst
+  `DOKUMENTFORTECKNING_KROPP_BYTES` (10 256 384 byte, 1 KiB per rad i snitt
+  plus 16 KiB kuvertmarginal); en större kropp ger 413. Den egna parsern nås
+  först efter autentisering och bolagsåtkomst (AD-10). Varje rad är strikt:
   - `kalla` — `drive` eller `valv`, en sluten uppräkning som 0076:s CHECK;
   - `extern_id` — källsystemets eget id (Drive-id, valvets sökväg), 1–300
     tecken;
@@ -3109,6 +3114,13 @@ funktionen parsar. Indata, strikt:
   - `sokvag` (valfri) — mappvägen relativt roten. `''` är roten själv, och det
     är också värdet när fältet saknas;
   - `storlek` (valfri) — ett heltal, noll eller större.
+- `orsak` — den enda orsaksformen är
+  `{ project_id, orsak: 'manifest_saknas' }`, utan `rot` och `dokument`.
+  Den ersätter förteckningen med ingenting och sparar orsaken i rotraden
+  (CACHE), också om båda tabellerna redan tömts. Sidan visar
+  ”manifest saknas — förteckningen räknas inte om” med valvet som källa och
+  senaste lästid. Nästa vanliga push nollställer orsaken och återställer
+  roten och dokumenten; ingen beständig rad införs.
 
 **Skrivningen ERSÄTTER projektets hela förteckning, den växer inte.** En push
 är hela projektets sanning. Raderna som kom upsertas på (`company_id`,
@@ -3127,7 +3139,8 @@ då över och körningen blir RÖD. Samma indata två gånger ger samma rader oc
 `dubblerat_dokument`: upserten hade tagit det sista och svarat med ett `antal`
 som inte stämmer med raderna. En länk som inte börjar med `https://`, på roten
 eller på en rad, ger 400 `invalid_link_url`. Kontrollen står i tjänsten och som
-CHECK i 0076. Fel form, också fler än 5 000 rader, ger 400 `validation_error`.
+CHECK i 0076. Fel form, också fler än `DOKUMENTGRANS` rader, ger 400
+`validation_error`.
 Ett okänt projekt, eller ett projekt i ett annat bolag, ger 404 `not_found`,
 aldrig en tyst tom förteckning.
 
@@ -3143,8 +3156,9 @@ skrivningen. Grupperingen görs i tjänsten, så vyn, REST och MCP får exakt sa
 familjer i samma ordning (FR-23).
 
 - Svaret är `rot` (`{ namn, lank }` eller `null`), `last_nar` (eller `null`),
-  `antal` och grupperingen: `mappar[]` med Drive-raderna, en post
-  `{ sokvag, familjer[] }` per mapp i bokstavsordning med roten först, och
+  `orsak` (`manifest_saknas` eller `null`), `antal` och grupperingen:
+  `mappar[]` med Drive-raderna, en post `{ sokvag, familjer[] }` per mapp i
+  bokstavsordning med roten först, och
   `valv[]` med valvets familjer utan mappindelning.
 - En familj är `{ nyckel, senaste, tidigare[] }`. Samma `kalla`, samma
   `sokvag` och samma nyckel ur `familjenyckel` är en familj. Nyckeln är namnet
@@ -3159,10 +3173,11 @@ familjer i samma ordning (FR-23).
   namnet. Rader utan versionsled ordnas på ändringsdatum, och saknat datum
   sorteras sist. Familjerna i en mapp ordnas på senastes datum.
 
-**"Aldrig läst" är inte en tom mapp.** `rot` som är `null` och `antal` 0
-betyder att förteckningen aldrig lästs. En rot utan rader betyder att mappen
-var tom när den lästes. Rotens närvaro i `uppdrag_dokumentrot` är svaret på om
-förteckningen HAR lästs, och `last_nar` är `null` bara när den aldrig lästs.
+**"Aldrig läst" är inte en tom mapp.** Utan orsak betyder `rot` som är `null`
+och `antal` 0 att förteckningen aldrig lästs. En rot utan rader betyder att
+mappen var tom när den lästes. Med `orsak: manifest_saknas` är `rot` i stället
+`null` och `last_nar` satt: det är valvets besked om manifestet, ingen läsning
+ur Drive. En tömd cache har `orsak: null` och `last_nar: null` tills nästa push.
 Saknas roten men inte raderna, dateras förteckningen med radernas senaste
 läsning. "Vi vet inte" och "det finns inget" är två olika besked, och en
 gemensam nolla hade sagt det senare om det första.

@@ -153,6 +153,18 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-03 — 9-2-mottagaren-tar-emot-hela-forteckningen-och-visar-ett-saknat-manifest-arligt.**
+  Gränsen är `DOKUMENTGRANS` (10 000) med schemafabrik och avvisning före SQL.
+  Kroppsgränsen är `DOKUMENTFORTECKNING_KROPP_BYTES`, efter bolagsåtkomsten.
+  Orsaken `manifest_saknas` tömmer förteckningen och visas med valvets färskhet.
+  Migration 0105 lägger orsaken i rotradens CACHE; vanlig push återställer roten.
+  GR a–d, TOM a, MS a–d, KAT a och DOK c är tillagda; TG:s listor uppdaterade.
+  Typkontrollen grön även i slutgrinden (exit 0); diffkontrollen grön.
+  Vitest kunde inte köras: `connect EPERM 127.0.0.1:5433`
+  i global setup. Beteendeutfallen är förutsagda, inte observerade. Befintliga
+  prov, hela sviten, provvakten och build körs inte enligt Davids beslut 2/12;
+  kedjan kör regression före granskning. Inget driftprov kört i detta bygge.
+
 - **2026-12-03 — MCP-servern väntar ut nätet vid start (Davids felanmälan,
   utanför PRD).** Claude Desktop startar MCP-servern i samma stund som appen
   öppnas, ofta innan Tailscale och DNS är uppe på Macen. Första hämtningen av
