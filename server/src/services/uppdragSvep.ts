@@ -984,25 +984,21 @@ export async function korUppdragssvep(
   // lämnar tillbaka kön som den ser ut efteråt — och så att en kopia som fått
   // sitt riktiga Drive-id går att verifiera redan i nästa varv.
   //
-  // Också här läses projektstatusen FÖRST. Kön delas bara ut för öppna uppdrag,
-  // men uppdraget kan ha stängts MELLAN två svep, och `rapporteraDriveKopia`
-  // gör en UPDATE på `uppdrag_referens` — samma tabell, samma 0068-trigger. En
-  // orapporterad rapport hade alltså fällt hela bolagets svep på ett uppdrag som
-  // avslutades i går, och gjort det om vid varje nytt svep så länge köposten
-  // stod kvar. Rapporten hoppas i stället och redovisas; köposten står orörd och
-  // kommer ändå aldrig med i arbetslistan (filtret på `oppna` nedan).
+  // B-17: även stängda uppdrags redan frysta kopior delas ut och kvitteras.
+  // Köposter utan version kan däremot inte ändras på ett stängt uppdrag.
+  // Deras rapporter hoppas och redovisas så att de inte fäller hela svepet.
   const rapporter = data.drive_kopior ?? [];
   const hoppadeKopior: Array<Hoppat & { referens_id: string }> = [];
   if (rapporter.length > 0) {
-    const rader = await client.query<{ id: string; contract_id: string }>(
-      'SELECT id, contract_id FROM uppdrag_referens WHERE company_id = $1 AND id = ANY($2::uuid[])',
+    const rader = await client.query<{ id: string; contract_id: string; registerkopia_id: string | null }>(
+      'SELECT id, contract_id, registerkopia_id FROM uppdrag_referens WHERE company_id = $1 AND id = ANY($2::uuid[])',
       [companyId, rapporter.map((r) => r.referens_id)],
     );
-    const kontrakt = new Map(rader.rows.map((r) => [r.id, r.contract_id]));
+    const kontrakt = new Map(rader.rows.map((r) => [r.id, r]));
     for (const rapport of rapporter) {
-      const contractId = kontrakt.get(rapport.referens_id);
-      const rad = contractId === undefined ? undefined : per.get(contractId);
-      if (rad !== undefined && rad.projektstatus !== 'active') {
+      const kopost = kontrakt.get(rapport.referens_id);
+      const rad = kopost === undefined ? undefined : per.get(kopost.contract_id);
+      if (rad !== undefined && rad.projektstatus !== 'active' && kopost?.registerkopia_id == null) {
         hoppadeKopior.push({ referens_id: rapport.referens_id, ...hoppat(rad) });
         continue;
       }
@@ -1058,7 +1054,7 @@ export async function korUppdragssvep(
       ORDER BY contract_id, created_at, id`,
     [companyId, oppna],
   );
-  const ko = (await hamtaDriveKo(client, companyId)).filter((k) => oppna.includes(k.contract_id));
+  const ko = await hamtaDriveKo(client, companyId);
   // Story 1.19 (B-5): nej-utkasten läses efter att mottagna beslut verkställts, så
   // att ett nej som verkställts i den här körningen redan står med. Listan gäller
   // hela bolaget och inte bara öppna uppdrag: ett nej strax före stängningen ska med.

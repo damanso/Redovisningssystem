@@ -545,7 +545,7 @@ it('P16: importsökningen fångar planterad nätverksimport, och läsvägen anro
       '../lib/bedomningsrytm.js', './uppdragStatus.js', '../lib/rutinregel.js', './uppdragAvslut.js'],
     // Story 8.1: avslutets läsning och regel. Grannarna får egna listor, så
     // att läsvägens nätverksförbud följer med in i dem.
-    '../src/services/uppdragAvslut.ts': ['pg', '../lib/errors.js', './auditService.js', './projects.js', '../lib/avslutsregel.js', '../lib/bedomningsbegaran.js'],
+    '../src/services/uppdragAvslut.ts': ['./uppdragReferens.js', 'pg', '../lib/errors.js', './auditService.js', './projects.js', '../lib/avslutsregel.js', '../lib/bedomningsbegaran.js'],
     '../src/lib/avslutsregel.ts': [],
     // Story 14.4: förslagets schema och regelns steg och skäl. Grannarna får egna
     // listor, så att läsvägens nätverksförbud följer med in i dem.

@@ -11,6 +11,7 @@ import { ConflictError, NotFoundError } from '../lib/errors.js';
 import { writeAudit } from './auditService.js';
 import { setProjectStatus } from './projects.js';
 import { avslutsregel } from '../lib/avslutsregel.js';
+import { koaRegisterkopia } from './uppdragReferens.js';
 
 export interface Avslutsleverabel {
   contract_id: string;
@@ -68,10 +69,17 @@ export interface Avslutatavtal {
   oppna: string[];
 }
 
+/** Slutkopians frysta identitet, även på beslutsradens handling (Story 8.4). */
+export interface Slutkopia {
+  registerkopia_id: string;
+  registerversion: number;
+  registerhash: string;
+}
+
 export interface Avslutsutfall {
   project_id: string;
   status: string;
-  avtal: Avslutatavtal[];
+  avtal: Array<Avslutatavtal & { slutkopia: Slutkopia }>;
 }
 
 /**
@@ -123,7 +131,7 @@ export async function avslutaUppdrag(
   // (4) Listan per avtal, FÖRE stängningen. Ett uppdrag kan ha flera avtal
   // (tilläggsavtal), och kolumnen bor på avtalet: varje avtal bär sin egen
   // lista, aldrig en hopslagen.
-  const utfall: Avslutatavtal[] = [];
+  const utfall: Avslutsutfall['avtal'] = [];
   for (const a of avtal.rows) {
     const oppna = underlag.regel.oppna.filter((l) => l.contract_id === a.id).map((l) => l.kod);
 
@@ -148,11 +156,18 @@ export async function avslutaUppdrag(
       details: { project_id: projectId, oppna },
     });
 
-    utfall.push({ contract_id: a.id, namn: a.name, oppna });
+    // Fryst innehåll och kö i samma transaktion, medan uppdraget är öppet.
+    const kopia = await koaRegisterkopia(client, companyId, a.id);
+    const slutkopia: Slutkopia = {
+      registerkopia_id: kopia.registerkopia_id!,
+      registerversion: kopia.registerversion!,
+      registerhash: kopia.registerhash!,
+    };
+    utfall.push({ contract_id: a.id, namn: a.name, oppna, slutkopia });
   }
 
   // (5) Stängningen sist, genom tjänstefunktionen. Efter den här satsen fäller
-  // 0068:s trigger varje skrivning mot uppdraget — och listan står redan där.
+  // avslutstriggern nya versioner — listan och slutkopian står redan där.
   const projektEfter = await setProjectStatus(client, companyId, userId, projectId, 'closed');
 
   return {

@@ -261,7 +261,7 @@ describe('TR triggern per tabell, skrivningarna och läsbarheten', () => {
 
   it('TR d historiken är läsbar: radantalen står kvar och fem sidor svarar', async () => {
     // «efter» lästes som `app` direkt efter avslutet, före varje skrivförsök.
-    expect(efter).toEqual(fore);
+    expect(efter).toEqual({ ...fore, uppdrag_registerkopia: fore.uppdrag_registerkopia! + 1 });
     for (const tabell of LASTABELLER) expect(typeof efter[tabell], tabell).toBe('number');
     // Läsningen jämför inte noll med noll.
     expect(efter.uppdrag_anteckning).toBeGreaterThanOrEqual(1);
