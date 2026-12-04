@@ -119,30 +119,63 @@ export function kontrolleraSieInnehall(text: string): void {
 }
 
 export interface SieImportResult { accounts_created: number; accounts_skipped: number; vouchers_imported: number }
+export interface SieImportPlan { nyaKonton: ParsedSieAccount[]; verifikat: number }
+
+/**
+ * Vad en import skulle skapa: konton som bolaget saknar och verifikat med minst
+ * en rad. Befintliga konton hämtas FÖRST i en SELECT — vi får ALDRIG låta en
+ * INSERT slå i unik-indexet inne i importtransaktionen: en misslyckad sats
+ * försätter hela Postgres-transaktionen i abortläge (25P02) och nästa fråga
+ * kraschar rått. (Grindfynd: import mot bolag med befintliga konton gav 500
+ * exakt så.) Av samma skäl går bara nummer 1000–9999 till uppslaget: ett nummer
+ * över heltalsgränsen fäller annars `int[]` (22003).
+ */
+export async function planSieImport(client: PoolClient, companyId: string, parsed: ParsedSie): Promise<SieImportPlan> {
+  const inomPlanen = parsed.accounts.filter((a) => Number.isInteger(a.number) && a.number >= 1000 && a.number <= 9999);
+  const existing = await client.query<{ account_number: number }>(
+    'SELECT account_number FROM accounts WHERE company_id = $1 AND account_number = ANY($2::int[])',
+    [companyId, inomPlanen.map((a) => a.number)],
+  );
+  const existingNumbers = new Set(existing.rows.map((r) => r.account_number));
+  return {
+    nyaKonton: inomPlanen.filter((a) => !existingNumbers.has(a.number)),
+    verifikat: parsed.vouchers.filter((v) => v.lines.length > 0).length,
+  };
+}
+
+/**
+ * Förslagskortets två tal ur en inklistrad SIE-text, eller null. Texten
+ * parsas före varje fråga, och felets meddelande läses aldrig: det kan bära
+ * SIE-text, som inte får nå kortet.
+ */
+export async function previewSieImport(
+  client: PoolClient, companyId: string, sieContent: unknown,
+): Promise<{ verifikat: number; nyaKonton: number } | null> {
+  if (typeof sieContent !== 'string') return null;
+  let parsed: ParsedSie;
+  try {
+    parsed = parseSie(sieContent);
+  } catch {
+    return null;
+  }
+  const plan = await planSieImport(client, companyId, parsed);
+  return { verifikat: plan.verifikat, nyaKonton: plan.nyaKonton.length };
+}
 
 export async function importSie(
   client: PoolClient, companyId: string, userId: string, fiscalYearId: string, parsed: ParsedSie,
 ): Promise<SieImportResult> {
-  let accountsCreated = 0, accountsSkipped = 0, vouchersImported = 0;
+  let vouchersImported = 0;
 
-  // 1) Konton: skapa de som inte redan finns (standard-BAS eller egna).
-  //    Befintliga hämtas FÖRST i en SELECT och hoppas över — vi får ALDRIG låta
-  //    en INSERT slå i unik-indexet inne i importtransaktionen: en misslyckad
-  //    sats försätter hela Postgres-transaktionen i abortläge (25P02) och nästa
-  //    fråga kraschar rått. (Grindfynd: import mot bolag med befintliga konton
-  //    gav 500 exakt så.)
-  const existing = await client.query<{ account_number: number }>(
-    'SELECT account_number FROM accounts WHERE company_id = $1 AND account_number = ANY($2::int[])',
-    [companyId, parsed.accounts.map((a) => a.number)],
-  );
-  const existingNumbers = new Set(existing.rows.map((r) => r.account_number));
-  for (const acc of parsed.accounts) {
-    if (acc.number < 1000 || acc.number > 9999 || existingNumbers.has(acc.number)) { accountsSkipped += 1; continue; }
+  // 1) Konton: skapa de som inte redan finns (standard-BAS eller egna), enligt planen.
+  const plan = await planSieImport(client, companyId, parsed);
+  for (const acc of plan.nyaKonton) {
     await createCompanyAccount(client, companyId, userId, {
       account_number: acc.number, name: acc.name, account_type: accountTypeForNumber(acc.number),
     });
-    accountsCreated += 1;
   }
+  const accountsCreated = plan.nyaKonton.length;
+  const accountsSkipped = parsed.accounts.length - accountsCreated;
 
   // 2) Verifikat: importeras med FÄRSKA nummer i importserien 'I'; ursprungligt
   //    serie/nummer bevaras i beskrivningen. postVoucher tvingar debet=kredit.
