@@ -19,6 +19,8 @@ import { AccountNumberSchema } from '../lib/validation.js';
 import { lasBaselineandring, lasForslagsunderlag } from './uppdragImport.js';
 import { lasKontraktsparter } from './uppdragKontrakt.js';
 import { payrollTaxLinkFacts } from './payroll.js';
+import { computeYearResult } from './bokslut.js';
+import { previewSieImport } from './sieImport.js';
 import { MAPPABLE_VAT_BOX_CODES, listVatBoxAccounts, vatBoxSources, type VatBoxAccount } from './vatDeclaration.js';
 
 export const CARD_TEXT = {
@@ -40,6 +42,10 @@ export const CARD_TEXT = {
   aterkommande: (datum: string) => `Återkommande fakturor till och med ${datum}`,
   gallring: (manader: number) => `Relationsdata äldre än ${manader} månader`,
   kontolista: (n: number) => `Kontolista för momsrutorna · ${n} ${n === 1 ? 'konto' : 'konton'}`,
+  periodiseringsfond: 'Periodiseringsfond', bolagsskatt: 'Bolagsskatt', aretsResultat: 'Årets resultat', sieImport: 'SIE-import',
+  sieRakenskapsar: (ar: string) => `räkenskapsår ${ar}`,
+  sieInnehall: (verifikat: number, nya: number) => `${verifikat} verifikat, ${nya} ${nya === 1 ? 'nytt konto' : 'nya konton'}`,
+  sieOlasbar: 'SIE-texten går inte att läsa',
 } as const;
 
 const SEP = ' · ';
@@ -364,6 +370,20 @@ async function skattebetalningsfakta(client: PoolClient, companyId: string, inpu
   return payrollTaxLinkFacts(client, companyId, period, voucherId);
 }
 
+/** Bokslutets och SIE-importens räkenskapsår. Strikt asUuid före SQL; en miss ger null. */
+async function rakenskapsar(client: PoolClient, companyId: string, input: Record<string, unknown>) {
+  const id = asUuid(input.fiscal_year_id);
+  if (!id) return null;
+  const row = await one<{ label: string }>(client, 'SELECT label FROM fiscal_years WHERE id = $1 AND company_id = $2', [id, companyId]);
+  return row ? { id, label: row.label } : null;
+}
+
+/** "Periodiseringsfond 2026 · 50 000,00 kr"; beloppet bara när det är ett säkert heltal. */
+function bokslutspost(rubrik: string, ar: { label: string } | null, ore: unknown): string {
+  const post = ar ? `${rubrik} ${ar.label}` : `${rubrik}${SEP}${CARD_TEXT.postenFinnsInte}`;
+  return typeof ore === 'number' && Number.isSafeInteger(ore) ? `${post}${SEP}${kr(ore)}` : post;
+}
+
 /**
  * Läsbar sammanfattning av vad ett förslag faktiskt rör. null när åtgärden
  * inte pekar på någon post (då räcker kortets fältlista).
@@ -395,6 +415,25 @@ export async function describeApproval(
   if (action === 'set_vat_box_accounts') {
     const n = Array.isArray(input.accounts) ? input.accounts.length : 0;
     return CARD_TEXT.kontolista(n);
+  }
+  // Bokslutet och SIE-importen: räkenskapsåret och vad som bokförs. Utan träff
+  // på räkenskapsåret körs ingen beräkning; SIE-texten läses bara som två tal.
+  if (action === 'book_periodiseringsfond') {
+    return bokslutspost(CARD_TEXT.periodiseringsfond, await rakenskapsar(client, companyId, input), input.amount_ore);
+  }
+  if (action === 'book_corporate_tax') {
+    return bokslutspost(CARD_TEXT.bolagsskatt, await rakenskapsar(client, companyId, input), input.amount_ore);
+  }
+  if (action === 'book_year_result') {
+    const ar = await rakenskapsar(client, companyId, input);
+    return bokslutspost(CARD_TEXT.aretsResultat, ar, ar ? await computeYearResult(client, companyId, ar.id) : null);
+  }
+  if (action === 'import_sie') {
+    const ar = await rakenskapsar(client, companyId, input);
+    if (!ar) return `${CARD_TEXT.sieImport}${SEP}${CARD_TEXT.postenFinnsInte}`;
+    const plan = await previewSieImport(client, companyId, input.sie_content);
+    return [CARD_TEXT.sieImport, CARD_TEXT.sieRakenskapsar(ar.label),
+      plan ? CARD_TEXT.sieInnehall(plan.verifikat, plan.nyaKonton) : CARD_TEXT.sieOlasbar].join(SEP);
   }
   const parts: string[] = [];
 
@@ -514,6 +553,8 @@ export async function describeApproval(
 // ---------------------------------------------------------------------------
 export interface ApprovalExplanation {
   change: { from: string; to: string } | null;
+  /** Flera före → efter i fast ordning; change är då den första. */
+  changes?: { from: string; to: string }[];
   why: string | null;
   source: { label: string; href: string } | null;
   /** Ändrat läge eller beloppsskillnad som visas utan att stoppa godkännandet. */
@@ -521,6 +562,9 @@ export interface ApprovalExplanation {
 }
 
 const kr = (ore: number): string => formatOre(ore, { currency: true });
+
+/** Betalningsfälten som update_supplier_payment_details kan ändra, i kortets ordning. */
+const BETALNINGSFALT = ['bankgiro', 'plusgiro'] as const;
 
 /** En organisations roll i ord (0087: kund, leverantor, partner, myndighet, intern). */
 const ROLL_ORD = { kund: 'Kund', leverantor: 'Leverantör', partner: 'Partner', myndighet: 'Myndighet', intern: 'Intern' } as const;
@@ -907,6 +951,22 @@ export async function explainApproval(
     };
   }
 
+  // Ny betalningsmottagare: en post per fält som indata ändrar. Bara en egen
+  // strängnyckel som skiljer sig från det lagrade värdet ger en post.
+  if (action === 'update_supplier_payment_details') {
+    const supplierId = asUuid(input.supplier_id);
+    if (!supplierId) return none;
+    const row = await one<{ bankgiro: string | null; plusgiro: string | null }>(client,
+      'SELECT bankgiro, plusgiro FROM suppliers WHERE id = $1 AND company_id = $2', [supplierId, companyId]);
+    if (!row) return none;
+    const changes = BETALNINGSFALT.flatMap((falt) => {
+      const nytt = Object.hasOwn(input, falt) ? input[falt] : undefined;
+      if (typeof nytt !== 'string' || nytt === (row[falt] ?? '')) return [];
+      return [{ from: `${FIELD_LABELS[falt]} ${row[falt] || CARD_TEXT.tomt}`, to: nytt || CARD_TEXT.tomt }];
+    });
+    return { change: changes[0] ?? null, changes, why: null, source: null };
+  }
+
   const partyId = asUuid(input.party_id);
   if (partyId && action === 'anonymize_party') {
     const table = input.party_type === 'supplier' ? 'suppliers' : 'customers';
@@ -993,7 +1053,8 @@ export async function forslagskort(
   return {
     id: approval.id, atgard: utanUuid(approval.action), titel: utanUuid(opts.title ?? CARD_TEXT.okandAtgard),
     franAgent: approval.requested_actor === 'agent', postbeteckning: post === null ? null : utanUuid(post),
-    andringar: explanation.change ? [{ fore: utanUuid(explanation.change.from), efter: utanUuid(explanation.change.to) }] : [],
+    andringar: (explanation.changes ?? (explanation.change ? [explanation.change] : []))
+      .map((c) => ({ fore: utanUuid(c.from), efter: utanUuid(c.to) })),
     varfor: explanation.why === null ? null : utanUuid(explanation.why),
     varning: explanation.warning ? { chip: utanUuid(explanation.warning.chip), text: utanUuid(explanation.warning.text) } : null,
     kalla: explanation.source ? { text: utanUuid(explanation.source.label), href: explanation.source.href } : null,

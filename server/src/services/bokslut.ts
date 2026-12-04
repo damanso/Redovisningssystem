@@ -94,19 +94,28 @@ export async function bookCorporateTax(
 }
 
 /**
- * Överför årets resultat till eget kapital. R = nettot av resultatkonton 3000–8989
- * (kredit − debet, inkl. skatt och bokslutsdispositioner). Vinst: 8999 debet /
- * 2099 kredit; förlust omvänt. Nollställer resultaträkningen och lägger resultatet
- * i eget kapital. En gång per räkenskapsår (källtyp-spärr).
+ * Årets resultat R = nettot av resultatkonton 3000–8989 (kredit − debet, inkl.
+ * skatt och bokslutsdispositioner) i öre. Förslagskortet visar samma summa som
+ * bookYearResult bokför.
+ */
+export async function computeYearResult(client: PoolClient, companyId: string, fiscalYearId: string): Promise<number> {
+  const fy = await loadFy(client, companyId, fiscalYearId);
+  const rows = await accountSums(client, companyId, { from: fy.from, to: fy.to });
+  return rows.filter((r) => r.account_number >= 3000 && r.account_number <= 8989)
+    .reduce((s, r) => s + (r.credit_ore - r.debit_ore), 0);
+}
+
+/**
+ * Överför årets resultat (computeYearResult) till eget kapital. Vinst: 8999
+ * debet / 2099 kredit; förlust omvänt. Nollställer resultaträkningen och lägger
+ * resultatet i eget kapital. En gång per räkenskapsår (källtyp-spärr).
  */
 export async function bookYearResult(
   client: PoolClient, companyId: string, userId: string, fiscalYearId: string,
 ): Promise<Record<string, unknown>> {
   const fy = await loadFy(client, companyId, fiscalYearId);
   if (fy.locked) throw new ConflictError('year_locked', 'räkenskapsåret är låst');
-  const rows = await accountSums(client, companyId, { from: fy.from, to: fy.to });
-  const result = rows.filter((r) => r.account_number >= 3000 && r.account_number <= 8989)
-    .reduce((s, r) => s + (r.credit_ore - r.debit_ore), 0);
+  const result = await computeYearResult(client, companyId, fiscalYearId);
   if (result === 0) return { skipped: true, reason: 'noll resultat' };
 
   const lines = result > 0

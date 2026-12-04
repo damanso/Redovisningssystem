@@ -153,6 +153,21 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-04 — 1-10-forslagskortet-visar-bokslut-sie-import-och-ny-betalningsmottagare-i-klartext (FR-27).**
+  Förslagskorten i Att göra visar "Periodiseringsfond 2026 · 50 000,00 kr",
+  "Bolagsskatt 2026 · …", "Årets resultat 2026 · …" och "SIE-import ·
+  räkenskapsår 2026 · 1 verifikat, 2 nya konton"; betalningsmottagaren får
+  före → efter per ändrat fält ("Bankgiro 5776-6446 → 5050-1055", sedan
+  plusgiro). `sieImport.ts`: `planSieImport` (bara konton 1000–9999 till
+  `ANY(int[])`, så att ett jättenummer inte fäller transaktionen med 22003)
+  är importens enda väg till kontona, och `previewSieImport` ger två tal
+  eller null utan att läsa felets text. `bokslut.ts`: `computeYearResult`
+  är summan som `bookYearResult` bokför. `approvalSummary.ts`: fyra grenar i
+  `describeApproval` (räkenskapsåret efter `asUuid` + `one()`, en miss ger
+  "· Posten finns inte längre" utan beräkning), `ApprovalExplanation.changes`
+  (valfri) och `forslagskort` läser `changes` före `change`. Vyn, registret,
+  scheman, MCP_ACTIONS och migrationerna orörda. Prov:
+  `forslagskort-bokslut-sie` (ny, 13 fall) och F2.1 i `bokslut`.
 - **2026-12-03 — 10-6-ett-markt-tidsforslag-avgors-med-ett-klick (FR-44, NFR-4).**
   Ny ren regel `server/src/lib/forslagsmarkering.ts`: den slutna listan
   `FORSLAGSMARKERINGAR` (`Möjlig dubblett:`, `Möjlig felroutning:`), den fasta

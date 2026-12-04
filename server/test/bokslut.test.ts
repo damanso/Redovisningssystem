@@ -4,6 +4,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import supertest from 'supertest';
 import { api, app, createCompany, createFiscalYear, registerUser, withAdmin, type TestUser } from './helpers.js';
+import { withTenantTransaction } from '../src/db/tx.js';
+import { computeYearResult } from '../src/services/bokslut.js';
 
 let user: TestUser;
 let companyId: string;
@@ -67,8 +69,12 @@ describe('bokförda bokslutstransaktioner', () => {
   });
 
   it('överför årets resultat till eget kapital (2099) — en gång', async () => {
+    // F2.1: förslagskortets resultat är samma summa som bokningen sedan bokför.
+    const fore = await withTenantTransaction(user.userId, companyId, (c) => computeYearResult(c, companyId, fiscalYearId));
+    expect(fore).toBe(47640_00);
     const res = await approveAction('book_year_result', { fiscal_year_id: fiscalYearId });
     expect(res.body.result.result_ore).toBe(47640_00);
+    expect(res.body.result.result_ore).toBe(fore);
     const r = await k2();
     // Årets resultat är nu flyttat till fritt eget kapital (2099); resultatbäraren
     // 8999 nollar resultaträkningens EK-post i balansräkningen.
