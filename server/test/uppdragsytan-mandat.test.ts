@@ -146,6 +146,11 @@ const FALL = {
     expect(r.handling.typ).toBe('uppdrag_avslutat'); expect((await saklage(f)).projekt[0].status).toBe('closed');
     expect(r.handling.avtal).toHaveLength(1); expect(r.handling.avtal[0].contract_id).toBe(f.contract);
     const avtal = (await saklage(f)).avtal[0]; expect(r.handling.avtal[0].oppna).toEqual(avtal.avslutat_med_oppna);
+    const slutkopia = await withAdmin(async (c) => (await c.query(
+      'SELECT id AS registerkopia_id,registerversion,registerhash FROM uppdrag_registerkopia WHERE company_id=$1 AND contract_id=$2 ORDER BY registerversion DESC LIMIT 1', [f.company, f.contract],
+    )).rows[0]);
+    expect(slutkopia).toBeDefined();
+    expect(r.handling.avtal[0].slutkopia).toEqual(slutkopia);
     expect(r.handling.project_id).toBe(f.project); expect(r.handling.status).toBe('closed');
   } },
   registrera_uppdragsbeslut: { koa: () => nyttFall('registrera_uppdragsbeslut'), kalla: (f) => ({ typ: 'anteckning', id: (f.input.kalla as { id: string }).id }), handling: async (r, f) => {

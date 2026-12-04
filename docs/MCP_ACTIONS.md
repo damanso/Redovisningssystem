@@ -1915,9 +1915,15 @@ köposten kvar.
     ett fel fäller hela svepet, utan att stänga kön.
   - `{ lage: 'fel', fel }` → `ko_status = 'fel'` med senaste felets egna ord i
     `ko_fel` och försöksräknaren ökad med ett. Posten står kvar i hämtningen.
+  - **Stängt uppdrag (Story 8.4):** bara registerkopians köpost med version tar
+    emot utfall. Kvittensen skriver bara `ko_status`, `ko_fel`, `forsok` och
+    `extern_id`, aldrig `status`. En köpost utan version ger
+    `409 uppdrag_avslutat`, även om den redan är ersatt. Äldre oskrivna poster
+    ersätts då bara om de också har version; den frysta historiken står kvar.
   - **Idempotens:** upprepad `skriven` med samma Drive-id ger 200 utan ändring,
     om version och hash stämmer när de skickas. Båda utfallen mot en `ersatt`
-    köpost ger 200 utan ändring, också med annan version och hash.
+    köpost ger 200 utan ändring, också med annan version och hash, med undantaget
+    ovan för en köpost utan version på ett stängt uppdrag.
   - **409 `ingen_oppen_kopost`** gäller en rad utan köpost (`ko_status` NULL),
     `fel` mot en skriven post och `skriven` med ett annat Drive-id mot en
     skriven post. Version och hash prövas under avtalslåset före det skrivna
@@ -2075,15 +2081,15 @@ skrivet före Story 5.3 saknar listan tills nästa svep.
   poolad anslutning (till skillnad från migratorns sessionslås). Ingen ny felkod:
   läget är ett resultat, och auditraden `action.executed:kor_uppdragssvep` skrivs
   av `executeAction` som för varje annan åtgärd.
-- **Stängda uppdrag hoppas.** `projects.status` läses FÖRE varje skrivning, så
-  0068:s `vagrar_skrivning_pa_avslutat()` aldrig träffas (FR-8) — annars hade ett
-  uppdrag som avslutades i går fällt hela körningen. De listas i `hoppade`, och
-  varken deras referenser eller deras köposter kommer med i arbetslistan.
-  **Detsamma gäller `drive_kopior[]`:** kön delas bara ut för öppna uppdrag, men
-  ett uppdrag kan stängas mellan två svep, och rapporten är en UPDATE på
-  `uppdrag_referens` — samma trigger. En sådan rapport hoppas och redovisas i
-  `hoppade_kopior[]` (`referens_id` + uppdraget). Köposten står kvar orörd, men
-  delas aldrig ut igen så länge uppdraget är stängt.
+- **Stängda uppdrags referenser hoppas; frysta kopior färdigställs (Story 8.4).**
+  Uppdrag som inte är aktiva listas i `hoppade` och deras referenser verifieras
+  inte eller delas ut för verifiering. Arbetslistans `drive_ko` innehåller
+  däremot köade och felade kopior med version också för stängda uppdrag, med
+  lagrad text och hash. `drive_kopior[]` för en sådan post går till kvittensen
+  genom migrationen `0106_slutkopians_undantag.sql`.
+  Bara en rapport för en köpost utan version på ett uppdrag som inte är aktivt
+  hoppas till `hoppade_kopior[]` (`referens_id` + uppdraget). Den köposten står
+  orörd och delas inte ut. Svepet fryser inga nya versioner på stängda uppdrag.
 
 **Förslagen är CACHE, aldrig en åtgärd.** De rör aldrig `uppdrag_leverabel` eller `receipts`. S3.2 bekräftar statusbytet, och bindningssteget nedan köar varje kostnadsbindning för en människas godkännande (Story 1.8).
 
@@ -2423,12 +2429,17 @@ som varje annat förslag.
 
 - `avsluta_uppdrag` (**sensitive**, ingen `kravManniska`) — `project_id`.
   Avslutar uppdraget: fryser listan över det som stod öppet i
-  `contracts.avslutat_med_oppna` och stänger sedan projektet
-  (`services/uppdragAvslut.ts`). **Förslaget får köas av vem som helst — bara en
-  människa godkänner** (1E Del 4). Okänt uppdrag ger **404 `not_found`** och ett
+  `contracts.avslutat_med_oppna`, fryser och köar slutkopian per avtal och
+  stänger sedan projektet (`services/uppdragAvslut.ts`). Svaret och
+  beslutsradens `handling.avtal[]` bär per avtal
+  `slutkopia: { registerkopia_id, registerversion, registerhash }` (Story 8.4).
+  Innehållet och hashen fryses i samma transaktion före stängningen.
+  **Förslaget får köas av vem som helst — bara en människa godkänner**
+  (1E Del 4). Okänt uppdrag ger **404 `not_found`** och ett
   redan avslutat **409 `uppdrag_redan_avslutat`**: listan är fryst historik (1E
-  §3.1) och skrivs aldrig om. Ingen migration (0068 bär både kolumnen och
-  triggern), ingen ny felkodsfamilj.
+  §3.1) och skrivs aldrig om. Migrationen `0106_slutkopians_undantag.sql`
+  utgår från 0104:s triggerfunktion och släpper bara slutkopians fyra köfält;
+  listan och versionsinnehållet är fortsatt fryst historik.
 - **Förslaget prövas när det läggs, och registret läses igen i verkställigheten.**
   `provaForslag` på åtgärden kör `provaAvslutsforslag` i köningens transaktion,
   före köposten och auditraden. Redan vid förslaget gäller 404 `not_found`
@@ -2441,15 +2452,17 @@ som varje annat förslag.
   kopieanrop och hålls till commit. Efter eventuell väntan läses registret i en
   ny sats, så en samtidig imports nya leverabler och statusbyten ingår i listan
   som fryses.
-- **Ordningen är lista → stängning, i EN transaktion.** Per avtal på uppdraget
+- **Ordningen är lista → audit → slutkopia per avtal → stängning, i EN transaktion.**
+  Per avtal på uppdraget
   sätts `avslutat_med_oppna` till avtalets koder ur regelns `oppna`: avtalets
   öppna koder i regelns ordning, tom array när inget står öppet (Story 8.2).
   Auditraden `uppdrag.avslutat_med_oppna` (listan i `details`) skrivs i samma
-  transaktion. **Tom array när inget står öppet** —
-  NULL betyder därmed "aldrig avslutad via åtgärden". Först därefter stängs
-  projektet, och 0068:s `vagrar_skrivning_pa_avslutat()` hinner alltså aldrig se
-  ett stängt uppdrag före kolumnifyllnaden. Faller något rullas hela avslutet
-  tillbaka.
+  transaktion. Därefter anropas `koaRegisterkopia` per avtal: en ny version
+  med fryst innehåll och hash köas före stängningen (Story 8.4).
+  **Tom array när inget står öppet** — NULL betyder därmed "aldrig avslutad via
+  åtgärden". Först därefter stängs projektet, och avslutstriggern hinner alltså
+  aldrig se ett stängt uppdrag före kolumnifyllnaden och frysningen. Faller något
+  rullas hela avslutet tillbaka.
 - **Beslutet visas med registret framför David.** Undantagsvyns post `avslut`
   bär fältet `avslut` med varje leverabels avtal, kod, namn och läge i ord samt
   `genomforbart` ur samma läsning. Fältet Registret visar också ett tomt register
@@ -2462,9 +2475,13 @@ som varje annat förslag.
   'closed')` — aldrig till `executeAction('set_project_status')`. Samma regel som
   `andra_baseline` följer mot `skrivBaselineversion`: `set_project_status` behåller
   sin `kravManniska` orörd, och `project.set_status`-auditraden skrivs som
-  vanligt av tjänsten. Efter avslutet fäller triggern alla fyra räckvidderna
+  vanligt av tjänsten. Efter avslutet skyddar triggern alla fyra räckvidderna
   (modultabellerna, `contract_parts`, `receipts.contract_part_id`,
   `time_entries.contract_part_id`) medan SELECT fortsätter gå igenom.
+  Story 8.4:s enda undantag är UPDATE av en redan versionsbunden köpost i
+  `uppdrag_referens`: raden måste vara identisk när `ko_status`, `ko_fel`,
+  `forsok` och `extern_id` tagits bort. Både gammal och ny avtalskoppling
+  prövas fortfarande, så en ompekning fälls.
 
 **Vyn:** uppdragets förstasida (`/app/c/:id/projects/:projectId`) visar för ett
 STÄNGT uppdrag med satt `avslutat_med_oppna` en panel **Öppet vid avslutet**

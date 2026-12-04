@@ -661,6 +661,18 @@ export async function rapporteraDriveKopia(
   // måste läsas med en ny ögonblicksbild efter eventuell låsväntan.
   const rad = await lasKoreferens(client, companyId, data.referens_id);
   if (!rad) throw new NotFoundError('uppdrag_referens');
+  const projekt = await client.query<{ status: string }>(
+    `SELECT p.status FROM contracts c
+       JOIN projects p ON p.id = c.project_id AND p.company_id = c.company_id
+      WHERE c.id = $1 AND c.company_id = $2`,
+    [rad.contract_id, companyId],
+  );
+  const stangt = projekt.rows[0]?.status === 'closed';
+  // B-17: bara redan frysta kopior får kvitteras efter avslutet. Prövningen
+  // föregår även ersatt-returen, så en post utan version alltid får samma svar.
+  if (stangt && rad.registerkopia_id === null) {
+    throw new ConflictError('uppdrag_avslutat', 'Uppdraget är avslutat, och bara registerkopians köpost tar emot utfall.');
+  }
   if (rad.ko_status === 'ersatt') return rad;
   if (rad.ko_status === null) {
     throw new ConflictError(
@@ -701,7 +713,11 @@ export async function rapporteraDriveKopia(
   try {
     await client.query(
       data.utfall.lage === 'skriven'
-        ? `UPDATE uppdrag_referens
+        ? stangt
+          ? `UPDATE uppdrag_referens
+                SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1
+              WHERE id = $1 AND company_id = $2`
+          : `UPDATE uppdrag_referens
               SET ko_status = 'skriven', ko_fel = NULL, extern_id = $3, forsok = forsok + 1,
                   status = CASE WHEN extern_id IS DISTINCT FROM $3 THEN 'overifierad' ELSE status END
             WHERE id = $1 AND company_id = $2`
@@ -716,6 +732,7 @@ export async function rapporteraDriveKopia(
         `UPDATE uppdrag_referens r SET ko_status = 'ersatt'
           WHERE r.company_id = $1 AND r.contract_id = $2 AND r.extern_nyckel = 'registerkopia'
             AND r.ko_status IN ('koad', 'fel') AND r.id <> $3
+            ${stangt ? 'AND r.registerkopia_id IS NOT NULL' : ''}
             AND (r.registerkopia_id IS NULL OR (
               SELECT k.registerversion FROM uppdrag_registerkopia k
                WHERE k.id = r.registerkopia_id AND k.company_id = r.company_id

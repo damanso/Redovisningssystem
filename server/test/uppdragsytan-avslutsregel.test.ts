@@ -292,9 +292,15 @@ describe('OA avslut med öppna leverabler', () => {
     const res = await api.post(`${co()}/approvals/${id}/approve`).set(auth()).send({});
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body.result.status).toBe('closed');
+    const slutkopia = async (contractId: string) => withAdmin(async (c) => (await c.query(
+      'SELECT id AS registerkopia_id,registerversion,registerhash FROM uppdrag_registerkopia WHERE company_id=$1 AND contract_id=$2 ORDER BY registerversion DESC LIMIT 1', [companyId, contractId],
+    )).rows[0]);
+    const uKopia = await slutkopia(u.avtalId);
+    const tKopia = await slutkopia(t.avtalId);
+    expect(uKopia).toBeDefined(); expect(tKopia).toBeDefined();
     expect(res.body.result.avtal).toEqual([
-      { contract_id: u.avtalId, namn: 'OA c', oppna: ['L2', 'L4'] },
-      { contract_id: t.avtalId, namn: 'OA c tillägg', oppna: ['T1'] },
+      { contract_id: u.avtalId, namn: 'OA c', oppna: ['L2', 'L4'], slutkopia: uKopia },
+      { contract_id: t.avtalId, namn: 'OA c tillägg', oppna: ['T1'], slutkopia: tKopia },
     ]);
     expect(await tillstand(u)).toEqual({ status: 'closed', avslutat_med_oppna: ['L2', 'L4'] });
     expect(await tillstand(t)).toEqual({ status: 'closed', avslutat_med_oppna: ['T1'] });
@@ -313,8 +319,8 @@ describe('OA avslut med öppna leverabler', () => {
     expect(beslut[0].utfall).toBe('ja');
     expect(beslut[0].handling.typ).toBe('uppdrag_avslutat');
     expect(beslut[0].handling.avtal).toEqual([
-      { contract_id: u.avtalId, oppna: ['L2', 'L4'] },
-      { contract_id: t.avtalId, oppna: ['T1'] },
+      { contract_id: u.avtalId, oppna: ['L2', 'L4'], slutkopia: uKopia },
+      { contract_id: t.avtalId, oppna: ['T1'], slutkopia: tKopia },
     ]);
     const forsta = await sida(bas(u));
     const start = forsta.indexOf('aria-labelledby="avslut-oppet"');
@@ -410,9 +416,8 @@ describe('OA avslut med öppna leverabler', () => {
     await withAdmin(async (c) => {
       const leverabler = (await c.query('SELECT kod,status FROM uppdrag_leverabel WHERE contract_id=$1 ORDER BY kod', [avslutForst.avtalId])).rows;
       expect(leverabler).toEqual([{ kod: 'L1', status: 'godkand' }]);
-      for (const tabell of ['contract_parts', 'uppdrag_registerkopia']) {
-        expect((await c.query(`SELECT id FROM ${tabell} WHERE company_id=$1 AND contract_id=$2`, [companyId, avslutForst.avtalId])).rows).toEqual([]);
-      }
+      expect((await c.query('SELECT id FROM contract_parts WHERE company_id=$1 AND contract_id=$2', [companyId, avslutForst.avtalId])).rows).toEqual([]);
+      expect((await c.query('SELECT registerversion FROM uppdrag_registerkopia WHERE company_id=$1 AND contract_id=$2', [companyId, avslutForst.avtalId])).rows).toEqual([{ registerversion: 1 }]);
     });
   });
   it('OA f från Leveranserna genom undantagsvyns Ja till den frysta panelen', async () => {

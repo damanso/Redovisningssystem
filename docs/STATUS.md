@@ -153,6 +153,10 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-04 — Omtag 8-4-slutkopian-fryses-fore-stangningen-och-fardigstalls-efter-avslutet.** Rättat dubbla resultatkolumner i provriggens versionsläsning, köläsning och insättningssvar i `server/test/uppdragsytan-slutkopian.test.ts`. Unika alias bevarar texttidernas precision och hela rader; sorteringen använder tabellens kolumner. Alla tre resultat kontrolleras mot dubbla kolumnnamn, och SK b har negativ kontroll för båda tidsfälten. Samma 17 fall och historikassertioner kvar. `npm run typecheck` → exit 0 före och efter rättningen. Två försök med enbart den nya provfilen → `connect EPERM 127.0.0.1:5433`, exit 1 före testfallen; inga gröna databasutfall påstås. Full svit och oförändrade prov utelämnade enligt Davids körregel. Berättelsen står kvar i review enligt databasundantaget; kedjan verifierar. Befintligt formspråk bevaras.
+
+- **2026-12-04 — 8-4-slutkopian-fryses-fore-stangningen-och-fardigstalls-efter-avslutet (FR-8, FR-11, NFR-3).** Avslutet fryser och köar slutkopian per avtal före stängningen och binder den i beslutsraden. Migration 0106 tillåter enbart de fyra köfälten på redan versionsbundna köposter; svepet delar ut och kvitterar dem också efter avslut. 17 nya fall i `uppdragsytan-slutkopian.test.ts` och fem anpassade provfiler. `npm run typecheck` passerade båda TypeScript-konfigurationerna (exit 0). Databasprovens före/efter-försök nekades av sandlådan (`connect EPERM 127.0.0.1:5433`); inga gröna databasutfall påstås. Full svit, oförändrade prov, provvakten och build kördes inte enligt Davids körregel; kedjan verifierar efter bygget och prövar Hermes märkning i drift. Befintliga vyer och formspråk bevaras, köstatus och tekniska fel stannar på driftytan. Ingen driftsättning gjord.
+
 - **2026-12-04 — 1-10-forslagskortet-visar-bokslut-sie-import-och-ny-betalningsmottagare-i-klartext (FR-27).**
   Förslagskorten i Att göra visar "Periodiseringsfond 2026 · 50 000,00 kr",
   "Bolagsskatt 2026 · …", "Årets resultat 2026 · …" och "SIE-import ·
