@@ -153,6 +153,20 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-06 — Story 10.8 (crm): åtgärderna för åtaganden tar emot och visar klockslaget (Ö85):**
+  `record_crm_commitment` har fått `due_at: IsoDateTimeSchema.optional()` och
+  `update_crm_commitment` `due_at: IsoDateTimeSchema.nullable().optional()` i
+  sina strikta scheman i `actions/registry.ts`. De befintliga handlarna för
+  fältet till 10.7:s tjänst. Ingen handlare, titel, beskrivning, tjänst eller
+  migration är ändrad, och ingen annan åtgärd har fältet. Ett `due_at` utan
+  tidszon fälls med 400 `validation_error` (detaljen `due_at`).
+  docs/MCP_ACTIONS.md har fått avsnittet «Klockslaget på ett åtagande (crm 10.8)»
+  sist. Prov: KA1.1 och KA1.2 i den nya `server/test/crm-commitment-due-at.test.ts`.
+  Kört: `npm run typecheck` utan fel, och provfilen röd före koden (KA1.1: okänd
+  nyckel `due_at`, KA1.2: rubriken saknas) och grön efter (2 av 2). Inte kört:
+  hela sviten, befintliga prov och provvakten, enligt Davids körregel; kedjan
+  kör dem efter bygget.
+
 - **2026-12-06 — Story 10.7 (crm): tjänsten sparar ett klockslag på ett åtagande (Ö85):**
   Migration 0107 lägger till `crm.commitments.due_at timestamptz` (additiv,
   ingen bakåtfyllnad). `dueFields` i `services/crmRelations.ts` är det enda

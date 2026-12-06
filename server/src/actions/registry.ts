@@ -3078,6 +3078,8 @@ export const ACTIONS: readonly ActionDef<never>[] = [
         direction: z.enum(['we_owe', 'they_owe']),
         body: safeText(2000),
         due_date: IsoDateSchema.optional(),
+        // Klockslaget; tjänsten sätter datumet ur det (story 10.8).
+        due_at: IsoDateTimeSchema.optional(),
         occurred_at: IsoDateTimeSchema,
         source_system: z.enum(['gmail', 'calendar', 'linear', 'manual']),
         source_ref: safeText(300).optional(),
@@ -3129,6 +3131,8 @@ export const ACTIONS: readonly ActionDef<never>[] = [
       body: correctionText().optional(),
       direction: z.enum(['we_owe', 'they_owe']).optional(),
       due_date: IsoDateSchema.nullable().optional(),
+      // Klockslaget; tjänsten sätter datumet ur det, och null tar bort det (story 10.8).
+      due_at: IsoDateTimeSchema.nullable().optional(),
       occurred_at: IsoDateTimeSchema.optional(),
     }).strict(),
     handler: (ctx, i) => updateCommitment(ctx.client, ctx.companyId, ctx.userId, i as never, { source: sourceForActor(ctx.actor) }),
