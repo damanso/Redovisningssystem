@@ -1471,6 +1471,27 @@ function dueFields(input: DueFields, nu: Date | string | null): DueFields {
 }
 
 /**
+ * Snabbrutans datum och klockslag, väggtid i Europe/Stockholm, som en tidpunkt
+ * (story 10.6): vyn skickar svaret som due_at till record_crm_commitment och
+ * räknar aldrig själv, och dagen sätts sedan av dueFields. Zonen prövas som
+ * +01:00 och +02:00, i den ordningen, och den första tidpunkt vars väggtid i
+ * Stockholm är just datumet och klockslaget vinner. Ingen träff — en tid i
+ * sommartidens hopp, eller ett datum som inte finns och rullar till ett annat —
+ * ger undefined, liksom fel form.
+ */
+export function dueAtFromLocal(datum: string, klockslag: string): string | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(datum) || !/^\d{2}:\d{2}$/.test(klockslag)) return undefined;
+  for (const zon of ['+01:00', '+02:00']) {
+    const at = new Date(`${datum}T${klockslag}:00${zon}`);
+    if (Number.isNaN(at.getTime())) continue;
+    if (at.toLocaleString('sv-SE', { timeZone: 'Europe/Stockholm' }) === `${datum} ${klockslag}:00`) {
+      return at.toISOString();
+    }
+  }
+  return undefined;
+}
+
+/**
  * Efter vakten följs paret åt: stoppade den klockslaget eller datumet stryks båda
  * ur skrivningen, så att vakten aldrig lämnar ett datum som inte är klockslagets.
  * `blocked` är bara det vakten stoppade, och det är det kept_human_fields listar.

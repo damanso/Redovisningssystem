@@ -5,10 +5,16 @@
 // finns i de två åtgärdernas scheman. Facit är literaler, aldrig hämtade ur koden
 // som prövas. KA1.3 och KA1.4 kom ur granskningen: schemat godtog en tidpunkt som
 // inte finns (2026-02-30T09:00:00+01:00), och tjänsten flyttade den till 2 mars.
+//
+// Story 10.6: snabbrutan på Min sida tar ett klockslag. Vyn räknar aldrig själv:
+// väggtiden i Stockholm blir en tidpunkt i tjänstens dueAtFromLocal (KS1.2), och
+// rutten skickar den som due_at till record_crm_commitment (KS1.1).
 import { readFile } from 'node:fs/promises';
+import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { IsoDateTimeSchema } from '../src/lib/validation.js';
-import { api, createCompany, registerUser, type TestUser } from './helpers.js';
+import { dueAtFromLocal } from '../src/services/crmRelations.js';
+import { api, app, createCompany, registerUser, type TestUser } from './helpers.js';
 
 const KUND = 'Klockslagets kund AB';
 
@@ -285,5 +291,67 @@ describe('klockslaget genom åtgärderna (crm 10.8)', () => {
       '2026-12-10T09:00:00+16:00', '2026-12-10T09:00:00-16:00', '2026-12-10T09:00:00+01:60',
       '2026-12-10', '2026-12-10T09:00:00', ...OGILTIGA]) prova(v, false);
     expect(avvikelser, 'den gemensamma tidpunkten godtar en tidpunkt som inte finns').toEqual([]);
+  });
+});
+
+describe('klockslaget i snabbrutan på Min sida (crm 10.6)', () => {
+  it('KS1.1 snabbrutan sparar datum och klockslag genom record_crm_commitment och vägrar ett klockslag utan datum', async () => {
+    // Given snabbrutan på Min sida med en relation i bolaget och Davids inloggade session
+    // When David postar F med datum 2026-12-10 och klockslag 00:30, G med bara datum 2026-12-10, H utan datum och I
+    //   med klockslag 09:00 utan datum
+    // Then svarar alla fyra 302, list_crm_commitments ger F (2026-12-09T23:30:00.000Z, 2026-12-10), G (null,
+    //   2026-12-10) och H (null, null) med source_ref min-sida:, och I sparas inte
+    // krav: svar == [302, 302, 302, 302] and tid(F) == ("2026-12-09T23:30:00.000Z", "2026-12-10") and tid(G) ==
+    //   (None, "2026-12-10") and tid(H) == (None, None) and ref(F).startswith("min-sida:") and
+    //   ref(G).startswith("min-sida:") and not finns(I)
+    const ua = supertest.agent(app);
+    await ua.post('/app/login').type('form').send({ email: user.email, password: 'mycket-hemligt-losen-123' });
+    const back = `/app/c/${bolag}/min-sida`;
+
+    // Formuläret skickar tomma fält som tomma strängar, precis som webbläsaren.
+    const svar: number[] = [];
+    for (const [text, datum, klockslag] of [
+      ['Snabbrutan F.', '2026-12-10', '00:30'],
+      ['Snabbrutan G.', '2026-12-10', ''],
+      ['Snabbrutan H.', '', ''],
+      ['Snabbrutan I.', '', '09:00'],
+    ]) {
+      const r = await ua.post(`/app/c/${bolag}/min-sida/ny`).type('form')
+        .send({ text, datum, klockslag, org: relation, back });
+      svar.push(r.status);
+    }
+
+    const lista = await rader();
+    /** Klockslaget, datumet och om källan är snabbrutan, per rubrik; en rad som saknas står som «saknas». */
+    const rad = (body: string) => {
+      const r = lista.find((x) => x.body === body);
+      return r ? [r.due_at, r.due_date, String(r.source_ref).startsWith('min-sida:')] : 'saknas';
+    };
+
+    expect({
+      svar, F: rad('Snabbrutan F.'), G: rad('Snabbrutan G.'), H: rad('Snabbrutan H.'), I: rad('Snabbrutan I.'),
+    }, 'snabbrutan sparade inte klockslaget rätt').toEqual({
+      svar: [302, 302, 302, 302],
+      F: ['2026-12-09T23:30:00.000Z', '2026-12-10', true],
+      G: [null, '2026-12-10', true],
+      H: [null, null, true],
+      I: 'saknas',
+    });
+  });
+
+  it('KS1.2 väggtiden i Stockholm blir en tidpunkt, och en tid som inte finns eller fel form ger undefined', () => {
+    // Given dueAtFromLocal exporterad ur tjänsten
+    // When den anropas med (2026-12-10, 00:30), (2027-06-10, 09:00), (2027-03-28, 02:30) och (2026-12-10, 9:00)
+    // Then blir svaren 2026-12-09T23:30:00.000Z, 2027-06-10T07:00:00.000Z, undefined och undefined
+    // krav: svaren == ["2026-12-09T23:30:00.000Z", "2027-06-10T07:00:00.000Z", None, None]
+    const svaren = [
+      ['2026-12-10', '00:30'], // vintertid, strax efter midnatt: UTC-dagen är en annan
+      ['2027-06-10', '09:00'], // sommartid
+      ['2027-03-28', '02:30'], // sommartidens hopp: 02:30 finns inte i Stockholm
+      ['2026-12-10', '9:00'], // timmen med en siffra
+    ].map(([datum, klockslag]) => dueAtFromLocal(datum!, klockslag!));
+    expect(svaren, 'väggtiden i Stockholm räknades om fel').toEqual([
+      '2026-12-09T23:30:00.000Z', '2027-06-10T07:00:00.000Z', undefined, undefined,
+    ]);
   });
 });
