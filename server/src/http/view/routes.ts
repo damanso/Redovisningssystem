@@ -71,7 +71,7 @@ import {
 import { ContractDraftSchema, type ContractDraftFields, type Kundtraff } from '../../services/contractExtraction.js';
 import { TIDSHJALP, hhmm as tidHhMm, parseDuration } from '../../lib/duration.js';
 import { arMarktForslag, MARKERAD_ORSAK } from '../../lib/forslagsmarkering.js';
-import { assertEventInOrganization, assertPersonInOrganization, getEventFields, type EventFields, customerRelationSummary, getOrganization, getRetention, listCommitments, listOrganizations, listPeople } from '../../services/crmRelations.js';
+import { assertEventInOrganization, assertPersonInOrganization, getEventFields, type EventFields, customerRelationSummary, dueAtFromLocal, getOrganization, getRetention, listCommitments, listOrganizations, listPeople } from '../../services/crmRelations.js';
 import { correctedEventFields, correctedOrganizationFields, parseOpenForm, correctedCustomerFields, parseEditTarget, nameTakenOrganization, mergeCandidate, parseThreadCursor, formatThreadCursor, THREAD_CURSOR_ERROR, parsePersonParam, PERSON_PARAM_ERROR, daysSince, correctedPersonFields, captureTexts, promisedAtFromForm, RETENTION_MISSING_ERROR, retentionPeriodText } from '../../lib/crmRules.js';
 import type { ProvenanceSource } from '../../services/crmProvenance.js';
 import { CAPTURE_PATHS_IN_OPERATION, contactSuggestions, DEFAULT_SILENCE_DAYS, INCLUDE_UNCONFIRMED_AI_COMMITMENTS, relationState, todayView } from '../../services/crmDerivations.js';
@@ -11989,7 +11989,7 @@ const MIN_STIL = html`<style>
   .ms { max-width: 760px; margin: 0 auto; }
   .ms-ny { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 18px; }
   .ms-ny input[type=text] { flex: 1 1 260px; min-height: 44px; font-size: 16px; padding: 8px 12px; }
-  .ms-ny input[type=date], .ms-ny select { min-height: 44px; font-size: 16px; }
+  .ms-ny input[type=date], .ms-ny input[type=time], .ms-ny select { min-height: 44px; font-size: 16px; }
   .ms-ny button { min-height: 44px; }
   .ms-sok { display: flex; gap: 8px; margin-bottom: 12px; }
   .ms-sok input { flex: 1; min-height: 40px; font-size: 16px; padding: 6px 10px; }
@@ -12101,6 +12101,7 @@ viewRouter.get('/c/:companyId/min-sida', pageFor('min-sida', 'Min sida', async (
       <input type="hidden" name="back" value="${back}">
       <input type="text" name="text" required maxlength="2000" placeholder="Ny sak att göra…" autocomplete="off">
       <input type="date" name="datum" value="${idag}" aria-label="Datum">
+      <input type="time" name="klockslag" aria-label="Klockslag">
       <select name="org" aria-label="Hör till">
         ${horTill.map(([id, n]) => html`<option value="${id}" ${id === forval ? 'selected' : ''}>${n}</option>`)}
       </select>
@@ -12147,13 +12148,22 @@ viewRouter.post('/c/:companyId/min-sida/ny', page(async (req, res) => {
     res.redirect(`${back}${back.includes('?') ? '&' : '?'}fel=${encodeURIComponent('Skriv vad som ska göras och välj vad det hör till.')}`);
     return;
   }
+  // Story 10.6: ett klockslag är väggtid i Stockholm och skickas som due_at, så
+  // att åtgärden och tjänsten sätter datumet ur det. Tomt klockslag sparar raden
+  // som förut; ett utan datum, med fel form eller som inte finns vägras.
+  const klockslag = typeof b.klockslag === 'string' ? b.klockslag.trim() : '';
+  const dueAt = klockslag && datum ? dueAtFromLocal(datum, klockslag) : undefined;
+  if (klockslag && !dueAt) {
+    res.redirect(`${back}${back.includes('?') ? '&' : '?'}fel=${encodeURIComponent('Klockslaget kräver ett datum och anges som TT:MM.')}`);
+    return;
+  }
   // «Privat (<förnamn>)» skapas första gången något läggs där (steg 3, C), av
   // samma åtgärd och i samma transaktion som åtagandet (privat_intern).
   await runViewAction(req, res, companyId, 'record_crm_commitment', {
     ...(privatIntern ? { privat_intern: true } : { organization_id: orgId }),
     direction: 'we_owe',
     body: text,
-    ...(datum ? { due_date: datum } : {}),
+    ...(dueAt ? { due_at: dueAt } : datum ? { due_date: datum } : {}),
     occurred_at: new Date().toISOString(),
     source_system: 'manual',
     source_ref: `min-sida:${randomUUID()}`,

@@ -153,6 +153,24 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-06 — Story 10.6 (crm): ett åtagande på Min sida kan få ett klockslag (Ö85):**
+  Snabbrutan på Min sida har fått `<input type="time" name="klockslag">` efter
+  datumfältet (husets fältstil, `.ms-ny input[type=time]` bredvid datumfältets
+  väljare, inga nya klasser). Vyn räknar aldrig själv: `dueAtFromLocal(datum,
+  klockslag)` i `services/crmRelations.ts` gör väggtiden i Europe/Stockholm till
+  en tidpunkt (prövar +01:00, sedan +02:00; sommartidens hopp och fel form ger
+  undefined), och POST `/min-sida/ny` skickar den som `due_at` till
+  `record_crm_commitment`, så att 10.7:s `dueFields` sätter datumet. Tomt
+  klockslag sparar raden som förut; ett klockslag utan datum, med fel form eller
+  som inte finns ger fel-redirect «Klockslaget kräver ett datum och anges som
+  TT:MM.». Kortet visar inget klockslag, och ingen ny rutt (navigationskontraktet
+  orört). Prov: KS1.1 (snabbrutan genom hela stacken: datum och klockslag, bara
+  datum, utan datum, klockslag utan datum) och KS1.2 (omräkningen) i
+  `server/test/crm-commitment-due-at.test.ts`. Kört: provfilen röd före koden
+  (KS1.2: funktionen saknas; KS1.1: I sparades utan klockslag) och grön efter
+  (6 av 6), `npm run typecheck` utan fel. Inte kört: hela sviten, befintliga
+  prov och provvakten, enligt Davids körregel; kedjan kör dem efter bygget.
+
 - **2026-12-06 — Story 10.8 (crm), omtag efter granskningen: tidpunkten måste finnas:**
   Granskningen fann att `IsoDateTimeSchema` godtog `2026-02-30T09:00:00+01:00`,
   som tjänsten sedan rullade till 2 mars. Felklassen rättades i den gemensamma
