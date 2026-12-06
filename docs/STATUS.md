@@ -153,6 +153,39 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-06 — Story 10.8 (crm), omtag efter granskningen: tidpunkten måste finnas:**
+  Granskningen fann att `IsoDateTimeSchema` godtog `2026-02-30T09:00:00+01:00`,
+  som tjänsten sedan rullade till 2 mars. Felklassen rättades i den gemensamma
+  primitiven i `lib/validation.ts`, inte i de två fälten: formen prövas fält för
+  fält (datumet med samma regel som `IsoDateSchema`, ingen 0000, klockan
+  00:00–23:59:59, zonen `Z` eller högst ±15:59, bara ISO 8601 med `T`), och
+  `Date.parse` står kvar som sista spärr. Det skärper också `occurred_at`,
+  `observed_at`, `last_activity_at`, `last_nar` och `andrad`; repots egna
+  producenter skickar `toISOString()` och påverkas inte. Ett värde som
+  `+012026-…` gav förut 500 (Postgres 22009) och ger nu 400. Prov: KA1.3 (båda
+  åtgärderna genom REST: 16 ogiltiga former ger 400 `validation_error` med
+  `due_at`, ingen rad skrivs och den rättade raden är orörd; sju giltiga
+  gränsformer sparas rätt) och KA1.4 (primitiven: varje månads sista dag och
+  dagen efter i fyra år, timme, minut, sekund och zon vid gränserna). Kört:
+  provfilen röd före rättelsen (KA1.3 och KA1.4) och grön efter (4 av 4),
+  `npm run typecheck` utan fel. Inte kört: hela sviten och provvakten (Davids
+  körregel). Inte rört: tjänstens `dueFields` (10.7), som vid direktanrop
+  fortfarande bara prövar `Date.parse`; åtgärderna är vägen in.
+
+- **2026-12-06 — Story 10.8 (crm): åtgärderna för åtaganden tar emot och visar klockslaget (Ö85):**
+  `record_crm_commitment` har fått `due_at: IsoDateTimeSchema.optional()` och
+  `update_crm_commitment` `due_at: IsoDateTimeSchema.nullable().optional()` i
+  sina strikta scheman i `actions/registry.ts`. De befintliga handlarna för
+  fältet till 10.7:s tjänst. Ingen handlare, titel, beskrivning, tjänst eller
+  migration är ändrad, och ingen annan åtgärd har fältet. Ett `due_at` utan
+  tidszon fälls med 400 `validation_error` (detaljen `due_at`).
+  docs/MCP_ACTIONS.md har fått avsnittet «Klockslaget på ett åtagande (crm 10.8)»
+  sist. Prov: KA1.1 och KA1.2 i den nya `server/test/crm-commitment-due-at.test.ts`.
+  Kört: `npm run typecheck` utan fel, och provfilen röd före koden (KA1.1: okänd
+  nyckel `due_at`, KA1.2: rubriken saknas) och grön efter (2 av 2). Inte kört:
+  hela sviten, befintliga prov och provvakten, enligt Davids körregel; kedjan
+  kör dem efter bygget.
+
 - **2026-12-06 — Story 10.7 (crm): tjänsten sparar ett klockslag på ett åtagande (Ö85):**
   Migration 0107 lägger till `crm.commitments.due_at timestamptz` (additiv,
   ingen bakåtfyllnad). `dueFields` i `services/crmRelations.ts` är det enda

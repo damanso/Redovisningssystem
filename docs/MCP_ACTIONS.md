@@ -3873,3 +3873,33 @@ I vyn visar personhuvudet på relationssidan *Roller i uppdrag*: en rad per
 koppling, «uppdrag · roll», med *Ta bort*, och *Koppla till uppdrag* med
 bolagets uppdrag och de fem rollerna. Pekarna i leverabelregistret och svaret
 på «vem godkänner leverabeln» kommer med berättelse 9.2.
+
+## Klockslaget på ett åtagande (crm 10.8)
+
+`record_crm_commitment` och `update_crm_commitment` tar ett valfritt `due_at`,
+klockslaget då åtagandet ska vara gjort, som ISO 8601 med tidszon (`Z` eller
+`±TT:MM`), till exempel `2026-12-10T09:00:00+01:00`. Ett `due_at` utan tidszon
+eller med en ogiltig tidpunkt ger 400 `validation_error` ur schemat, med
+detaljen `due_at`, och ingenting skrivs. Ogiltig är en tidpunkt som inte finns
+(till exempel `2026-02-30T09:00:00+01:00`, `2025-02-29` eller klockan `24:00`),
+en tidszon utöver ±15:59 och varje annat format än ISO 8601, som RFC 2822 eller
+mellanslag i stället för `T`: ett sådant värde rullas aldrig till en annan dag.
+Regeln är den gemensamma för tidpunkter med tidszon och gäller också
+`occurred_at`. Rättelsen tar också `due_at: null`, som
+tar bort klockslaget; registreringen tar inte `null`, utan ett åtagande utan
+klockslag skickas utan fältet.
+
+När åtagandet har ett klockslag är `due_date` klockslagets datum i
+Europe/Stockholm, och ett `due_date` som skickas tillsammans med klockslaget
+ignoreras. `due_at: null` tar bort klockslaget och lämnar datumet som det står,
+eller sätter det datum som skickas med. En rättelse med bara ett nytt
+`due_date` tar också bort klockslaget, så att dagen aldrig skiljer sig från
+klockslagets. Varje rad i `list_crm_commitments` bär `due_at`, tidpunkten i UTC
+som ISO 8601 (till exempel `2026-12-10T08:00:00.000Z`), eller `null` när
+åtagandet saknar klockslag.
+
+Klockslaget bär sitt ursprung per fält som åtagandets övriga fält. En agent kan
+sätta och rätta ett klockslag den själv skrivit, men ett klockslag eller datum
+som en människa satt står kvar: försöket redovisas i `kept_human_fields`, och
+då skrivs varken klockslaget eller datumet. Titlarna, beskrivningen och
+handlarna är oförändrade, och ingen annan åtgärd har fältet.

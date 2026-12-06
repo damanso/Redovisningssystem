@@ -75,13 +75,33 @@ export const BankgiroSchema = safeText(20).superRefine((v, ctx) => {
 
 // Datum måste vara ett verkligt kalenderdatum — enbart regexen släpper igenom
 // t.ex. 2026-02-30, som annars blir ett Postgres-fel (22008) → 500.
+function isCalendarDate(v: string): boolean {
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
 export const IsoDateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'datum anges som YYYY-MM-DD')
-  .refine((v) => {
-    const d = new Date(`${v}T00:00:00Z`);
-    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
-  }, 'ogiltigt kalenderdatum');
+  .refine(isCalendarDate, 'ogiltigt kalenderdatum');
+
+// Strängen ska vara exakt den tidpunkt den skriver (granskningen av crm 10.8).
+// Date.parse ensam rullar 2026-02-30 till 2 mars och 24:00 till nästa dag,
+// läser format som inte är ISO 8601 (RFC 2822, mellanslag i stället för T) och
+// tar år och zoner som Postgres avvisar (år 0, ±16:00 → 22009 → 500). Därför
+// prövas formen fält för fält: datumet med samma regel som IsoDateSchema,
+// klockan 00:00–23:59:59 och zonen Z eller högst ±15:59 (Postgres gräns).
+const ISO_DATE_TIME = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):?(\d{2}))$/;
+
+function isIsoDateTime(v: string): boolean {
+  const m = ISO_DATE_TIME.exec(v);
+  if (!m) return false;
+  const [, date = '', hour = '', minute = '', second = '00', offsetHour = '00', offsetMinute = '00'] = m;
+  return isCalendarDate(date) && !date.startsWith('0000')
+    && Number(hour) <= 23 && Number(minute) <= 59 && Number(second) <= 59
+    && Number(offsetHour) <= 15 && Number(offsetMinute) <= 59
+    && !Number.isNaN(Date.parse(v));
+}
 
 // Tidpunkt med tidszon (ISO 8601). Används av CRM:ets kontaktpunkter, där det
 // spelar roll NÄR något sades — inte bara vilken dag. Zonen krävs: utan den
@@ -90,5 +110,4 @@ export const IsoDateSchema = z
 export const IsoDateTimeSchema = z
   .string()
   .max(40)
-  .refine((v) => /(?:Z|[+-]\d{2}:?\d{2})$/.test(v) && !Number.isNaN(Date.parse(v)),
-    'tidpunkt anges som ISO 8601 med tidszon, t.ex. 2026-08-13T09:30:00Z');
+  .refine(isIsoDateTime, 'tidpunkt anges som ISO 8601 med tidszon, t.ex. 2026-08-13T09:30:00Z');
