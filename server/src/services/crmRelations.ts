@@ -107,14 +107,15 @@ const PERSON_PROVENANCE_FIELDS = ['name', 'email', 'phone', 'role_title', 'organ
 // Händelsens innehåll påstår något om världen. Mål och sfär är metadata;
 // löftets status är ett eget påstående som statusvägen och intaget skriver (A-2).
 const INTERACTION_PROVENANCE_FIELDS = ['occurred_at', 'channel', 'direction', 'summary'] as const;
-const COMMITMENT_PROVENANCE_FIELDS = ['direction', 'body', 'due_date', 'status', 'occurred_at'] as const;
+// Klockslaget bär ursprung och skyddas som datumet (story 10.7, CRM-1).
+const COMMITMENT_PROVENANCE_FIELDS = ['direction', 'body', 'due_date', 'due_at', 'status', 'occurred_at'] as const;
 const INTERACTION_UPDATE_FIELDS = {
   person_id: 'person_id', organization_id: 'organization_id', occurred_at: 'occurred_at',
   channel: 'channel', direction: 'direction', summary: 'summary',
 } as const;
 const COMMITMENT_UPDATE_FIELDS = {
   person_id: 'person_id', organization_id: 'organization_id', direction: 'direction',
-  body: 'body', due_date: 'due_date', occurred_at: 'occurred_at', sfar: 'sfar',
+  body: 'body', due_date: 'due_date', due_at: 'due_at', occurred_at: 'occurred_at', sfar: 'sfar',
 } as const;
 // Omsändningens lista: intaget bär ärendets livscykel, så statusen och dess
 // tidpunkt skrivs i samma sats som innehållet (A-2).
@@ -127,7 +128,7 @@ const INTERACTION_CORRECTION = {
 } as const;
 
 const COMMITMENT_CORRECTION = {
-  direction: 'direction', body: 'body', due_date: 'due_date', occurred_at: 'occurred_at',
+  direction: 'direction', body: 'body', due_date: 'due_date', due_at: 'due_at', occurred_at: 'occurred_at',
 } as const;
 
 /** En rättelses uttryckliga null är också ett beslut; skapandets tomregel gäller inte här. */
@@ -1393,6 +1394,8 @@ export interface RecordCommitmentInput {
   /** Bara intaget skickar dem (A-2): utelämnat är oförändrat, och null tar bort datumet. */
   status?: 'open' | 'done' | 'dropped';
   due_date?: string | null;
+  /** Klockslaget; när det finns är due_date dess datum i Europe/Stockholm (dueFields). */
+  due_at?: string | null;
   occurred_at: string;
   source_system: SourceSystem;
   source_ref?: string;
@@ -1435,7 +1438,50 @@ async function atagandetsMotpart(
   };
 }
 
-const COMMITMENT_RETURNING = 'id, direction, body, due_date::text, status, occurred_at, source_system, source_ref, sfar';
+// due_at utan ::text: pg ger ett Date, som i JSON blir ISO 8601 med Z (story 10.7).
+const COMMITMENT_RETURNING = 'id, direction, body, due_date::text, due_at, status, occurred_at, source_system, source_ref, sfar';
+
+type DueFields = { due_at?: string | null; due_date?: string | null };
+
+/**
+ * Klockslaget och förfallodagen som ett par (story 10.7): det enda stället som
+ * räknar due_date ur ett klockslag. Båda skrivvägarna anropar det före vakten,
+ * med radens nuvarande klockslag som `nu` (null för en ny rad).
+ * (a) Ett klockslag ger dagen i Europe/Stockholm, och ett skickat datum ignoreras.
+ * (b) due_at null tar bort klockslaget, och ett skickat datum står kvar.
+ * (c) Bara ett datum tar bort ett befintligt klockslag, så att dagen aldrig skiljer
+ *     sig från klockslagets. En rad utan klockslag får bara datumet, som förut.
+ * Utelämnade nycklar står aldrig i svaret: utelämnat är oförändrat (CRM-1).
+ */
+function dueFields(input: DueFields, nu: Date | string | null): DueFields {
+  if (typeof input.due_at === 'string') {
+    const ms = Date.parse(input.due_at);
+    if (Number.isNaN(ms)) throw new BadRequestError('invalid_due_at', 'Klockslaget är inte en giltig tidpunkt.');
+    // Normaliserat till UTC, så att Postgres lagrar exakt den tidpunkt som dagen räknades ur.
+    const at = new Date(ms);
+    return { due_at: at.toISOString(), due_date: at.toLocaleDateString('sv-SE', { timeZone: 'Europe/Stockholm' }) };
+  }
+  if (input.due_at === null) {
+    return { due_at: null, ...(input.due_date !== undefined ? { due_date: input.due_date } : {}) };
+  }
+  if (input.due_date !== undefined) {
+    return { due_date: input.due_date, ...(nu !== null ? { due_at: null } : {}) };
+  }
+  return {};
+}
+
+/**
+ * Efter vakten följs paret åt: stoppade den klockslaget eller datumet stryks båda
+ * ur skrivningen, så att vakten aldrig lämnar ett datum som inte är klockslagets.
+ * `blocked` är bara det vakten stoppade, och det är det kept_human_fields listar.
+ */
+function withDuePair<T extends Record<string, unknown>>(input: T, blocked: readonly string[]): T {
+  if (!blocked.includes('due_at') && !blocked.includes('due_date')) return input;
+  const out: Record<string, unknown> = { ...input };
+  delete out.due_at;
+  delete out.due_date;
+  return out as T;
+}
 
 /**
  * Vem lovade vad, när det sades och VAR — utan källan går löftet inte att styrka.
@@ -1478,16 +1524,14 @@ export async function recordCommitment(
   await assertIngenPrivatPersonHosKund(client, companyId,
     input.organization_id ?? befintlig?.organization_id ?? null, input.person_id ?? befintlig?.person_id ?? null);
 
-  const values = {
-    direction: input.direction, body: input.body, due_date: input.due_date, occurred_at: input.occurred_at,
-  };
+  const values = { direction: input.direction, body: input.body, occurred_at: input.occurred_at };
   if (befintlig) {
     // Transaktionens tid, samma klocka som statusåtgärden, läst som text.
     const locked = (await client.query<{
       id: string; sfar: Sfar; person_id: string | null; organization_id: string | null;
-      status: 'open' | 'done' | 'dropped'; nu: string;
+      status: 'open' | 'done' | 'dropped'; due_at: Date | null; nu: string;
     }>(
-      `SELECT id, sfar, person_id, organization_id, status, now()::text AS nu
+      `SELECT id, sfar, person_id, organization_id, status, due_at, now()::text AS nu
        FROM crm.commitments WHERE company_id = $1 AND id = $2 FOR UPDATE`,
       [companyId, befintlig.id])).rows[0];
     if (!locked) throw new NotFoundError('commitment');
@@ -1496,15 +1540,17 @@ export async function recordCommitment(
       throw bytMedSetCrmSfar('atagande');
     }
     // Statusen går genom samma vakt som innehållet (A-1), och ett uttryckligt null
-    // mot ett människosatt datum är ett försök att ta bort det (A-2).
+    // mot ett människosatt datum är ett försök att ta bort det (A-2). Klockslaget
+    // och datumet prövas som paret mot den låsta raden.
     const guarded = await guardHumanFields(client, companyId, { commitment_id: locked.id }, origin.source,
-      { ...values, status: input.status }, { nullIsWrite: true });
+      { ...values, ...dueFields(input, locked.due_at), status: input.status }, { nullIsWrite: true });
+    const content = withDuePair(guarded.input, guarded.blocked);
     // Vakten ser bara ursprungsrader; undantaget för en stängd status utan rad
     // prövas därefter, på det vakten släppt igenom.
-    const statusSource = guarded.input.status === undefined ? null
+    const statusSource = content.status === undefined ? null
       : (await readProvenance(client, companyId, { commitment_id: locked.id })).get('status')?.source ?? null;
-    const statusKept = syncedCommitmentStatus(locked.status, statusSource, guarded.input.status) === 'kept_human';
-    const patch = statusKept ? { ...guarded.input, status: undefined } : guarded.input;
+    const statusKept = syncedCommitmentStatus(locked.status, statusSource, content.status) === 'kept_human';
+    const patch = statusKept ? { ...content, status: undefined } : content;
     const blocked = statusKept ? [...new Set([...guarded.blocked, 'status'])].sort() : guarded.blocked;
     // completed_at följer bara ett verkligt byte mot den låsta raden, så en
     // omsändning med samma status flyttar aldrig tidpunkten.
@@ -1534,17 +1580,18 @@ export async function recordCommitment(
   }
 
   // Ett ärende som redan är stängt skapar löftet stängt; completed_at är mottagningstiden.
+  const fields = { ...values, ...dueFields(input, null) };
   const r = await client.query(
-    `INSERT INTO crm.commitments (company_id, person_id, organization_id, direction, body, due_date,
+    `INSERT INTO crm.commitments (company_id, person_id, organization_id, direction, body, due_date, due_at,
                                   occurred_at, source_system, source_ref, created_by, sfar, status, completed_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, CASE WHEN $12 = 'open' THEN NULL ELSE now() END)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, CASE WHEN $13 = 'open' THEN NULL ELSE now() END)
      RETURNING ${COMMITMENT_RETURNING}`,
     [companyId, input.person_id ?? null, input.organization_id ?? null, input.direction, input.body,
-      input.due_date ?? null, input.occurred_at, input.source_system, input.source_ref ?? null, userId, sfar,
-      input.status ?? 'open'],
+      fields.due_date ?? null, fields.due_at ?? null, input.occurred_at, input.source_system, input.source_ref ?? null,
+      userId, sfar, input.status ?? 'open'],
   );
   await recordProvenance(client, companyId, userId, { commitment_id: r.rows[0]!.id as string },
-    provenanceFor(COMMITMENT_PROVENANCE_FIELDS, { ...values, status: input.status }, origin));
+    provenanceFor(COMMITMENT_PROVENANCE_FIELDS, { ...fields, status: input.status }, origin));
   await writeCrmAudit(client, {
     companyId, userId, action: 'crm.commitment_recorded', entityType: 'commitment', entityId: r.rows[0]!.id as string,
     details: { direction: input.direction, source_system: input.source_system, sfar,
@@ -1591,7 +1638,10 @@ export async function updateInteraction(
 /** Ett rättat datum kan tas bort uttryckligen; bara innehållet låses och skyddas per fält. */
 export async function updateCommitment(
   client: PoolClient, companyId: string, userId: string,
-  input: { commitment_id: string; body?: string; direction?: string; due_date?: string | null; occurred_at?: string },
+  input: {
+    commitment_id: string; body?: string; direction?: string; due_date?: string | null; due_at?: string | null;
+    occurred_at?: string;
+  },
   origin: WriteOrigin,
 ): Promise<Record<string, unknown> & { kept_human_fields: string[] }> {
   const patch: Record<string, unknown> = {};
@@ -1609,18 +1659,23 @@ export async function updateCommitment(
     `SELECT ${COMMITMENT_RETURNING} FROM crm.commitments WHERE id = $1 AND company_id = $2 FOR UPDATE`,
     [input.commitment_id, companyId]);
   if (!locked.rows[0]) throw new NotFoundError('commitment');
-  const guarded = origin.source === 'human' ? { input: patch, blocked: [] as string[] }
-    : await guardHumanFields(client, companyId, { commitment_id: input.commitment_id }, origin.source, patch, { nullIsWrite: true });
-  const update = buildAllowlistedUpdate(COMMITMENT_CORRECTION, guarded.input);
+  // Paret ersätts av regeln mot den låsta radens klockslag, före vakten. Patchen
+  // bär bara indatats definierade fält, och regeln svarar alltid med det skickade
+  // datumet eller klockslagets, så spridningen byter bara ut paret.
+  const write = { ...patch, ...dueFields(input, locked.rows[0].due_at as Date | null) };
+  const guarded = origin.source === 'human' ? { input: write, blocked: [] as string[] }
+    : await guardHumanFields(client, companyId, { commitment_id: input.commitment_id }, origin.source, write, { nullIsWrite: true });
+  const fields = withDuePair(guarded.input, guarded.blocked);
+  const update = buildAllowlistedUpdate(COMMITMENT_CORRECTION, fields);
   const row = update ? (await client.query(
     `UPDATE crm.commitments SET ${update.setSql} WHERE id = $${update.values.length + 1}
      AND company_id = $${update.values.length + 2} RETURNING ${COMMITMENT_RETURNING}`,
     [...update.values, input.commitment_id, companyId])).rows[0]! : locked.rows[0];
   await recordProvenance(client, companyId, userId, { commitment_id: input.commitment_id },
-    provenanceForKeys(COMMITMENT_PROVENANCE_FIELDS, guarded.input, origin));
+    provenanceForKeys(COMMITMENT_PROVENANCE_FIELDS, fields, origin));
   await writeCrmAudit(client, {
     companyId, userId, action: 'crm.commitment_corrected', entityType: 'commitment', entityId: input.commitment_id,
-    details: { fields: Object.keys(guarded.input).sort(),
+    details: { fields: Object.keys(fields).sort(),
       ...(guarded.blocked.length ? { kept_human_fields: guarded.blocked } : {}) },
   });
   return { ...row, kept_human_fields: guarded.blocked };
@@ -1680,7 +1735,7 @@ export async function listCommitments(
   opts: { status?: 'open' | 'done' | 'dropped'; due_before?: string; sfar?: SfarFilter; include_unconfirmed_ai: boolean },
 ): Promise<Record<string, unknown>[]> {
   const r = await client.query(
-    `SELECT c.id, c.direction, c.body, c.due_date::text, c.status, c.occurred_at,
+    `SELECT c.id, c.direction, c.body, c.due_date::text, c.due_at, c.status, c.occurred_at,
             -- FR-31: registreringstiden går att avläsa per rad, skild från
             -- löftestiden. Ett löfte som registreras i dag kan ha getts i förrgår.
             c.created_at,
