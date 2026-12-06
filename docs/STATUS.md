@@ -153,6 +153,21 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-06 — Story 6.4 (crm): jämförelsegrunden enligt Davids besked (FR-41):**
+  Grunden för «vad som saknas» i styrvyn står kvar som tre månaders kostnad
+  enligt Davids svar 2026-10-16 (PRD fråga 16): `steeringOverview` räknar
+  `gap_ore` med `coverageGapOre` mot `3 × cost.avg_month_ore` per bolag, och
+  utan bokförd kostnad är gapet okänt, aldrig räknat mot noll. Beslutet ger
+  ingen tabell och ingen åtgärd; produktionskod, migrationer, registret och
+  vyn är orörda, och de kriterierna prövas i 6.7 och 6.8. Nya fall i
+  `server/test/steering-liquidity.test.ts`, gruppen `6.4 JG1`: JG1.1 (tre
+  bolag med var sitt facit ur tjänsten, grannen får 404 på styrvyn och
+  kontrollen fäller ett gap räknat mot noll) och JG1.2 (den här posten).
+  Kört: `npm run typecheck` exit 0; provfilen grön med JG1.1 mot basen (96
+  av 96, rött-först bärs av den planterade kopian), röd med JG1.2 före
+  posten (0 poster av 245) och grön med posten (97 av 97). Inte kört: hela sviten, befintliga prov och
+  provvakten, enligt Davids körregel; kedjan kör dem efter bygget.
+
 - **2026-12-04 — Omtag 8-4-slutkopian-fryses-fore-stangningen-och-fardigstalls-efter-avslutet.** Rättat dubbla resultatkolumner i provriggens versionsläsning, köläsning och insättningssvar i `server/test/uppdragsytan-slutkopian.test.ts`. Unika alias bevarar texttidernas precision och hela rader; sorteringen använder tabellens kolumner. Alla tre resultat kontrolleras mot dubbla kolumnnamn, och SK b har negativ kontroll för båda tidsfälten. Samma 17 fall och historikassertioner kvar. `npm run typecheck` → exit 0 före och efter rättningen. Två försök med enbart den nya provfilen → `connect EPERM 127.0.0.1:5433`, exit 1 före testfallen; inga gröna databasutfall påstås. Full svit och oförändrade prov utelämnade enligt Davids körregel. Berättelsen står kvar i review enligt databasundantaget; kedjan verifierar. Befintligt formspråk bevaras.
 
 - **2026-12-04 — 8-4-slutkopian-fryses-fore-stangningen-och-fardigstalls-efter-avslutet (FR-8, FR-11, NFR-3).** Avslutet fryser och köar slutkopian per avtal före stängningen och binder den i beslutsraden. Migration 0106 tillåter enbart de fyra köfälten på redan versionsbundna köposter; svepet delar ut och kvitterar dem också efter avslut. 17 nya fall i `uppdragsytan-slutkopian.test.ts` och fem anpassade provfiler. `npm run typecheck` passerade båda TypeScript-konfigurationerna (exit 0). Databasprovens före/efter-försök nekades av sandlådan (`connect EPERM 127.0.0.1:5433`); inga gröna databasutfall påstås. Full svit, oförändrade prov, provvakten och build kördes inte enligt Davids körregel; kedjan verifierar efter bygget och prövar Hermes märkning i drift. Befintliga vyer och formspråk bevaras, köstatus och tekniska fel stannar på driftytan. Ingen driftsättning gjord.

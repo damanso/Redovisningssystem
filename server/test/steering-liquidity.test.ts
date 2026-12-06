@@ -5,6 +5,7 @@
 // 6.1: täckningsgapet räknas i tjänsten med tecken och null utan kostnader, och styrvyn visar det som schablon i två kolumner.
 // 6.3: styrvyn visar likviditeten per kalendermånad ur samma funktion som läsåtgärden, med okänt och det obelagda i ord.
 // 7.5: pipen bär sitt eget läge ur affärsläsningen, räknas aldrig in i schablonen eller gapet, och står på egen rad i styrvyn — okänd aldrig som 0 kr.
+// 6.4: grunden är tre månaders kostnad enligt Davids besked, per bolag, okänd utan kostnad.
 import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -2306,5 +2307,85 @@ describe('sessionsraden (7.5 Z)', () => {
     const vara = poster.filter((p) => p.split('\n')[0]!.includes('Story 7.5 (crm)'));
     expect(vara, `${poster.length} poster`).toHaveLength(1);
     for (const ord of ['steeringOverview', 'pipeline', INTE_INTAKT, 'Affärer →', 'styrvyn']) expect(vara[0], ord).toContain(ord);
+  });
+});
+
+describe('jämförelsegrunden enligt Davids besked (6.4 JG1)', () => {
+  let agare: TestUser;
+  let granne: TestUser;
+  let grund: string;
+  let utan: string;
+  let grannbolag: string;
+  let ua: ReturnType<typeof supertest.agent>;
+  let uaGranne: ReturnType<typeof supertest.agent>;
+  const lagesvar = (anvandare: TestUser, bolag: string) =>
+    iTenant(anvandare, bolag, (k) => steeringOverview(k, bolag, { as_of: AS_OF_61 }));
+  const rakenskapsar = (anvandare: TestUser, bolag: string) =>
+    createFiscalYear(bolag, auth(anvandare), { label: '2026', start_date: '2026-01-01', end_date: '2026-12-31' });
+  const inloggad = async (anvandare: TestUser) => {
+    const agent = supertest.agent(app);
+    const login = await agent.post('/app/login').type('form').send({ email: anvandare.email, password: 'mycket-hemligt-losen-123' });
+    expect([302, 303], JSON.stringify(login.body)).toContain(login.status);
+    return agent;
+  };
+  beforeAll(async () => {
+    agare = await registerUser('grund64');
+    grund = await createCompany(agare.token, 'Grund AB');
+    const fyGrund = await rakenskapsar(agare, grund);
+    await kostnadSeed(agare, grund, fyGrund.id, '2026-10-15', 1200000);
+    await customerInvoice(agare, grund, fyGrund.id, '2026-11-10', '2026-12-10', 400000);
+    utan = await createCompany(agare.token, 'Utan kostnad AB');
+    const fyUtan = await rakenskapsar(agare, utan);
+    await customerInvoice(agare, utan, fyUtan.id, '2026-11-10', '2026-12-10', 400000);
+    granne = await registerUser('granne64');
+    grannbolag = await createCompany(granne.token, 'Grannbolag AB');
+    const fyGranne = await rakenskapsar(granne, grannbolag);
+    await kostnadSeed(granne, grannbolag, fyGranne.id, '2026-10-15', 6000000);
+    ua = await inloggad(agare);
+    uaGranne = await inloggad(granne);
+  });
+  it('JG1.1: grunden är bolagets egen tre månaders kostnad, okänd utan kostnad och aldrig räknad mot noll', async () => {
+    // Given beskedet kostnaden och tre bolag: två med var sin bokförd kostnad och ett utan, där beloppet saknas
+    // When styrvyns tjänst räknar för vart och ett i sin egen tenant, grannen begär vår styrvy och kontrollen prövar en kopia med gapet räknat mot noll
+    // Then grunden är tre gånger bolagets egen snittkostnad, gapet räknas mot den, grannen får 404 och kopian fälls
+    const krav = 'grunden ska vara bolagets egen tre månaders kostnad, okänd utan kostnad och aldrig räknad mot noll';
+    const [grundsvar, grannsvar, utansvar] = [await lagesvar(agare, grund), await lagesvar(granne, grannbolag), await lagesvar(agare, utan)];
+    // Facit räknat för hand: Grund AB 500 000 − 3 × 100 000, Grannbolag AB 0 − 3 × 500 000.
+    expect(grundsvar.cost, krav).toStrictEqual({ total_12m_ore: 1200000, avg_month_ore: 100000 });
+    expect(grundsvar.coverage.known_next_3_months_ore).toBe(500000);
+    expect(grundsvar.coverage.gap_ore, krav).toBe(500000 - 3 * 100000);
+    expect(grannsvar.cost.avg_month_ore).toBe(500000);
+    expect(grannsvar.coverage.known_next_3_months_ore).toBe(0);
+    expect(grannsvar.coverage.gap_ore, krav).toBe(0 - 3 * 500000);
+    expect(utansvar.cost).toStrictEqual({ total_12m_ore: 0, avg_month_ore: 0 });
+    expect(utansvar.coverage.gap_ore, krav).toBeNull();
+    // Tenant-isolering: ägaren når styrvyn med bolagets namn, grannen får 404 utan det.
+    const egen = await ua.get(`/app/c/${grund}/steering`);
+    expect(egen.status, egen.text.slice(0, 500)).toBe(200);
+    expect(egen.text).toContain('Grund AB');
+    const intrang = await uaGranne.get(`/app/c/${grund}/steering`);
+    expect(intrang.status, intrang.text.slice(0, 500)).toBe(404);
+    expect(intrang.text).not.toContain('Grund AB');
+    // Kontrollen godtar de tre svaren och fäller en kopia där gapet räknats mot noll.
+    [grundsvar, grannsvar, utansvar].forEach((s, i) => expect(gapBrister(s), `svar ${i}`).toEqual([]));
+    const motNoll = structuredClone(utansvar);
+    motNoll.coverage.gap_ore = 500000;
+    expect(gapBrister(motNoll).length, krav).toBeGreaterThan(0);
+  });
+  it('JG1.2: exakt en post i sessionsloggen bär Davids besked om grunden, och ingen när posten klipps bort', async () => {
+    // Given Davids besked kostnaden
+    // When berättelsen stängs
+    // Then sessionsloggen har exakt en post om Story 6.4 med beslutet, och loggen med posten bortklippt har ingen
+    const krav = 'beslutet ska stå i STATUS.md som exakt en post';
+    const status = await readFile(new URL('../../docs/STATUS.md', import.meta.url), 'utf8');
+    const loggen = status.split('## Sessionslogg')[1] ?? '';
+    const posterna = (logg: string) => logg.split(/\n(?=- \*\*)/).filter((p) => p.startsWith('- **'));
+    const om64 = (poster: string[]) => poster.filter((p) => p.split('\n')[0]!.includes('Story 6.4 (crm)'));
+    const poster64 = om64(posterna(loggen));
+    expect(poster64, `${posterna(loggen).length} poster · ${krav}`).toHaveLength(1);
+    for (const ord of ['tre månaders kostnad', '2026-10-16', 'ingen tabell och ingen åtgärd']) expect(poster64[0], ord).toContain(ord);
+    // Negativ kontroll: loggen med posten bortklippt har ingen post om 6.4.
+    const posterUtan64 = om64(posterna(loggen.replace(poster64[0]!, '')));
+    expect(posterUtan64, krav).toHaveLength(0);
   });
 });
