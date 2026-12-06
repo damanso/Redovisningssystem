@@ -3,9 +3,11 @@
 // att Hermes och David når det genom samma väg som resten av åtagandet, REST →
 // executeAction → det strikta schemat → tjänsten → Postgres, och att fältet bara
 // finns i de två åtgärdernas scheman. Facit är literaler, aldrig hämtade ur koden
-// som prövas.
+// som prövas. KA1.3 och KA1.4 kom ur granskningen: schemat godtog en tidpunkt som
+// inte finns (2026-02-30T09:00:00+01:00), och tjänsten flyttade den till 2 mars.
 import { readFile } from 'node:fs/promises';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { IsoDateTimeSchema } from '../src/lib/validation.js';
 import { api, createCompany, registerUser, type TestUser } from './helpers.js';
 
 const KUND = 'Klockslagets kund AB';
@@ -174,5 +176,114 @@ describe('klockslaget genom åtgärderna (crm 10.8)', () => {
     const ORD = ['due_at', 'record_crm_commitment', 'update_crm_commitment', 'tidszon', 'Europe/Stockholm'];
     expect({ antal: delar.length - 1, saknas: ORD.filter((ord) => !avsnitt.includes(ord)) },
       'fältet står inte i MCP-förteckningen').toEqual({ antal: 1, saknas: [] });
+  });
+
+  // Felklassen ur granskningen: en sträng som inte är exakt den tidpunkt den skriver. Date.parse rullar ett
+  // datum eller en tid som inte finns till en annan dag, läser format som inte är ISO 8601 och tar zoner som
+  // Postgres avvisar, så schemat måste fälla allt sådant innan tjänsten normaliserar det.
+  const OGILTIGA = [
+    '2026-02-30T09:00:00+01:00', // granskarens fall: februari har ingen 30:e
+    '2026-04-31T09:00:00Z', // april har 30 dagar
+    '2025-02-29T09:00:00+01:00', // 2025 är inget skottår
+    '2026-13-01T09:00:00Z', // månad 13
+    '2026-00-10T09:00:00Z', // månad 00
+    '2026-12-00T09:00:00Z', // dag 00
+    '2026-12-10T24:00:00+01:00', // 24:00 rullar till nästa dag
+    '2026-12-10T09:60:00+01:00', // minut 60
+    '2026-12-10T09:00:60+01:00', // sekund 60
+    '2026-12-10T09:00:00+16:00', // zonen utanför Postgres ±15:59
+    '2026-12-10T09:00:00+01:60', // zonens minut 60
+    '0000-12-10T09:00:00Z', // år 0 finns inte i Postgres
+    '+012026-12-10T09:00:00Z', // utökat år
+    '2026-12-10 09:00:00+01:00', // mellanslag i stället för T
+    '2026-12-10T9:00:00+01:00', // timmen med en siffra
+    'Thu, 10 Dec 2026 09:00:00 +0100', // RFC 2822, som Date.parse läser
+  ];
+
+  it('KA1.3 (granskningen) båda åtgärderna fäller en tidpunkt som inte finns och lämnar raderna orörda', async () => {
+    // Given record_crm_commitment och update_crm_commitment genom REST med Davids token, E sparad med due_at
+    //   2026-12-10T09:00:00+01:00, felklassens strängar och giltiga former vid gränserna
+    // When varje ogiltig sträng skickas som due_at i en registrering och i en rättning av E, och varje giltig form
+    //   sparas och E till sist rättas med skottdagen 2028-02-29T09:00:00+01:00
+    // Then får varje ogiltig sträng 400 validation_error med detaljen due_at i båda åtgärderna, ingen registrering
+    //   finns och E är oförändrad; de giltiga formerna sparas med sin tidpunkt i UTC och sitt datum i Stockholm
+    // krav: fel(v) == (400, "validation_error", ["due_at"]) för varje ogiltig v i båda åtgärderna and inga
+    //   registreringar and tid(E_efter) == tid(E0) and tid(giltig) == facit and tid(E_skottdag) == facit
+    const atagande = { organization_id: relation, direction: 'we_owe', source_system: 'manual' };
+    const krav = 'en tidpunkt som inte finns togs emot, eller en verklig tidpunkt fälldes';
+
+    const e = (await atgard(bolag, user.token, 'record_crm_commitment', {
+      ...atagande, body: 'Orörd E.', occurred_at: '2026-10-05T09:00:00Z', due_at: '2026-12-10T09:00:00+01:00',
+    })).result.id as string;
+    const E0 = await tid(e);
+
+    const felRegistrering: Record<string, unknown> = {};
+    const felRattelse: Record<string, unknown> = {};
+    for (const [n, v] of OGILTIGA.entries()) {
+      felRegistrering[v] = await fel(user.token, 'record_crm_commitment', {
+        ...atagande, body: `Ogiltigt klockslag ${n}.`, occurred_at: '2026-10-05T09:00:00Z', due_at: v,
+      });
+      felRattelse[v] = await fel(user.token, 'update_crm_commitment', { commitment_id: e, due_at: v });
+    }
+    const registrerade = (await rader()).filter((r) => String(r.body).startsWith('Ogiltigt klockslag')).length;
+    const eEfterFel = await tid(e);
+
+    const GILTIGA: [string, [string, string]][] = [
+      ['2028-02-29T09:00:00+01:00', ['2028-02-29T08:00:00.000Z', '2028-02-29']], // skottdagen
+      ['2026-04-30T23:59:59Z', ['2026-04-30T23:59:59.000Z', '2026-05-01']], // sista sekunden; i Stockholm redan maj
+      ['2026-12-10T09:00+01:00', ['2026-12-10T08:00:00.000Z', '2026-12-10']], // utan sekunder
+      ['2026-12-10T09:00:00.123456+01:00', ['2026-12-10T08:00:00.123Z', '2026-12-10']], // mikrosekunder
+      ['2026-12-10T09:00:00+0100', ['2026-12-10T08:00:00.000Z', '2026-12-10']], // zonen utan kolon
+      ['2026-12-10T09:00:00+15:59', ['2026-12-09T17:01:00.000Z', '2026-12-09']], // Postgres yttersta zon
+      ['2026-12-10T09:00:00-15:59', ['2026-12-11T00:59:00.000Z', '2026-12-11']],
+    ];
+    const sparade: Record<string, unknown> = {};
+    for (const [v] of GILTIGA) {
+      const id = (await atgard(bolag, user.token, 'record_crm_commitment', {
+        ...atagande, body: `Giltigt klockslag ${v}.`, occurred_at: '2026-10-05T09:00:00Z', due_at: v,
+      })).result.id as string;
+      sparade[v] = await tid(id);
+    }
+    await atgard(bolag, user.token, 'update_crm_commitment', { commitment_id: e, due_at: '2028-02-29T09:00:00+01:00' });
+    const eSkottdag = await tid(e);
+
+    const valideringsfel = Object.fromEntries(OGILTIGA.map((v) => [v, [400, 'validation_error', ['due_at']]]));
+    expect({ felRegistrering, felRattelse, registrerade, E0, eEfterFel, sparade, eSkottdag }, krav).toEqual({
+      felRegistrering: valideringsfel,
+      felRattelse: valideringsfel,
+      registrerade: 0,
+      E0: ['2026-12-10T08:00:00.000Z', '2026-12-10'],
+      eEfterFel: ['2026-12-10T08:00:00.000Z', '2026-12-10'],
+      sparade: Object.fromEntries(GILTIGA),
+      eSkottdag: ['2028-02-29T08:00:00.000Z', '2028-02-29'],
+    });
+  });
+
+  it('KA1.4 (granskningen) den gemensamma tidpunkten godtar varje verklig dag och fäller dagen efter', () => {
+    // Given IsoDateTimeSchema, primitiven i lib/validation.ts som båda åtgärdernas due_at bygger på
+    // When varje månads sista dag och dagen efter prövas för ett vanligt år, ett skottår, ett sekelår och ett
+    //   400-år, och timme, minut, sekund och zon prövas vid sina gränser
+    // Then godtas varje verklig tidpunkt och fälls varje sträng utanför; månadens längd räknas ur Date.UTC,
+    //   aldrig ur koden som prövas
+    // krav: avvikelser == []
+    const avvikelser: string[] = [];
+    const prova = (v: string, giltig: boolean) => {
+      if (IsoDateTimeSchema.safeParse(v).success !== giltig) avvikelser.push(`${v} ${giltig ? 'fälldes' : 'godtogs'}`);
+    };
+    for (const ar of [2026, 2028, 2100, 2000]) {
+      for (let manad = 1; manad <= 12; manad += 1) {
+        const sista = new Date(Date.UTC(ar, manad, 0)).getUTCDate();
+        const mm = String(manad).padStart(2, '0');
+        prova(`${ar}-${mm}-${sista}T12:00:00+01:00`, true);
+        prova(`${ar}-${mm}-${sista + 1}T12:00:00+01:00`, false);
+      }
+    }
+    for (let timme = 0; timme <= 23; timme += 1) prova(`2026-12-10T${String(timme).padStart(2, '0')}:00:00Z`, true);
+    for (const v of ['2026-12-10T09:59:00Z', '2026-12-10T09:00:59Z', '2026-12-10T09:00:00+15:59',
+      '2026-12-10T09:00:00-15:59', '2026-12-10T09:00:00+00:00']) prova(v, true);
+    for (const v of ['2026-12-10T24:00:00Z', '2026-12-10T09:60:00Z', '2026-12-10T09:00:60Z',
+      '2026-12-10T09:00:00+16:00', '2026-12-10T09:00:00-16:00', '2026-12-10T09:00:00+01:60',
+      '2026-12-10', '2026-12-10T09:00:00', ...OGILTIGA]) prova(v, false);
+    expect(avvikelser, 'den gemensamma tidpunkten godtar en tidpunkt som inte finns').toEqual([]);
   });
 });

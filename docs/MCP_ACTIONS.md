@@ -3880,7 +3880,12 @@ på «vem godkänner leverabeln» kommer med berättelse 9.2.
 klockslaget då åtagandet ska vara gjort, som ISO 8601 med tidszon (`Z` eller
 `±TT:MM`), till exempel `2026-12-10T09:00:00+01:00`. Ett `due_at` utan tidszon
 eller med en ogiltig tidpunkt ger 400 `validation_error` ur schemat, med
-detaljen `due_at`, och ingenting skrivs. Rättelsen tar också `due_at: null`, som
+detaljen `due_at`, och ingenting skrivs. Ogiltig är en tidpunkt som inte finns
+(till exempel `2026-02-30T09:00:00+01:00`, `2025-02-29` eller klockan `24:00`),
+en tidszon utöver ±15:59 och varje annat format än ISO 8601, som RFC 2822 eller
+mellanslag i stället för `T`: ett sådant värde rullas aldrig till en annan dag.
+Regeln är den gemensamma för tidpunkter med tidszon och gäller också
+`occurred_at`. Rättelsen tar också `due_at: null`, som
 tar bort klockslaget; registreringen tar inte `null`, utan ett åtagande utan
 klockslag skickas utan fältet.
 
