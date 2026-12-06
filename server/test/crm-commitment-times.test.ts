@@ -8,8 +8,13 @@
 // Idag) för namnen, märket och texten. Facit är literaler, eller förfallodatum
 // räknade ur provets egen klocka, och aldrig hämtade ur koden som prövas.
 import { readFile } from 'node:fs/promises';
+import type { PoolClient } from 'pg';
 import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { withTenantTransaction } from '../src/db/tx.js';
+import {
+  listCommitments, recordCommitment, updateCommitment, type RecordCommitmentInput, type WriteOrigin,
+} from '../src/services/crmRelations.js';
 import { api, app, createCompany, registerUser, withAdmin, type TestUser } from './helpers.js';
 
 const PASSWORD = 'mycket-hemligt-losen-123';
@@ -234,13 +239,13 @@ describe('löftets tre tider i listan', () => {
     expect(raden(rader, 'Kalenderlöftet K1.').due_date).toBeNull();
   });
 
-  it('A2 svaret är bakåtkompatibelt: de sexton fälten som förut plus created_at och unconfirmed_ai', async () => {
+  it('A2 svaret är bakåtkompatibelt: de sexton fälten som förut plus created_at, unconfirmed_ai och due_at', async () => {
     const NYCKLAR = [
-      'body', 'created_at', 'direction', 'due_date', 'id', 'occurred_at', 'organization_id', 'organization_name',
-      'organization_roll', 'person_id', 'person_name', 'person_organization_id', 'sfar', 'snoozed_until',
-      'source_ref', 'source_system', 'status', 'unconfirmed_ai',
+      'body', 'created_at', 'direction', 'due_at', 'due_date', 'id', 'occurred_at', 'organization_id',
+      'organization_name', 'organization_roll', 'person_id', 'person_name', 'person_organization_id', 'sfar',
+      'snoozed_until', 'source_ref', 'source_system', 'status', 'unconfirmed_ai',
     ];
-    expect(NYCKLAR).toHaveLength(18);
+    expect(NYCKLAR).toHaveLength(19);
     const oppna = (await atgard(bolag, user.token, 'list_crm_commitments', { status: 'open' })).result as Rad[];
     expect(Object.keys(raden(oppna, 'Ärendelöftet L1.')).sort()).toEqual(NYCKLAR);
     const klara = (await atgard(bolag, user.token, 'list_crm_commitments', { status: 'done' })).result as Rad[];
@@ -572,5 +577,148 @@ describe('märket följer löftesdagens eget ursprung', () => {
   it('U5 löftesdagen är synkens: märket står', async () => {
     expect(await ursprunget(await loftesId('linear', 'linear:LOC-5201'), 'occurred_at')).toBe('sync');
     await lovatPaBadaYtorna('Ärendelöftet L1.', '2026-09-02', true);
+  });
+});
+
+// Story 10.7: ett åtagande kan bära ett klockslag (due_at), och förfallodagen är
+// då klockslagets datum i Europe/Stockholm. Tjänsten anropas direkt i
+// tenant-transaktionen, som i crm-event-provenance.test.ts, eftersom åtgärdernas
+// strikta scheman får fältet först i 10.8. Ett eget bolag, så att raderna inte
+// syns i de andra fallens listor.
+describe('klockslaget på ett åtagande', () => {
+  let agare: TestUser;
+  let kbolag: string;
+  let motpart: string;
+  const MANNISKA: WriteOrigin = { source: 'human' };
+  const AI: WriteOrigin = { source: 'ai' };
+  const MANUELL: Pick<RecordCommitmentInput, 'source_system' | 'source_ref'> = { source_system: 'manual' };
+
+  beforeAll(async () => {
+    agare = await registerUser('klockslag');
+    kbolag = await createCompany(agare.token, 'Klockslaget AB');
+    motpart = await withAdmin(async (db) => (await db.query<{ id: string }>(
+      'INSERT INTO crm.organizations (company_id, name) VALUES ($1,$2) RETURNING id',
+      [kbolag, 'Klockslagets motpart AB'])).rows[0]!.id);
+  });
+
+  /** Tjänsten i bolagets tenant-transaktion, som ägaren och som rollen app. */
+  const iBolaget = <T>(fn: (db: PoolClient) => Promise<T>): Promise<T> =>
+    withTenantTransaction(agare.userId, kbolag, (db) => fn(db));
+
+  /**
+   * Ett åtagande på motparten genom recordCommitment; tiderna ur `tider`. Med en
+   * källnyckel är andra anropet med samma nyckel omsändningen av samma löfte.
+   */
+  const spara = (body: string, tider: Pick<RecordCommitmentInput, 'due_at' | 'due_date'>, origin = MANNISKA,
+    kalla = MANUELL) =>
+    iBolaget((db) => recordCommitment(db, kbolag, agare.userId, {
+      organization_id: motpart, direction: 'we_owe', body, occurred_at: '2026-11-02T10:00:00Z',
+      ...kalla, ...tider,
+    }, origin));
+
+  /** En rättelse genom updateCommitment. */
+  const ratta = (id: unknown, tider: { due_at?: string | null; due_date?: string | null }, origin = MANNISKA) =>
+    iBolaget((db) => updateCommitment(db, kbolag, agare.userId, { commitment_id: id as string, ...tider }, origin));
+
+  /** Raden ur listCommitments, med alla nycklar som tjänsten svarar med. */
+  const iListan = async (body: string): Promise<Rad> =>
+    raden(await iBolaget((db) => listCommitments(db, kbolag, { include_unconfirmed_ai: true })), body);
+
+  /** Klockslaget och datumet ur listan. pg ger klockslaget som Date, och provet jämför toISOString(). */
+  const tid = async (body: string): Promise<[string | null, unknown]> => {
+    const rad = await iListan(body);
+    return [rad.due_at === null ? null : (rad.due_at as Date).toISOString(), rad.due_date];
+  };
+
+  /** Fälten som har en ursprungsrad på åtagandet, läst som ägare. */
+  const ursprungsfalten = (id: unknown): Promise<string[]> => withAdmin(async (db) => (await db.query<{ field: string }>(
+    'SELECT field FROM crm.field_provenance WHERE company_id = $1 AND commitment_id = $2 ORDER BY field',
+    [kbolag, id])).rows.map((r) => r.field));
+
+  /** Fälten som den senaste rättelsen av åtagandet skrev, ur auditraden. */
+  const rattelsensFalt = (id: unknown): Promise<unknown> => withAdmin(async (db) => (await db.query<{
+    details: { fields?: string[] };
+  }>(
+    `SELECT details FROM crm.audit_log
+     WHERE company_id = $1 AND entity_id = $2 AND action = 'crm.commitment_corrected'
+     ORDER BY id DESC LIMIT 1`,
+    [kbolag, id])).rows[0]?.details.fields);
+
+  it('KT1.1 en rad utan klockslag sparas som i dag och svarar med due_at null', async () => {
+    // Given en organisation i bolaget och recordCommitment med källan human, anropad i withTenantTransaction
+    // When A sparas utan datum och B med bara due_date 2026-12-10, och listCommitments läses
+    await spara('Klockslag A.', {});
+    const b = await spara('Klockslag B.', { due_date: '2026-12-10' });
+    const radA = await iListan('Klockslag A.');
+    const radB = await iListan('Klockslag B.');
+    // Then har A due_at null och due_date null, B due_at null och due_date 2026-12-10, båda har nyckeln due_at,
+    // och B saknar ursprungsrad för due_at
+    const krav = 'en rad utan klockslag sparades inte som i dag';
+    expect(Object.hasOwn(radA, 'due_at'), krav).toBe(true);
+    expect(Object.hasOwn(radB, 'due_at'), krav).toBe(true);
+    expect([radA.due_at, radA.due_date], krav).toEqual([null, null]);
+    expect([radB.due_at, radB.due_date], krav).toEqual([null, '2026-12-10']);
+    // Datumets ursprungsrad visar att frågan läser rätt löfte; klockslaget har ingen.
+    const falten = await ursprungsfalten(b.id);
+    expect(falten, krav).toContain('due_date');
+    expect(falten, krav).not.toContain('due_at');
+  });
+
+  it('KT1.2 klockslaget sätter datumet i Stockholm, utan klockslag försvinner det, och paret följs åt efter vakten', async () => {
+    // Given recordCommitment och updateCommitment med källan human, omsändningen med källan sync, G (sparad av
+    // David med due_date 2026-12-10 utan klockslag) och H (sparad av ai med klockslag, sedan rättad av David med
+    // due_at null), och tid() läst ur listCommitments
+    // When C sparas med due_at 2026-12-09T23:30:00Z och due_date 2026-12-01 och rättas med due_at null;
+    // D sparas med due_at 2027-06-10T07:00:00Z och rättas med bara due_date 2027-06-12;
+    // E (source_ref) sänds med due_at 2026-12-10T08:00:00Z och igen med bara due_date 2026-12-11;
+    // F rättas med due_at "inte-en-tid"; ai sätter due_at 2026-12-11T08:00:00Z på G och H
+    // 23.30 UTC den 9 december är 00.30 den 10 i Stockholm: klockslagets datum är inte UTC-datumet.
+    const c = await spara('Klockslag C.', { due_at: '2026-12-09T23:30:00Z', due_date: '2026-12-01' });
+    const c1 = await tid('Klockslag C.');
+    await ratta(c.id, { due_at: null });
+    const c2 = await tid('Klockslag C.');
+
+    const d = await spara('Klockslag D.', { due_at: '2027-06-10T07:00:00Z' });
+    await ratta(d.id, { due_date: '2027-06-12' });
+    const tidD = await tid('Klockslag D.');
+
+    const kallaE = { source_system: 'linear', source_ref: 'linear:KT-E' } as const;
+    const synkE: WriteOrigin = { source: 'sync', ...kallaE };
+    await spara('Klockslag E.', { due_at: '2026-12-10T08:00:00Z' }, synkE, kallaE);
+    const e1 = await tid('Klockslag E.');
+    await spara('Klockslag E.', { due_date: '2026-12-11' }, synkE, kallaE);
+    const tidE = await tid('Klockslag E.');
+
+    const f = await spara('Klockslag F.', {});
+    const felF = await ratta(f.id, { due_at: 'inte-en-tid' }).then(() => null, (err: unknown) => err);
+
+    const g = await spara('Klockslag G.', { due_date: '2026-12-10' });
+    const svarG = await ratta(g.id, { due_at: '2026-12-11T08:00:00Z' }, AI);
+    const tidG = await tid('Klockslag G.');
+
+    const h = await spara('Klockslag H.', { due_at: '2026-12-12T09:00:00Z' }, AI);
+    await ratta(h.id, { due_at: null });
+    const foreH = await tid('Klockslag H.');
+    const svarH = await ratta(h.id, { due_at: '2026-12-11T08:00:00Z' }, AI);
+    const tidH = await tid('Klockslag H.');
+
+    // Then har C först (2026-12-09T23:30:00.000Z, 2026-12-10) och sedan (null, 2026-12-10), D (null, 2027-06-12)
+    // med rättelsens fields [due_at, due_date], E (null, 2026-12-11), F fälls med invalid_due_at, G står kvar
+    // (null, 2026-12-10) med kept_human_fields [due_date] och H med sitt datum och [due_at]
+    const krav = 'regeln satte inte klockslaget och datumet rätt';
+    expect(c1, krav).toEqual(['2026-12-09T23:30:00.000Z', '2026-12-10']);
+    expect(c2, krav).toEqual([null, '2026-12-10']);
+    expect(tidD, krav).toEqual([null, '2027-06-12']);
+    expect(await rattelsensFalt(d.id), krav).toEqual(['due_at', 'due_date']);
+    // Omsändningen tog bort ett klockslag som fanns: första sändningen satte det.
+    expect(e1, krav).toEqual(['2026-12-10T08:00:00.000Z', '2026-12-10']);
+    expect(tidE, krav).toEqual([null, '2026-12-11']);
+    expect(felF, krav).toMatchObject({ code: 'invalid_due_at' });
+    expect(tidG, krav).toEqual([null, '2026-12-10']);
+    expect(svarG.kept_human_fields, krav).toEqual(['due_date']);
+    // Davids rättelse tog bort klockslaget och lämnade datumet; AI:ts datum fick inte ersätta det.
+    expect(foreH, krav).toEqual([null, '2026-12-12']);
+    expect(tidH[1], krav).toBe(foreH[1]);
+    expect(svarH.kept_human_fields, krav).toEqual(['due_at']);
   });
 });

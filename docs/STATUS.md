@@ -153,6 +153,21 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-06 — Story 10.7 (crm): tjänsten sparar ett klockslag på ett åtagande (Ö85):**
+  Migration 0107 lägger till `crm.commitments.due_at timestamptz` (additiv,
+  ingen bakåtfyllnad). `dueFields` i `services/crmRelations.ts` är det enda
+  stället som räknar `due_date` ur klockslaget (datumet i Europe/Stockholm).
+  Både `recordCommitment` (ny rad och omsändning) och `updateCommitment`
+  anropar den före vakten. Ett nytt datum utan klockslag, eller `due_at` null,
+  tar bort klockslaget. Efter vakten följs paret åt (`withDuePair`).
+  `listCommitments` och skrivsvaren har fältet `due_at` (ISO 8601 med Z).
+  Åtgärdernas scheman och docs/MCP_ACTIONS.md är 10.8:s, och snabbrutan 10.6:s.
+  Prov: KT1.1 och KT1.2 i `server/test/crm-commitment-times.test.ts`, och A2
+  har `due_at` bland sina 19 nycklar. Kört: `npm run typecheck` exit 0, och
+  provfilen röd före koden (KT1.1: 31 av 32, KT1.2: 32 av 33) och grön efter
+  (33 av 33, 0107 körd i färsk databas). Inte kört: hela sviten, befintliga
+  prov och provvakten, enligt Davids körregel; kedjan kör dem efter bygget.
+
 - **2026-12-06 — Story 6.4 (crm): jämförelsegrunden enligt Davids besked (FR-41):**
   Grunden för «vad som saknas» i styrvyn står kvar som tre månaders kostnad
   enligt Davids svar 2026-10-16 (PRD fråga 16): `steeringOverview` räknar
