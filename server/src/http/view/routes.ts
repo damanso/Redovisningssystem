@@ -7552,6 +7552,13 @@ viewRouter.get('/c/:companyId/idag', pageFor('idag', 'Idag', async (client, comp
   });
   const rattade = new Set(Object.values(lofteFalt.commitments)
     .filter((falt) => rattadAvDig(falt.source_system, falt.provenance)).map((falt) => falt.id));
+  // FR-39, Davids besked 2026-10-16: ett obekräftat AI-löfte syns direkt på Idag,
+  // märkt ✦ och med Stämmer på kortet. Obekräftat betyder att textens ursprung
+  // är `ai` — samma definition som UNCONFIRMED_AI_COMMITMENT_SQL, så att kortet
+  // och listans `unconfirmed_ai` aldrig säger olika om samma rad. Övriga fält
+  // bekräftas i tråden och åtagandevyn.
+  const textensUrsprung = (id: string) => lofteFalt.commitments[id]?.provenance.body;
+  const obekraftatAi = (id: string): boolean => textensUrsprung(id)?.source === 'ai';
   const back = `/app/c/${companyId}/idag`;
   const antal = t.relations.length + t.commitments.length;
 
@@ -7612,10 +7619,13 @@ viewRouter.get('/c/:companyId/idag', pageFor('idag', 'Idag', async (client, comp
                   ? entityLink(companyId, 'relation', c.organization_id as string, c.organization_name, { class: 'today__who' })
                   : personLank(companyId, c.person_id, c.person_organization_id, c.person_name ?? '—', { class: 'today__who' })}
               </div>
-              <p class="today__why">${c.body as string}<span class="muted"> · ${LOFTETS_TIDER.lovat} ${lovatVarde(c.occurred_at, c.source_system, lofteFalt.commitments[c.id as string]?.provenance.occurred_at)} via ${kallrad(companyId, { sort: 'handelse', source_system: c.source_system, source_ref: c.source_ref }, rattade.has(c.id as string))}</span></p>
+              <p class="today__why">${c.body as string}${obekraftatAi(c.id as string) ? ursprungsMark(textensUrsprung(c.id as string)) : ''}<span class="muted"> · ${LOFTETS_TIDER.lovat} ${lovatVarde(c.occurred_at, c.source_system, lofteFalt.commitments[c.id as string]?.provenance.occurred_at)} via ${kallrad(companyId, { sort: 'handelse', source_system: c.source_system, source_ref: c.source_ref }, rattade.has(c.id as string))}</span></p>
               <div class="quick">
                 ${rowAction(`/app/c/${companyId}/commitments/${c.id as string}/done`, 'Klar', { primary: true, back })}
                 ${rowAction(`/app/c/${companyId}/commitments/${c.id as string}/snooze`, 'Skjut upp', { fields: { days: '7' }, back })}
+                ${obekraftatAi(c.id as string)
+                  ? rowAction(`/app/c/${companyId}/commitments/${c.id as string}/confirm`, 'Stämmer', { fields: { field: 'body' }, back })
+                  : ''}
                 ${rowMenu(`tc-${c.id as string}`, [
                   menuAction(`/app/c/${companyId}/commitments/${c.id as string}/snooze`, 'Skjut upp 1 dag', { fields: { days: '1' }, back }),
                   menuAction(`/app/c/${companyId}/commitments/${c.id as string}/snooze`, 'Skjut upp 30 dagar', { fields: { days: '30' }, back }),
