@@ -153,6 +153,21 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-07 — Story 2.14 (crm): kadens- och rollprovets fixturer skapar bolagsformsvarianten med `distinct_from` (FR-14, förberedande för 2.5):**
+  Exakt tre fixturrader ändrade, plus kadensprovets hjälpare. `nyOrg` i
+  `server/test/crm-cadence-merge-search.test.ts` har fått en valfri andra
+  parameter som skickas som `distinct_from` bara när den är satt. Krockbolaget
+  skickar `behall`, och Nordic Vision Retail läser `behallId` före anropet och
+  skickar det. Krockrollen i `server/test/crm-contract-roles.test.ts` (G2) skickar
+  `{ distinct_from: behall }` genom den befintliga `extra`-parametern i `relation`.
+  Ingen `expect`-rad ändrad. Nya fall: DK1.1 och DR1.1 läser bolagets alla par ur
+  `crm.organization_distinctions` och jämför exakt.
+  **Körning:** kadensprovet var rött före fixturerna (DK1.1: `[]`, 1 failed av 40)
+  och grönt efter (40 av 40). Rollprovet var rött före (DR1.1: `[]`, 1 failed av 27)
+  och grönt efter (27 av 27). `npm run typecheck` gav inga fel. Hela sviten och
+  provvakten är inte körda (Davids körregel); kedjan kör dem efter bygget. Ingen
+  tjänst, migration, vy eller annan provfil är rörd. Regeln för människan är 2.5.
+
 - **2026-12-07 — Story 2.2 (redovisningen): AGI-skulden räknas en gång för bruttoperioder:**
   **Ändrat:** `agiLiability(client, companyId, asOf)` i taxes-tjänsten
   (`server/src/services/taxes.ts`) är den enda funktionen för AGI-skulden
