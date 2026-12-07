@@ -1413,6 +1413,12 @@ describe('distinct_from för människan (story 2.11)', () => {
     `SELECT organization_id, variant_name FROM crm.organization_distinctions WHERE company_id = $1
      AND organization_id = ANY($2::uuid[]) ORDER BY array_position($2::uuid[], organization_id), variant_name`,
     [companyId, ids])).rows.map((rad) => [rad.organization_id, rad.variant_name]));
+  const raknare = async () => ({
+    relationer: await antalOrganisationer(),
+    par: await antal('SELECT count(*)::int AS n FROM crm.organization_distinctions WHERE company_id = $1', [companyId]),
+    crmAudit: await antal('SELECT count(*)::int AS n FROM crm.audit_log WHERE company_id = $1', [companyId]),
+    audit: await antal('SELECT count(*)::int AS n FROM audit_log WHERE company_id = $1', [companyId]),
+  });
 
   it('DF1.1 människans distinct_from skriver paret med människans ursprung i samma transaktion', async () => {
     // Given relationerna Distinkt Optikk, Distinkt Byte och Bytesrelation, och Kopplingsoptik bredvid en kund som redan är kopplad till Kundrelation
@@ -1445,12 +1451,6 @@ describe('distinct_from för människan (story 2.11)', () => {
     // Given relationerna Feloptik, Felgranne och Felrelation i bolaget, grannbolagets egen Feloptik och ett agent-token i bolaget
     // When agenten skapar Feloptik AS och döper om Felrelation till Feloptik AS med distinct_from Feloptik, och människan gör samma två skrivningar med distinct_from Felgranne, med grannens Feloptik och med Feloptik för namnet Ensam Kedja AB
     // Then svarar agenten 403 human_required två gånger och människan 400 distinct_from_mismatch sex gånger, och relationerna, paren, auditraderna och Felrelations rad är oförändrade
-    const raknare = async () => ({
-      relationer: await antalOrganisationer(),
-      par: await antal('SELECT count(*)::int AS n FROM crm.organization_distinctions WHERE company_id = $1', [companyId]),
-      crmAudit: await antal('SELECT count(*)::int AS n FROM crm.audit_log WHERE company_id = $1', [companyId]),
-      audit: await antal('SELECT count(*)::int AS n FROM audit_log WHERE company_id = $1', [companyId]),
-    });
     const skrivningar = (name: string, id: string) => [
       { name, distinct_from: id },
       { organization_id: felrelation, name, distinct_from: id },
@@ -1476,6 +1476,99 @@ describe('distinct_from för människan (story 2.11)', () => {
       agent: Array.from({ length: 2 }, () => [403, { error: 'human_required' }]),
       manniska: Array.from({ length: 6 }, () => [400, { error: 'distinct_from_mismatch' }]),
       antal: antalFore, felrelation: felrelationFore,
+    });
+  });
+
+  it('DF1.4 distinct_from utan namn ger mismatch före annan fältvalidering och skriver ingenting', async () => {
+    // Given en egen relation och en kandidat samt relationernas och auditernas läge
+    const fore = await raknare();
+    const radFore = await orgRad(felrelation);
+    const svar: [number, unknown][] = [];
+    // When namn saknas eller bara är blanktecken, med och utan id och andra ändringsfält
+    for (const identifiering of [{}, { organization_id: felrelation }]) {
+      for (const namn of [{}, { name: '   ' }]) {
+        for (const andring of [{}, { notes: 'Ska inte sparas' }]) {
+          const indata = { ...identifiering, ...namn, ...andring, distinct_from: feloptik };
+          const r = await act('upsert_crm_organization', indata);
+          svar.push([r.status, r.body]);
+          const agent = await agentAct('upsert_crm_organization', indata);
+          expect([agent.status, agent.body]).toEqual([403, { error: 'human_required' }]);
+        }
+      }
+    }
+    // Then är människans felkod alltid mismatch, agentens spärr gäller först, och inget har skrivits
+    expect(svar).toEqual(Array.from({ length: 8 }, () => [400, { error: 'distinct_from_mismatch' }]));
+    expect(await raknare()).toEqual(fore);
+    expect(await orgRad(felrelation)).toEqual(radFore);
+  });
+
+  it.each([
+    { bas: 'Samtidsoptik Ett', samma: true, omvand: false },
+    { bas: 'Samtidsoptik Två', samma: true, omvand: true },
+    { bas: 'Samtidsoptik Tre', samma: false, omvand: false },
+    { bas: 'Samtidsoptik Fyra', samma: false, omvand: true },
+  ])('DF1.5 samtidiga namnbyten låser mål och kandidater tillsammans: $bas', async ({ bas, samma, omvand }) => {
+    // Given två relationer som ska byta namn med varandras id som distinct_from
+    const namn = [bas, samma ? `${bas} AB` : `${bas} Annan`];
+    const ids = [await nyOrganisation(namn[0]!), ''];
+    ids[1] = await nyOrganisation(namn[1]!, samma ? ids[0] : undefined);
+    const nyaNamn = [`${samma ? bas : namn[1]} ${omvand ? 'Oy' : 'AS'}`, `${bas} ${omvand ? 'AS' : 'Oy'}`];
+    const fore = await raknare();
+    const raderFore = await Promise.all(ids.map(orgRad));
+    const ordning = omvand ? [1, 0] : [0, 1];
+    // When båda anropen väntar på databaslås innan de släpps samtidigt.
+    // En riktig låsvakt gör överlappningen observerbar utan sömn eller mockad databas.
+    const svar = await withAdmin(async (db) => {
+      await db.query('BEGIN');
+      await db.query(
+        'SELECT id FROM crm.organizations WHERE company_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE',
+        [companyId, ids]);
+      const pagaende = ordning.map((i) => act('upsert_crm_organization', {
+        organization_id: ids[i], name: nyaNamn[i], distinct_from: ids[1 - i],
+      }).then((r) => ({ i, r })));
+      let resultat;
+      try {
+        await expect.poll(async () => {
+          // Aktivitetsbilden får inte ligga kvar från första pollningen i transaktionen.
+          await db.query('SELECT pg_stat_clear_snapshot()');
+          return Number((await db.query<{ antal: string }>(
+            `SELECT count(*) AS antal FROM pg_stat_activity
+             WHERE datname = current_database() AND pid <> pg_backend_pid()
+               AND wait_event_type = 'Lock' AND query LIKE '%crm.organizations%'`,
+          )).rows[0]!.antal);
+        }, { timeout: 5000, interval: 10 }).toBe(2);
+      } finally {
+        await db.query('ROLLBACK');
+        resultat = await Promise.all(pagaende);
+      }
+      return resultat;
+    });
+    // Then får giltiga byten 200. Om första bytet flyttar kandidaten till ett
+    // annat normaliserat namn får det andra mismatch på det nya läget, aldrig 500.
+    expect(svar.map(({ r }) => r.status).sort(), JSON.stringify(svar.map(({ r }) => r.body)))
+      .toEqual(samma ? [200, 200] : [200, 400]);
+    const lyckade = svar.filter(({ r }) => r.status === 200);
+    for (const { i, r } of svar) {
+      if (r.status === 200) {
+        expect(r.body.result).toMatchObject({ id: ids[i], name: nyaNamn[i], created: false });
+        expect((await orgRad(ids[i]!)).name).toBe(nyaNamn[i]);
+        expect(await withAdmin(async (db) => (await db.query(
+          `SELECT source FROM crm.field_provenance WHERE company_id = $1
+           AND organization_id = $2 AND field = 'name'`, [companyId, ids[i]])).rows))
+          .toEqual([{ source: 'human' }]);
+      } else {
+        expect(r.body).toEqual({ error: 'distinct_from_mismatch' });
+        expect(await orgRad(ids[i]!)).toEqual(raderFore[i]);
+      }
+    }
+    const nyaPar = await withAdmin(async (db) => (await db.query(
+      `SELECT organization_id, variant_name FROM crm.organization_distinctions
+       WHERE company_id = $1 AND variant_name = ANY($2::text[]) ORDER BY variant_name`,
+      [companyId, nyaNamn])).rows);
+    expect(nyaPar).toEqual(lyckade.map(({ i }) => ({ organization_id: ids[1 - i], variant_name: nyaNamn[i] }))
+      .sort((a, b) => a.variant_name!.localeCompare(b.variant_name!)));
+    expect(await raknare()).toEqual({ ...fore,
+      par: fore.par + lyckade.length, crmAudit: fore.crmAudit + 2 * lyckade.length, audit: fore.audit + lyckade.length,
     });
   });
 
