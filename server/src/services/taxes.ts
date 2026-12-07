@@ -8,9 +8,11 @@
 // din revisors bedömning.
 import type { PoolClient } from 'pg';
 import type { Ore } from '../domain/money.js';
+import { sumOre } from '../domain/money.js';
 import { accountSums } from './reports.js';
 import { notify } from './notifications.js';
 import { writeAudit } from './auditService.js';
+import { GROSS_METHOD_FROM_PERIOD } from './payroll.js';
 import { config } from '../config.js';
 
 export type VatPeriod = 'monthly' | 'quarterly' | 'yearly';
@@ -21,9 +23,10 @@ export const CORPORATE_TAX_PERMILLE = 206;
 export interface TaxLiability {
   as_of: string;
   vat_payable_ore: Ore;          // utgående − ingående moms (positivt = att betala)
-  employee_tax_ore: Ore;         // personalens källskatt (2710-saldo + obetalda lönebesked)
-  employer_contribution_ore: Ore;// arbetsgivaravgifter (2730-saldo + obetalda lönebesked)
-  agi_total_ore: Ore;            // skatt + avgift att deklarera/betala (AGI)
+  agi: AgiLiability;             // AGI-skulden ur agiLiability, den enda funktionen för talet
+  employee_tax_ore: Ore;         // personalens källskatt = agi.employee_tax_ore
+  employer_contribution_ore: Ore;// arbetsgivaravgifter = agi.employer_contribution_ore
+  agi_total_ore: Ore;            // skatt + avgift att deklarera/betala (AGI) = agi.total_ore
   estimated_corporate_tax_ore: Ore; // uppskattad bolagsskatt på årets resultat
   result_before_tax_ore: Ore;
   total_ore: Ore;                // moms + AGI + uppskattad bolagsskatt
@@ -70,21 +73,55 @@ export async function unpaidPayrollPeriods(
   }));
 }
 
+/** AGI-skulden per `as_of`, räknad en gång (AD-3). */
+export interface AgiLiability {
+  as_of: string;
+  employee_tax_ore: Ore;          // saldot 2710–2719 + de obetalda kontantperiodernas skatt
+  employer_contribution_ore: Ore; // saldot 2730–2739 + de obetalda kontantperiodernas avgift
+  total_ore: Ore;                 // skatt + avgift = de obetalda periodernas belopp + rest_ore
+  rest_ore: Ore;                  // kontosaldot minus de obetalda bruttoperiodernas skatt och avgift
+}
+
+/**
+ * AGI-skulden ur bokföringen, den enda sanningen för talet (AD-3, FR-23, FR-17):
+ * kreditsaldot på 2710–2719 och 2730–2739 till och med `asOf` plus de obetalda
+ * KONTANTperioderna. En obetald BRUTTOperiod (`GROSS_METHOD_FROM_PERIOD` och
+ * senare) läggs inte till, eftersom `bookPayslip` redan krediterat dess skatt
+ * och avgift på 2710 och 2731 — annars räknades samma pengar två gånger.
+ *
+ * `rest_ore` är den del av kontosaldot som ingen obetald bruttoperiod förklarar
+ * (SIE-import, manuella verifikat). En negativ rest returneras som den är, aldrig
+ * nollställd: den betyder att något på kontona saknar förklaring.
+ */
+export async function agiLiability(client: PoolClient, companyId: string, asOf: string): Promise<AgiLiability> {
+  const balance = await accountSums(client, companyId, { to: asOf });
+  const unpaid = await unpaidPayrollPeriods(client, companyId, asOf);
+  // Perioder är 'YYYY-MM' och jämförs därför korrekt som text.
+  const cash = unpaid.filter((p) => p.period < GROSS_METHOD_FROM_PERIOD);
+  const gross = unpaid.filter((p) => p.period >= GROSS_METHOD_FROM_PERIOD);
+  const taxBalance = creditBalance(balance, 2710, 2719);
+  const employerBalance = creditBalance(balance, 2730, 2739);
+  const employeeTax = sumOre([taxBalance, ...cash.map((p) => p.tax_ore)]);
+  const employerContribution = sumOre([employerBalance, ...cash.map((p) => p.employer_contribution_ore)]);
+  return {
+    as_of: asOf,
+    employee_tax_ore: employeeTax,
+    employer_contribution_ore: employerContribution,
+    total_ore: sumOre([employeeTax, employerContribution]),
+    rest_ore: sumOre([taxBalance, employerBalance, ...gross.map((p) => -(p.tax_ore + p.employer_contribution_ore))]),
+  };
+}
+
 export async function taxLiability(
   client: PoolClient, companyId: string, asOf: string, fiscalYear: { from: string; to: string },
 ): Promise<TaxLiability> {
   const balance = await accountSums(client, companyId, { to: asOf });
   const vatPayable = creditBalance(balance, 2600, 2699);         // utg. − ing. moms
 
-  // Löneskulden (AGI): kontosaldona 2710/2730 (t.ex. SIE-import eller manuella
-  // verifikat) PLUS bokförda lönebesked vars period ännu inte fått en bokförd
-  // skattekontobetalning — hämtade PER LÖNEPERIOD av `unpaidPayrollPeriods`, så
-  // att likviditetsprognosen kan placera varje period mot sin egen förfallodag
-  // ur exakt samma frågeresultat som summan här bygger på.
-  const unpaid = await unpaidPayrollPeriods(client, companyId, asOf);
-  const employeeTax = creditBalance(balance, 2710, 2719) + unpaid.reduce((s, p) => s + p.tax_ore, 0);
-  const employerContribution = creditBalance(balance, 2730, 2739)
-    + unpaid.reduce((s, p) => s + p.employer_contribution_ore, 0);
+  // Löneskulden (AGI) räknas i `agiLiability` och ingen annanstans (AD-3):
+  // kontosaldona 2710/2730 plus de obetalda kontantperioderna. En obetald
+  // bruttoperiod står redan på 2710/2731 och läggs därför inte till en gång till.
+  const agi = await agiLiability(client, companyId, asOf);
 
   // Resultat före skatt för räkenskapsåret (intäkter − kostnader, exkl. skatt 89xx).
   const periodRows = await accountSums(client, companyId, { from: fiscalYear.from, to: fiscalYear.to });
@@ -93,16 +130,16 @@ export async function taxLiability(
     .reduce((s, r) => s + (r.credit_ore - r.debit_ore), 0);
   const estimatedTax = resultBeforeTax > 0 ? Math.round((resultBeforeTax * CORPORATE_TAX_PERMILLE) / 1000) : 0;
 
-  const agi = employeeTax + employerContribution;
   return {
     as_of: asOf,
     vat_payable_ore: vatPayable,
-    employee_tax_ore: employeeTax,
-    employer_contribution_ore: employerContribution,
-    agi_total_ore: agi,
+    agi,
+    employee_tax_ore: agi.employee_tax_ore,
+    employer_contribution_ore: agi.employer_contribution_ore,
+    agi_total_ore: agi.total_ore,
     estimated_corporate_tax_ore: estimatedTax,
     result_before_tax_ore: resultBeforeTax,
-    total_ore: Math.max(0, vatPayable) + Math.max(0, agi) + estimatedTax,
+    total_ore: Math.max(0, vatPayable) + Math.max(0, agi.total_ore) + estimatedTax,
   };
 }
 
