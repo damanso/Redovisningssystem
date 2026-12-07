@@ -23,8 +23,8 @@ const co = () => `/api/companies/${companyId}`;
 const act = (name: string, body: Record<string, unknown> = {}) =>
   api.post(`${co()}/actions/${name}`).set(auth()).send(body);
 
-async function nyOrg(namn: string): Promise<string> {
-  const r = await act('upsert_crm_organization', { name: namn });
+async function nyOrg(namn: string, distinctFrom?: string): Promise<string> {
+  const r = await act('upsert_crm_organization', { name: namn, ...(distinctFrom ? { distinct_from: distinctFrom } : {}) });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body.result.id as string;
 }
@@ -110,8 +110,8 @@ describe('kadens: en gemensam gräns passar ingen', () => {
 describe('sammanslagning: ingenting kastas, tomma fält fylls', () => {
   it('flyttar historik och fyller luckor utan att skriva över', async () => {
     const behall = await act('upsert_crm_organization', { name: 'Nordic Vision Retail AB', org_number: '556000-1234' });
-    const dubblett = await act('upsert_crm_organization', { name: 'Nordic Vision Retail', website: 'https://nvr.example' });
     const behallId = behall.body.result.id;
+    const dubblett = await act('upsert_crm_organization', { name: 'Nordic Vision Retail', website: 'https://nvr.example', distinct_from: behallId });
     const dubblettId = dubblett.body.result.id;
 
     await kontaktFor(dubblettId, 3);
@@ -186,7 +186,7 @@ describe('sammanslagning: ingenting kastas, tomma fält fylls', () => {
     // e-post på båda raderna. people_name_uk är unikt per organisation för
     // e-postlösa personer — en rak omflyttning hade fällt hela transaktionen.
     const behall = await nyOrg('Krockbolaget AB');
-    const dubblett = await nyOrg('Krockbolaget');
+    const dubblett = await nyOrg('Krockbolaget', behall);
     const a = await act('upsert_crm_person', { name: 'Karin Ek', organization_id: behall });
     const b = await act('upsert_crm_person', { name: 'Karin Ek', organization_id: dubblett });
     expect(a.body.result.id).not.toBe(b.body.result.id);
@@ -209,6 +209,21 @@ describe('sammanslagning: ingenting kastas, tomma fält fylls', () => {
     // crm.audit_log är append-only och nås varken av GDPR-raderingen eller av
     // gallringen. En enskild firma heter som en fysisk person.
     expect(rad.details.merged_name, 'ett namn här hade överlevt sin egen radering').toBeUndefined();
+  });
+
+  it('DK1.1 kadensprovets handskapade varianter sparar sitt par genom distinct_from', async () => {
+    // Given kadensprovets bolag efter fixturerna som skapar Nordic Vision Retail och Krockbolaget efter sina AB-former
+    // When fixturerna skickar distinct_from med den första relationens id
+    // Then står bolagets alla par i crm.organization_distinctions, exakt de två, med AB-formen som relation och varianten som namn
+    const par = await withAdmin(async (a) => (await a.query<{ name: string; variant_name: string }>(
+      `SELECT o.name, d.variant_name FROM crm.organization_distinctions d
+       JOIN crm.organizations o ON o.id = d.organization_id AND o.company_id = d.company_id
+       WHERE d.company_id = $1 ORDER BY o.name, d.variant_name`,
+      [companyId])).rows.map((rad) => [rad.name, rad.variant_name]));
+    // krav: kadensprovets fixturer skapade varianten utan distinct_from
+    expect(par, 'kadensprovets fixturer skapade varianten utan distinct_from').toEqual([
+      ['Krockbolaget AB', 'Krockbolaget'], ['Nordic Vision Retail AB', 'Nordic Vision Retail'],
+    ]);
   });
 });
 

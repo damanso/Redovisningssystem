@@ -682,7 +682,7 @@ describe('sammanslagningen flyttar kopplingarna (9.1 G)', () => {
 
   it('G2 merge_crm_organizations slår ihop två namnlösa personer med samma namn och flyttar kopplingarna utan dubbletter', async () => {
     const behall = await relation(vart, 'Krockrollen AB');
-    const dubblett = await relation(vart, 'Krockrollen');
+    const dubblett = await relation(vart, 'Krockrollen', { distinct_from: behall });
     const kvar = await person(vart, behall, 'Lena Lind');
     const inslagen = await person(vart, dubblett, 'Lena Lind');
     expect(kvar).not.toBe(inslagen);
@@ -694,6 +694,19 @@ describe('sammanslagningen flyttar kopplingarna (9.1 G)', () => {
 
     expect(par(await personensRader(kvar))).toEqual(sorterade([[c1, 'internal'], [c2, 'reference']]));
     expect(await personensRader(inslagen)).toEqual([]);
+  });
+
+  it('DR1.1 G2:s handskapade variant sparar sitt par genom distinct_from', async () => {
+    // Given sammanslagningsblockets bolag efter G2:s fixtur som skapar Krockrollen efter Krockrollen AB
+    // When fixturen skickar distinct_from med Krockrollen AB:s id
+    // Then står bolagets enda par i crm.organization_distinctions, och G2 är grönt med oförändrade assertioner
+    const bolagetsPar = await withAdmin(async (db) => (await db.query<{ name: string; variant_name: string }>(
+      `SELECT o.name, d.variant_name FROM crm.organization_distinctions d
+       JOIN crm.organizations o ON o.id = d.organization_id AND o.company_id = d.company_id
+       WHERE d.company_id = $1 ORDER BY o.name, d.variant_name`,
+      [vart.id])).rows.map((rad) => [rad.name, rad.variant_name]));
+    // krav: rollprovets fixtur skapade varianten utan distinct_from
+    expect(bolagetsPar, 'rollprovets fixtur skapade varianten utan distinct_from').toEqual([['Krockrollen AB', 'Krockrollen']]);
   });
 });
 
