@@ -11,10 +11,9 @@ import type { LiquidityRoll, LiquiditySide, DatedFlow, LiquidityNotCounted } fro
 // modulen läser deras unbilledTimeReport: samma slags cykel, lika ofarlig,
 // eftersom båda bara används inne i funktioner.
 import {
-  CORPORATE_TAX_PERMILLE, agiDueDateForPeriod, taxOverview, unpaidPayrollPeriods, type TaxDeadline, type TaxOverview,
+  CORPORATE_TAX_PERMILLE, agiDueDateForPeriod, agiLiability, taxOverview, unpaidPayrollPeriods, type TaxDeadline, type TaxOverview,
 } from './taxes.js';
 import { unbilledTimeReport } from './timeReports.js';
-import { GROSS_METHOD_FROM_PERIOD } from './payroll.js';
 
 // Read-only rapporter över huvudboken. Allt i heltal ören. Kontotyp resolvas via
 // shadow-subquery (företagskonto skuggar standardkonto), samma mönster som
@@ -1062,18 +1061,6 @@ export const COUNTED_LIQUIDITY_SOURCES: ReadonlyArray<{ id: string; side: Liquid
 /** Rullningen och, bredvid den, det som saknar belagd betalningstidpunkt (FR-44). */
 export interface LiquidityByMonth extends LiquidityRoll { not_counted: LiquidityNotCounted[] }
 
-/**
- * Restsaldot på 2710/2730 ur samma AGI-delar som de räknade lönebeskeden, utan
- * egen kontoläsning. Resten är kontosaldot; under bruttometoden ligger en obetald
- * periods skatt och avgift redan där, så de perioderna dras av — annars stod
- * samma pengar både som belagd AGI i en månad och som obelagd rest.
- */
-function agiRestFromParts(agi: AgiPart[]): Ore {
-  const rest = agi.filter((p) => p.kind === 'rest').map((p) => p.amount);
-  const grossMethod = agi.filter((p) => p.kind === 'period' && p.period_label >= GROSS_METHOD_FROM_PERIOD).map((p) => p.amount);
-  return sumOre([sumOre(rest), -sumOre(grossMethod)]);
-}
-
 /** Likviditet i tre kalendermånader ur kassa och betalningar med belagd förfallodag. */
 export async function liquidityByMonth(client: PoolClient, companyId: string, asOf?: string): Promise<LiquidityByMonth> {
   // Databasens dag löses en gång, så att alla underlag gäller samma as_of.
@@ -1107,6 +1094,9 @@ export async function liquidityByMonth(client: PoolClient, companyId: string, as
   const ledger = await accountSums(client, companyId, { to: cash.as_of });
   const recurringMonth = await recurringMonthOre(client, companyId, cash.as_of);
   const unbilled = await unbilledTimeReport(client, companyId, { to: cash.as_of });
+  // Restsaldot på 2710/2730 ur skuldens enda funktion: kontosaldot minus de
+  // obetalda bruttoperioderna, vars skatt och avgift redan står som räknad AGI.
+  const agiRest = (await agiLiability(client, companyId, cash.as_of)).rest_ore;
   const nextDue = (type: string): string | null =>
     tax.deadlines.find((d) => d.type === type && d.due_date >= cash.as_of)?.due_date ?? null;
 
@@ -1121,7 +1111,7 @@ export async function liquidityByMonth(client: PoolClient, companyId: string, as
       recurring_month_ore: recurringMonth,
       unbilled_time_ore: unbilled.totals.amount_ore,
       vat_net_ore: tax.liability.vat_payable_ore,
-      agi_account_rest_ore: agiRestFromParts(agi),
+      agi_account_rest_ore: agiRest,
       corporate_tax_ore: tax.liability.estimated_corporate_tax_ore,
       // Hela reskontran, också bortom horisonten: det som står i en öppen faktura är räknat.
       open_receivables_ore: sumOre(receivables.map((r) => r.amount_ore)),

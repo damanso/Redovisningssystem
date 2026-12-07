@@ -153,6 +153,35 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-07 — Story 2.2 (redovisningen): AGI-skulden räknas en gång för bruttoperioder:**
+  **Ändrat:** `agiLiability(client, companyId, asOf)` i taxes-tjänsten
+  (`server/src/services/taxes.ts`) är den enda funktionen för AGI-skulden
+  (AD-3, FR-23, FR-17): kreditsaldot på 2710–2719 och 2730–2739 till `as_of`
+  plus de obetalda kontantperiodernas skatt och avgift, och `rest_ore` =
+  kontosaldot minus de obetalda bruttoperiodernas skatt och avgift (en negativ
+  rest returneras som den är). `taxLiability` läser den och bär den som
+  `liability.agi`; `employee_tax_ore`, `employer_contribution_ore` och
+  `agi_total_ore` tas ur den. Månadsrullningens AGI-rest
+  (`agi_account_rest_ore` i `liquidityByMonth`) är `rest_ore`, och
+  `agiRestFromParts` är borttagen. `agiPartsFor` och `unpaidPayrollPeriods` är
+  oförändrade; prognosens rest mot `agi_total_ore` blir 0 för en bruttoperiod
+  utan annat saldo på kontona.
+  **Prov:** E1.1 och E1.2 i `server/test/skatt-agi-skuld.test.ts` (Bruttolön AB,
+  2026-09, as_of 2026-10-20) och det befintliga N3 i
+  `server/test/steering-liquidity.test.ts` (resten 30 000 före och efter).
+  **Körning:** 1b — `npm run typecheck` utan fel; steering-liquidity och
+  liquiditySources inte kört — byggets grind släpper bara typkontrollen och
+  skatt-agi-skuld. 2a — skatt-agi-skuld röd, 2 av 2 (E1.1: 6 139 060 öre mot
+  väntade 3 069 530; E1.2: skatten 2 588 600 mot 1 294 300, alltså två gånger).
+  2b — skatt-agi-skuld grön, 2 av 2, och `npm run typecheck` utan fel;
+  payroll-tax-link, taxes, liquiditySources och steering-liquidity inte kört —
+  samma grind. Hela sviten och provvakten är inte körda; kedjan kör dem efter
+  bygget.
+  **Driftnot:** efter driftsättningen räknas septemberlönen och senare
+  bruttoperioder en gång, så AGI-talet på Skatt och i prognosen sjunker med en
+  obetald bruttoperiods skatt och avgift. Antalet actions är oförändrat; ingen
+  migration, åtgärd, rutt eller vyändring.
+
 - **2026-12-07 — Story 2.11, omtag efter granskning:**
   `distinct_from` utan uttryckligt namn (även blanktecken) ger nu
   `distinct_from_mismatch` före generisk namn-/ändringsvalidering; agentens
