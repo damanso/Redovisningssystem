@@ -300,8 +300,8 @@ describe('migrationen och normaliseringen (story 2.2)', () => {
 const projektkodstext = (name: string) => `«${name}» är en projektkod, inte ett organisationsnamn — skriv bolagets namn.`;
 const antalOrganisationer = () => antal('SELECT count(*)::int AS n FROM crm.organizations WHERE company_id = $1', [companyId]);
 const antalSkapandeAudit = () => antal("SELECT count(*)::int AS n FROM crm.audit_log WHERE company_id = $1 AND action = 'crm.organization_created'", [companyId]);
-async function nyOrganisation(name: string) {
-  const r = await act('upsert_crm_organization', { name });
+async function nyOrganisation(name: string, distinct_from?: string) {
+  const r = await act('upsert_crm_organization', { name, ...(distinct_from ? { distinct_from } : {}) });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body.result.id as string;
 }
@@ -790,8 +790,8 @@ describe('synkens bolagsformsregel (story 2.3)', () => {
   const SYNK = { source: 'sync' } as const;
   beforeAll(async () => {
     synkbolaget = await nyOrganisation('Synkbolaget');
-    await nyOrganisation('Tvåkandidat');
-    await nyOrganisation('Tvåkandidat AB');
+    const tvakandidat = await nyOrganisation('Tvåkandidat');
+    await nyOrganisation('Tvåkandidat AB', tvakandidat);
     beskedbolaget = await nyOrganisation('Beskedbolaget');
   });
   it('BS1 synkens enda kandidat ger exakt fel före varje skrivning', async () => {
@@ -919,7 +919,7 @@ describe('förslaget i Att göra (story 2.3)', () => {
   });
   it('BG3 alla affärslägen verkställs med slutna utfall och tenant-isolering', async () => {
     const finns = await koa(gtre, 'Gtre AB');
-    await nyOrganisation('Gtre AB');
+    await nyOrganisation('Gtre AB', gtre);
     const a = await beslut(finns, 'approve');
     expect(a.status, JSON.stringify(a.body)).toBe(200);
     expect(a.body.result).toEqual({ outcome: 'name_exists', organization_id: gtre });
@@ -1064,8 +1064,8 @@ describe('intaget och bolagsformsvarianten (story 2.3)', () => {
     expect(await koaudit(id)).toEqual([]);
   });
   it('BI4 flera kandidater redovisas utan relation eller köpost', async () => {
-    await nyOrganisation('Nordic Retail');
-    await nyOrganisation('Nordic Retail AB');
+    const nordicRetail = await nyOrganisation('Nordic Retail');
+    await nyOrganisation('Nordic Retail AB', nordicRetail);
     const r = await ingest([kontaktpunkt('Nordic Retail Oy', 'gmail:bi4-1')]);
     expect(r.skipped).toEqual([{ index: 0, reason: 'bolagsformsvariant av flera relationer — slå ihop dem först' }]);
     expect(r.merge_proposals).toEqual(['Nordic Retail Oy (flera möjliga)']);
@@ -1378,5 +1378,119 @@ describe('dokumenten (story 2.3)', () => {
     for (const heading of ['De fyra reglerna', 'Svaret', 'Människan vinner', 'Kadens, dubbletter och sökning']) {
       expect(kontrakt.match(new RegExp('^## ' + heading + '$', 'gm')), heading).toHaveLength(1);
     }
+  });
+});
+
+describe('distinct_from för människan (story 2.11)', () => {
+  let distinkt: string;
+  let byte: string;
+  let bytesrelation: string;
+  let kopplingsoptik: string;
+  let kopplingskund: string;
+  let feloptik: string;
+  let felgranne: string;
+  let felrelation: string;
+  let grannensFeloptik: string;
+  beforeAll(async () => {
+    distinkt = await nyOrganisation('Distinkt Optikk');
+    byte = await nyOrganisation('Distinkt Byte');
+    bytesrelation = await nyOrganisation('Bytesrelation');
+    kopplingsoptik = await nyOrganisation('Kopplingsoptik');
+    const kund = await act('create_customer', { name: 'Kopplingskunden 211 AB' });
+    expect(kund.status, JSON.stringify(kund.body)).toBe(200);
+    kopplingskund = kund.body.result.id;
+    const kundrelation = await act('upsert_crm_organization', { name: 'Kundrelation', customer_id: kopplingskund });
+    expect(kundrelation.status, JSON.stringify(kundrelation.body)).toBe(200);
+    feloptik = await nyOrganisation('Feloptik');
+    felgranne = await nyOrganisation('Felgranne');
+    felrelation = await nyOrganisation('Felrelation');
+    const r = await api.post(`/api/companies/${grannbolag}/actions/upsert_crm_organization`)
+      .set('Authorization', `Bearer ${granne.token}`).send({ name: 'Feloptik' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    grannensFeloptik = r.body.result.id;
+  });
+  const parFor = (ids: string[]) => withAdmin(async (db) => (await db.query<{ organization_id: string; variant_name: string }>(
+    `SELECT organization_id, variant_name FROM crm.organization_distinctions WHERE company_id = $1
+     AND organization_id = ANY($2::uuid[]) ORDER BY array_position($2::uuid[], organization_id), variant_name`,
+    [companyId, ids])).rows.map((rad) => [rad.organization_id, rad.variant_name]));
+
+  it('DF1.1 människans distinct_from skriver paret med människans ursprung i samma transaktion', async () => {
+    // Given relationerna Distinkt Optikk, Distinkt Byte och Bytesrelation, och Kopplingsoptik bredvid en kund som redan är kopplad till Kundrelation
+    // When människan skapar Distinkt Optikk AS med distinct_from Distinkt Optikk, döper om Bytesrelation till Distinkt Byte Oy med distinct_from Distinkt Byte, och skapar Kopplingsoptik AB med distinct_from Kopplingsoptik och den kopplade kunden
+    // Then svarar de två första 200 med namnets ursprung human och sitt par i crm.organization_distinctions, och den tredje 409 customer_already_linked utan par och utan relation
+    const skapad = await act('upsert_crm_organization', { name: 'Distinkt Optikk AS', distinct_from: distinkt });
+    const bytt = await act('upsert_crm_organization', { organization_id: bytesrelation, name: 'Distinkt Byte Oy', distinct_from: byte.toUpperCase() });
+    const kopplad = await act('upsert_crm_organization', { name: 'Kopplingsoptik AB', distinct_from: kopplingsoptik, customer_id: kopplingskund });
+    expect(skapad.body.result, JSON.stringify(skapad.body)).toMatchObject({ name: 'Distinkt Optikk AS', created: true });
+    expect(bytt.body.result, JSON.stringify(bytt.body)).toMatchObject({ id: bytesrelation, name: 'Distinkt Byte Oy', created: false });
+    expect(kopplad.body.error, JSON.stringify(kopplad.body)).toBe('customer_already_linked');
+    const ursprung = await withAdmin(async (db) => (await db.query<{ source: string }>(
+      `SELECT source FROM crm.field_provenance WHERE company_id = $1 AND field = 'name'
+       AND organization_id = ANY($2::uuid[]) ORDER BY array_position($2::uuid[], organization_id)`,
+      [companyId, [skapad.body.result.id, bytesrelation]])).rows.map((rad) => rad.source));
+    const par = await parFor([distinkt, byte]);
+    const kopplingspar = (await parFor([kopplingsoptik])).length;
+    const kopplingsrelationer = await antal(
+      "SELECT count(*)::int AS n FROM crm.organizations WHERE company_id = $1 AND lower(name) = 'kopplingsoptik ab'", [companyId]);
+    // krav: distinct_from skrev inte paret med människans ursprung i samma transaktion
+    expect({ skapad: skapad.status, bytt: bytt.status, ursprung, par, kopplad: kopplad.status, kopplingspar, kopplingsrelationer },
+      'distinct_from skrev inte paret med människans ursprung i samma transaktion').toEqual({
+      skapad: 200, bytt: 200, ursprung: ['human', 'human'],
+      par: [[distinkt, 'Distinkt Optikk AS'], [byte, 'Distinkt Byte Oy']],
+      kopplad: 409, kopplingspar: 0, kopplingsrelationer: 0,
+    });
+  });
+
+  it('DF1.2 agenten och fel id skriver ingenting', async () => {
+    // Given relationerna Feloptik, Felgranne och Felrelation i bolaget, grannbolagets egen Feloptik och ett agent-token i bolaget
+    // When agenten skapar Feloptik AS och döper om Felrelation till Feloptik AS med distinct_from Feloptik, och människan gör samma två skrivningar med distinct_from Felgranne, med grannens Feloptik och med Feloptik för namnet Ensam Kedja AB
+    // Then svarar agenten 403 human_required två gånger och människan 400 distinct_from_mismatch sex gånger, och relationerna, paren, auditraderna och Felrelations rad är oförändrade
+    const raknare = async () => ({
+      relationer: await antalOrganisationer(),
+      par: await antal('SELECT count(*)::int AS n FROM crm.organization_distinctions WHERE company_id = $1', [companyId]),
+      crmAudit: await antal('SELECT count(*)::int AS n FROM crm.audit_log WHERE company_id = $1', [companyId]),
+      audit: await antal('SELECT count(*)::int AS n FROM audit_log WHERE company_id = $1', [companyId]),
+    });
+    const skrivningar = (name: string, id: string) => [
+      { name, distinct_from: id },
+      { organization_id: felrelation, name, distinct_from: id },
+    ];
+    const antalFore = await raknare();
+    const felrelationFore = await orgRad(felrelation);
+    const agent: [number, unknown][] = [];
+    for (const indata of skrivningar('Feloptik AS', feloptik)) {
+      const r = await agentAct('upsert_crm_organization', indata);
+      agent.push([r.status, r.body]);
+    }
+    const manniska: [number, unknown][] = [];
+    for (const [name, id] of [['Feloptik AS', felgranne], ['Feloptik AS', grannensFeloptik], ['Ensam Kedja AB', feloptik]] as const) {
+      for (const indata of skrivningar(name, id)) {
+        const r = await act('upsert_crm_organization', indata);
+        manniska.push([r.status, r.body]);
+      }
+    }
+    const antalEfter = await raknare();
+    const felrelationEfter = await orgRad(felrelation);
+    // krav: fel avsändare eller fel id skrev något
+    expect({ agent, manniska, antal: antalEfter, felrelation: felrelationEfter }, 'fel avsändare eller fel id skrev något').toEqual({
+      agent: Array.from({ length: 2 }, () => [403, { error: 'human_required' }]),
+      manniska: Array.from({ length: 6 }, () => [400, { error: 'distinct_from_mismatch' }]),
+      antal: antalFore, felrelation: felrelationFore,
+    });
+  });
+
+  it('DF1.3 2.3:s handskapade varianter sparar sitt par genom nyOrganisation', async () => {
+    // Given 2.3:s fixturer som skapar Tvåkandidat AB, Gtre AB och Nordic Retail AB för hand
+    // When de skickar distinct_from med den första relationens id genom hjälparen nyOrganisation
+    // Then står de tre paren i crm.organization_distinctions, och BS2, BG3 och BI4 är gröna med oförändrade assertioner
+    const par = await withAdmin(async (db) => (await db.query<{ name: string; variant_name: string }>(
+      `SELECT o.name, d.variant_name FROM crm.organization_distinctions d
+       JOIN crm.organizations o ON o.id = d.organization_id AND o.company_id = d.company_id
+       WHERE d.company_id = $1 AND o.name = ANY($2::text[]) ORDER BY o.name, d.variant_name`,
+      [companyId, ['Gtre', 'Nordic Retail', 'Tvåkandidat']])).rows.map((rad) => [rad.name, rad.variant_name]));
+    // krav: 2.3:s fixturer skapade varianten utan distinct_from
+    expect(par, '2.3:s fixturer skapade varianten utan distinct_from').toEqual([
+      ['Gtre', 'Gtre AB'], ['Nordic Retail', 'Nordic Retail AB'], ['Tvåkandidat', 'Tvåkandidat AB'],
+    ]);
   });
 });

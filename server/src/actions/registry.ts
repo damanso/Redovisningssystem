@@ -2931,6 +2931,9 @@ export const ACTIONS: readonly ActionDef<never>[] = [
         sfar: SfarSchema.optional(),
         // Vad organisationen är för oss, skild från status.
         roll: OrgRollSchema.optional(),
+        // Relationen som namnet bara skiljer sig från i bolagsform: ett annat
+        // bolag (A-4). Bara en människa får skicka det; tjänsten spärrar agenten.
+        distinct_from: UuidSchema.optional(),
       })
       .strict(),
     handler: (ctx, i) => upsertOrganization(ctx.client, ctx.companyId, ctx.userId, i as never,

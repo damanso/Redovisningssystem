@@ -77,6 +77,12 @@ export interface UpsertOrganizationInput {
   sfar?: Sfar;
   /** Vad organisationen är för oss. Utelämnad: oförändrad. */
   roll?: OrganizationRoll;
+  /**
+   * Människans besked att namnet är ett annat bolag än den här relationen,
+   * som det bara skiljer sig från i bolagsform (A-4). Läses bara överst i
+   * upsertOrganization och skrivs som par, aldrig som fält.
+   */
+  distinct_from?: string;
 }
 
 /**
@@ -308,6 +314,50 @@ async function assertCustomerFree(
 }
 
 /**
+ * A-4: namnets bolagsformskandidater i bolaget, låsta, utan relationer där
+ * David redan sagt att just det här namnet är ett annat bolag. `null` när
+ * namnet just nu finns exakt eller som alias: då har den träffen företräde.
+ * Synken och människans distinct_from läser samma fråga.
+ */
+async function lockNameVariantCandidates(
+  client: PoolClient, companyId: string, name: string,
+): Promise<{ id: string; name: string }[] | null> {
+  for (;;) {
+    // Lås utan beskedsfilter först. Frågan som väntar behåller sin gamla
+    // ögonblicksbild; beslut och alias måste läsas i NYA satser efter låset.
+    const locked = await client.query<{ id: string }>(
+      `SELECT id FROM crm.organizations WHERE company_id = $1 AND name_norm = crm.normalize_org_name($2)
+       ORDER BY name, id FOR UPDATE`, [companyId, name],
+    );
+    const exactNow = await client.query<{ id: string }>(
+      'SELECT id FROM crm.organizations WHERE company_id = $1 AND lower(name) = lower($2) FOR UPDATE',
+      [companyId, name],
+    );
+    // Alias ändras inte på plats och saknar UPDATE-rättighet (0059).
+    // Lås bara målorganisationen, som i det första aliasuppslaget.
+    const aliasNow = !exactNow.rows[0] ? await client.query<{ id: string }>(
+      `SELECT o.id FROM crm.organization_name_aliases a
+       JOIN crm.organizations o ON o.id = a.organization_id AND o.company_id = a.company_id
+       WHERE a.company_id = $1 AND lower(a.name) = lower($2) FOR UPDATE OF o`,
+      [companyId, name],
+    ) : null;
+    if (exactNow.rows[0] || aliasNow?.rows[0]) return null;
+    const current = await client.query<{ id: string; name: string }>(
+      `SELECT o.id, o.name FROM crm.organizations o
+       WHERE o.company_id = $1 AND o.name_norm = crm.normalize_org_name($2)
+         AND NOT EXISTS (SELECT 1 FROM crm.organization_distinctions d
+           WHERE d.company_id = $1 AND d.organization_id = o.id AND lower(d.variant_name) = lower($2))
+       ORDER BY o.name, o.id`,
+      [companyId, name],
+    );
+    const lockedIds = new Set(locked.rows.map((row) => row.id));
+    // En nytillkommen kandidat måste också låsas före en ny beslutsläsning.
+    if (current.rows.some((row) => !lockedIds.has(row.id))) continue;
+    return current.rows;
+  }
+}
+
+/**
  * Prospekt och kund är SAMMA rad. Den dag affären vinns pekas raden mot
  * kundregistret — relationshistoriken bryts inte, och kunduppgifterna kopieras
  * inte hit (de bor kvar i `customers`).
@@ -319,7 +369,13 @@ async function assertCustomerFree(
 export async function upsertOrganization(
   client: PoolClient, companyId: string, userId: string, rawInput: UpsertOrganizationInput, origin: WriteOrigin,
 ): Promise<Organization & { created: boolean; kept_human_fields: string[]; kept_customer_fields: string[]; redirected_from: string | null }> {
-  const input: UpsertOrganizationInput = { ...rawInput, org_number: normaliseraOrgnummer(rawInput.org_number) };
+  // A-4: beskedet att ett namn är ett annat bolag är Davids. Prövas före varje
+  // läsning, och resten av skrivningen ser aldrig fältet.
+  const { distinct_from: distinctFrom, ...fields } = rawInput;
+  if (distinctFrom !== undefined && origin.source !== 'human') {
+    throw new ForbiddenError('human_required', 'bara en människa kan säga att ett namn är ett annat bolag (distinct_from)');
+  }
+  const input: UpsertOrganizationInput = { ...fields, org_number: normaliseraOrgnummer(fields.org_number) };
   const name = input.name?.trim();
   if ((input.name !== undefined && !name) || (!input.organization_id && !name)) throw new BadRequestError('invalid_name', 'namnet får inte vara tomt');
   // FR-14: före varje läsning, lås och skrivning, så inget skapas eller styrs om via alias.
@@ -400,47 +456,25 @@ export async function upsertOrganization(
     }
   }
 
+  // A-4: människans besked att namnet är ett annat bolag gäller bara namnets
+  // enda bolagsformskandidat i bolaget, ur samma fråga som synken. Paret sparas
+  // före skrivningen, så ett senare fel rullar tillbaka det med raden.
+  if (distinctFrom !== undefined) {
+    const candidates = name === undefined ? null : await lockNameVariantCandidates(client, companyId, writeName);
+    const others = candidates?.filter((row) => row.id !== hit?.id) ?? [];
+    if (others.length !== 1 || others[0]!.id !== distinctFrom.toLowerCase()) {
+      throw new BadRequestError('distinct_from_mismatch',
+        'distinct_from är inte den enda relation i bolaget som namnet bara skiljer sig från i bolagsform — inget sparades.');
+    }
+    await saveOrganizationDistinction(client, companyId, userId, others[0]!.id, writeName);
+  }
+
   // A-4: synkens nya namn får ingen egen relation innan David avgjort paret.
   // Exakt träff och alias har redan företräde; varje kast sker före skrivning.
   if (origin.source === 'sync' && !hit) {
-    let candidates: { id: string; name: string }[];
-    for (;;) {
-      // Lås utan beskedsfilter först. Frågan som väntar behåller sin gamla
-      // ögonblicksbild; beslut och alias måste läsas i NYA satser efter låset.
-      const locked = await client.query<{ id: string }>(
-        `SELECT id FROM crm.organizations WHERE company_id = $1 AND name_norm = crm.normalize_org_name($2)
-         ORDER BY name, id FOR UPDATE`, [companyId, writeName],
-      );
-      const exactNow = await client.query<{ id: string }>(
-        'SELECT id FROM crm.organizations WHERE company_id = $1 AND lower(name) = lower($2) FOR UPDATE',
-        [companyId, writeName],
-      );
-      // Alias ändras inte på plats och saknar UPDATE-rättighet (0059).
-      // Lås bara målorganisationen, som i det första aliasuppslaget.
-      const aliasNow = !exactNow.rows[0] ? await client.query<{ id: string }>(
-        `SELECT o.id FROM crm.organization_name_aliases a
-         JOIN crm.organizations o ON o.id = a.organization_id AND o.company_id = a.company_id
-         WHERE a.company_id = $1 AND lower(a.name) = lower($2) FOR UPDATE OF o`,
-        [companyId, writeName],
-      ) : null;
-      if (exactNow.rows[0] || aliasNow?.rows[0]) {
-        // Återanvänd den vanliga skrivvägen; låsen håller den nya träffen kvar.
-        return upsertOrganization(client, companyId, userId, rawInput, origin);
-      }
-      const current = await client.query<{ id: string; name: string }>(
-        `SELECT o.id, o.name FROM crm.organizations o
-         WHERE o.company_id = $1 AND o.name_norm = crm.normalize_org_name($2)
-           AND NOT EXISTS (SELECT 1 FROM crm.organization_distinctions d
-             WHERE d.company_id = $1 AND d.organization_id = o.id AND lower(d.variant_name) = lower($2))
-         ORDER BY o.name, o.id`,
-        [companyId, writeName],
-      );
-      const lockedIds = new Set(locked.rows.map((row) => row.id));
-      // En nytillkommen kandidat måste också låsas före en ny beslutsläsning.
-      if (current.rows.some((row) => !lockedIds.has(row.id))) continue;
-      candidates = current.rows;
-      break;
-    }
+    const candidates = await lockNameVariantCandidates(client, companyId, writeName);
+    // Återanvänd den vanliga skrivvägen; låsen håller den nya träffen kvar.
+    if (!candidates) return upsertOrganization(client, companyId, userId, rawInput, origin);
     if (candidates.length > 1) {
       throw new BadRequestError('name_variant_ambiguous', 'bolagsformsvariant av flera relationer — slå ihop dem först');
     }
