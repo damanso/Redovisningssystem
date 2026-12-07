@@ -153,6 +153,43 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-07 — Story 2.11, omtag efter granskning:**
+  `distinct_from` utan uttryckligt namn (även blanktecken) ger nu
+  `distinct_from_mismatch` före generisk namn-/ändringsvalidering; agentens
+  `human_required` ligger fortfarande först. Kandidatfunktionen förlåser målrad,
+  namngrupp och aliasmål tillsammans i id-ordning före hit-uppslaget. Nya rader
+  efter låsväntan ger ett nytt försök som först släpper försökslåsen med savepoint.
+  Den filtrerade kandidatfrågan, synkens anrop och parets skrivväg är bevarade.
+  DF1.4 täcker åtta namnlösa/blanknamnsfall för både människa och agent utan
+  skrivningar. Fyra DF1.5-fall täcker samtidiga byten inom och mellan namngrupper
+  med tillfälliga databaslås, human-ursprung, par och audit. De tidigare fallen
+  behåller sina assertioner. Kört: slutlig `npm run typecheck` och kodfilernas
+  `git diff --check`, båda exit 0. Provfilens före-/efterförsök stoppades i
+  globalSetup av `connect EPERM 127.0.0.1:5433`; inga databasfall kunde köras här.
+  Hela sviten, andra provfiler och provvakten kördes inte enligt Davids körregel;
+  kedjan verifierar efter bygget. Alla tre granskningspunkter avprickade och
+  Status review. Ingen vyändring ingår; stil, tokens och typografi berörs inte.
+
+- **2026-12-07 — Story 2.11 (crm): människan kan skapa ett annat bolag med `distinct_from` (FR-14, A-4):**
+  `upsert_crm_organization` har fått `distinct_from: UuidSchema.optional()` i
+  sitt strikta schema; handlaren är orörd. `upsertOrganization` läser fältet en
+  gång överst och för det aldrig vidare: ett icke-mänskligt ursprung ger 403
+  `human_required` före varje läsning. Efter `name_taken` ska namnets
+  bolagsformskandidater i bolaget, utan raden själv, vara exakt en med samma id
+  (jämfört i gemener), annars 400 `distinct_from_mismatch` utan details (också
+  utan namn, eller när namnet just nu finns exakt eller som alias). Paret
+  sparas genom `saveOrganizationDistinction` före INSERT eller UPDATE, så ett
+  senare fel rullar tillbaka det. Synkens låsslinga är utbruten till
+  `lockNameVariantCandidates` (null vid exakt namn eller alias), som synken
+  anropar med oförändrade kast och texter. 2.3:s tre handskapade varianter i
+  provfilen skickar `distinct_from` genom `nyOrganisation`, utan ändrade
+  assertioner. Prov: DF1.1–DF1.3 i `server/test/crm-org-name-norm.test.ts`.
+  Kört: provfilen röd före koden (DF1.1 och DF1.2: okänd nyckel; DF1.3: inga
+  par) och grön efter (112 av 112), `npm run typecheck` utan fel. Inte kört:
+  hela sviten, befintliga prov och provvakten (Davids körregel). Inte rört:
+  vyn, intaget, crmMerge och docs/MCP_ACTIONS.md, som enligt berättelsen
+  skrivs i 2.13; regeln för människan är 2.5.
+
 - **2026-12-06 — Story 10.6 (crm): ett åtagande på Min sida kan få ett klockslag (Ö85):**
   Snabbrutan på Min sida har fått `<input type="time" name="klockslag">` efter
   datumfältet (husets fältstil, `.ms-ny input[type=time]` bredvid datumfältets
