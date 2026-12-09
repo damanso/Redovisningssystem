@@ -7,6 +7,7 @@
 // 7.5: pipen bär sitt eget läge ur affärsläsningen, räknas aldrig in i schablonen eller gapet, och står på egen rad i styrvyn — okänd aldrig som 0 kr.
 // 6.4: grunden är tre månaders kostnad enligt Davids besked, per bolag, okänd utan kostnad.
 // 6.7: de ovalda grunderna får ingen tabell i migrationskedjan och inga åtgärder i registret eller åtgärdsdokumentet.
+// 6.8: grundraden står kvar som tre månaders kostnad och slutraden är Schablon plus den; utan kostnad står båda som Okänt, aldrig mot noll.
 import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -2468,5 +2469,151 @@ describe('de ovalda grunderna byggs inte (6.7 JG2)', () => {
     expect(atgardsBrister(namn, dokument), krav).toEqual([]);
     // Negativ kontroll: registret med en planterad post fälls.
     expect(atgardsBrister([...namn, 'set_steering_coverage_basis'], dokument).length, krav).toBeGreaterThan(0);
+  });
+});
+
+/** Ett belopp i husets form: valfritt tecken, tusental med blanksteg, komma och två decimaler. */
+const HUSETS_BELOPP = new RegExp(`^([+${MINUS}]?)(\\d{1,3}(?: \\d{3})*),(\\d{2})$`);
+/** Beloppet i ören, rent; allt som inte står i husets form, också Okänt, ger null. */
+function beloppOre(belopp: string): number | null {
+  const m = HUSETS_BELOPP.exec(normalisera(belopp));
+  if (m === null) return null;
+  const ore = Number(m[2]!.replace(/ /g, '')) * 100 + Number(m[3]);
+  return m[1] === MINUS ? -ore : ore;
+}
+/** De två grunder som Davids besked kostnaden valde bort, som radnamn (FR-41). */
+const OVALDA_RADNAMN = ['Kostnad tre månader + buffert', 'ARR-mål, tre månader'];
+/** Härledningsraden fram till datumet, som på sidan är dagens. */
+const HARLEDNING_UTAN_DATUM = HARLEDNING.split(' per ')[0]!;
+/**
+ * Grundradens brister, rent: exakt en rad heter Kostnad tre månader med sin
+ * förklaring, och Schablon och härledningsraden står kvar. Är slutraden
+ * Överskott eller Saknas är grundraden negativ och inte 0,00, slutraden bär
+ * tecken utom vid 0,00 och är Schablon plus grundraden. Är slutraden
+ * Täckningsgap står grunden och gapet som Okänt — aldrig 0,00 eller ett gap mot
+ * noll. Ingen ovald grund står i fragmentet.
+ */
+function grundradBrister(fragment: string): string[] {
+  const brister: string[] = [];
+  const rader = tackningsrader(fragment);
+  const grundrader = rader.filter((r) => r.namn === 'Kostnad tre månader');
+  if (grundrader.length !== 1) brister.push(`${grundrader.length} rader heter Kostnad tre månader, inte en`);
+  const grund = grundrader[0];
+  if (grund !== undefined && grund.forklaring !== FORKLARING.kostnad) brister.push(`grundradens förklaring: «${grund.forklaring}»`);
+  const schablon = rader.find((r) => r.namn === 'Schablon');
+  if (schablon === undefined) brister.push('raden Schablon saknas');
+  const harledning = /<p class="harledning"[^>]*>([\s\S]*?)<\/p>/.exec(fragment.split(TACKNINGSRUBRIK)[1] ?? '');
+  if (harledning === null || !utanTaggar(harledning[1]!).startsWith(HARLEDNING_UTAN_DATUM)) brister.push('härledningsraden saknas');
+  const slut = rader.at(-1);
+  if (slut !== undefined && (slut.namn === 'Överskott' || slut.namn === 'Saknas')) {
+    const ore = (r: Tackningsrad | undefined) => (r === undefined ? null : beloppOre(r.belopp));
+    const s = ore(schablon);
+    const g = ore(grund);
+    const gap = ore(slut);
+    if (!grund?.belopp.startsWith(MINUS) || g === 0) brister.push(`grundradens belopp «${grund?.belopp}» är inte negativt`);
+    if (gap !== 0 && !(slut.belopp.startsWith('+') || slut.belopp.startsWith(MINUS))) brister.push(`slutraden «${slut.belopp}» saknar tecken`);
+    if (s === null || g === null || gap === null) {
+      brister.push(`beloppen är inte tal: Schablon «${schablon?.belopp}», grundraden «${grund?.belopp}», slutraden «${slut.belopp}»`);
+    } else if (gap !== s + g) {
+      brister.push(`slutraden ${slut.belopp} är inte Schablon ${schablon?.belopp} plus grundraden ${grund?.belopp}`);
+    }
+  } else if (slut !== undefined && slut.namn === 'Täckningsgap') {
+    if (grund?.belopp !== 'Okänt') brister.push(`grundradens belopp «${grund?.belopp}» är inte Okänt`);
+    if (slut.belopp !== 'Okänt') brister.push(`slutradens belopp «${slut.belopp}» är inte Okänt`);
+    if (slut.forklaring !== FORKLARING.okant) brister.push(`slutradens förklaring: «${slut.forklaring}»`);
+  } else {
+    brister.push(`slutraden «${slut?.namn}» är varken Överskott, Saknas eller Täckningsgap`);
+  }
+  const text = utanTaggar(fragment);
+  for (const namn of OVALDA_RADNAMN) if (text.includes(namn)) brister.push(`«${namn}» står i fragmentet`);
+  return brister;
+}
+
+describe('grundraden enligt Davids besked (6.8 JG3)', () => {
+  /** Kostnadstäckningens rad med namnet, eller undefined. */
+  const radMed = (fragment: string, namn: string) => tackningsrader(fragment).find((r) => r.namn === namn);
+  /** Grundradens belopp som Okänt i ord, och samma cell med 0,00 för planteringarna. */
+  const GRUNDRAD_OKANT = '<td class="num"><span class="amount amount--nil">Okänt</span></td>';
+  const GRUNDRAD_NOLL = `<td class="num">${amount(0, { unit: false }).value}</td>`;
+  let agare: TestUser;
+  let bolag: string;
+  let ua: ReturnType<typeof supertest.agent>;
+  beforeAll(async () => {
+    // Inget räkenskapsår och inga verifikat: bolaget har ingen bokförd kostnad.
+    agare = await registerUser('grundrad68');
+    bolag = await createCompany(agare.token, 'Grundrad AB');
+    ua = supertest.agent(app);
+    const login = await ua.post('/app/login').type('form').send({ email: agare.email, password: 'mycket-hemligt-losen-123' });
+    expect([302, 303], JSON.stringify(login.body)).toContain(login.status);
+  });
+  it('JG3.1: grundraden är tre månaders kostnad med minustecken, och slutraden är Schablon plus grundraden', () => {
+    // Given Davids besked kostnaden och ett svar med bokförd kostnad
+    // When renderaren ritar kostnadstäckningen för överskottet och underskottet
+    // Then grundraden har tre månaders kostnad med minustecken, slutraden är Schablon plus grundraden, formen står kvar och inget ovalt namn finns
+    const krav = 'gapet ska räknas mot grunden under sitt namn';
+    const overskott = kostnadstackning(OVERSKOTT).value;
+    const saknas = kostnadstackning(SAKNAS).value;
+    // Facit räknat för hand: 21 000 − 3 × 1 000 och 5 000 − 3 × 5 000.
+    expect(radMed(overskott, 'Schablon')?.belopp).toBe('21 000,00');
+    expect(radMed(overskott, 'Kostnad tre månader')?.belopp, krav).toBe(`${MINUS}3 000,00`);
+    expect(radMed(overskott, 'Överskott')?.belopp, krav).toBe('+18 000,00');
+    expect(radMed(saknas, 'Schablon')?.belopp).toBe('5 000,00');
+    expect(radMed(saknas, 'Kostnad tre månader')?.belopp, krav).toBe(`${MINUS}15 000,00`);
+    expect(radMed(saknas, 'Saknas')?.belopp, krav).toBe(`${MINUS}10 000,00`);
+    expect(grundradBrister(overskott), krav).toEqual([]);
+    expect(grundradBrister(saknas), krav).toEqual([]);
+    // Negativ kontroll: ett gap med rätt tecken som inte är räknat mot grunden, och grundraden under ett ovalt namn, fälls var för sig.
+    const felGap = overskott.replace(amount(1800000, { signed: true, unit: false }).value, amount(100, { signed: true, unit: false }).value);
+    expect(felGap).not.toBe(overskott);
+    expect(radMed(felGap, 'Överskott')?.belopp).toBe('+1,00');
+    const ovaltNamn = overskott.replace('<td>Kostnad tre månader<br>', '<td>Kostnad tre månader + buffert<br>');
+    expect(ovaltNamn).not.toBe(overskott);
+    expect(radMed(ovaltNamn, 'Kostnad tre månader + buffert')?.belopp).toBe(`${MINUS}3 000,00`);
+    for (const [namn, planterad] of [['fel gap', felGap], ['ovalt namn', ovaltNamn]] as const) {
+      expect(grundradBrister(planterad).length, `${namn} · ${krav}`).toBeGreaterThan(0);
+    }
+  });
+  it('JG3.2: utan bokförd kostnad står grunden och gapet som Okänt, aldrig 0,00 eller ett gap mot noll', () => {
+    // Given ett svar utan bokförd kostnad, där beloppet saknas
+    // When renderaren ritar kostnadstäckningen och kontrollen prövar två planterade fragment
+    // Then grunden och gapet står som Okänt, och fragmenten med 0,00 och med ett gap mot noll fälls
+    const krav = 'okänd grund ska aldrig visas som noll eller räknas mot noll';
+    const okant = kostnadstackning(OKANT).value;
+    expect(radMed(okant, 'Kostnad tre månader')?.belopp, krav).toBe('Okänt');
+    expect(radMed(okant, 'Täckningsgap')?.belopp, krav).toBe('Okänt');
+    expect(grundradBrister(okant), krav).toEqual([]);
+    // Negativ kontroll: grunden som 0,00, och slutraden som ett överskott räknat mot noll, fälls var för sig.
+    const noll = okant.replace(GRUNDRAD_OKANT, GRUNDRAD_NOLL);
+    expect(noll).not.toBe(okant);
+    expect(radMed(noll, 'Kostnad tre månader')?.belopp).toBe('0,00');
+    const motNoll = okant
+      .replace('<strong>Täckningsgap</strong>', '<strong>Överskott</strong>')
+      .replace(FORKLARING.okant, FORKLARING.gap)
+      .replace('<strong><span class="amount amount--nil">Okänt</span></strong>', `<strong>${amount(500000, { signed: true, unit: false }).value}</strong>`);
+    expect(motNoll).not.toBe(okant);
+    expect(tackningsrader(motNoll).at(-1)).toStrictEqual({ namn: 'Överskott', belopp: '+5 000,00', forklaring: FORKLARING.gap });
+    for (const [namn, planterad] of [['0,00', noll], ['mot noll', motNoll]] as const) {
+      expect(grundradBrister(planterad).length, `${namn} · ${krav}`).toBeGreaterThan(0);
+    }
+  });
+  it('JG3.3: styrvyn för ett bolag utan bokförd kostnad visar grunden och gapet som Okänt', async () => {
+    // Given ett bolag utan bokförd kostnad
+    // When styrvyn renderas för ägaren
+    // Then sidan visar grunden och gapet som Okänt och inget av de ovalda namnen
+    const krav = 'styrvyn ska visa okänd grund i ord, aldrig mot noll';
+    // Positiv kontroll: tjänstens svar har ingen kostnad och inget gap.
+    const svar = await iTenant(agare, bolag, (k) => steeringOverview(k, bolag));
+    expect(svar.cost.avg_month_ore).toBe(0);
+    expect(svar.coverage.gap_ore).toBeNull();
+    const sida = await ua.get(`/app/c/${bolag}/steering`);
+    expect(sida.status, `${sida.text.slice(0, 500)} · ${krav}`).toBe(200);
+    expect(grundradBrister(sida.text), krav).toEqual([]);
+    expect(radMed(sida.text, 'Kostnad tre månader')?.belopp, krav).toBe('Okänt');
+    expect(radMed(sida.text, 'Täckningsgap')?.belopp, krav).toBe('Okänt');
+    // Negativ kontroll: sidan med grundradens Okänt bytt mot 0,00 fälls.
+    const planterad = sida.text.replace(GRUNDRAD_OKANT, GRUNDRAD_NOLL);
+    expect(planterad).not.toBe(sida.text);
+    expect(radMed(planterad, 'Kostnad tre månader')?.belopp).toBe('0,00');
+    expect(grundradBrister(planterad).length, krav).toBeGreaterThan(0);
   });
 });
