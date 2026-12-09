@@ -153,6 +153,21 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-09 — Story 2.5, del 1 av 3 (crm): gravstensprovets kedjefixtur skapar bolagsformsvarianten med `distinct_from` (FR-14):**
+  Den sjunde och sista fixturen med en handskapad variant. `nyOrg` i
+  `server/test/crm-name-alias.test.ts` har fått en valfri andra parameter, som
+  skickas som `distinct_from` bara när den är satt (samma form som kadensprovets).
+  «kedjan håller» skapar nu Nordic Vision Retail AB med `nyOrg('Nordic Vision
+  Retail AB', b)`. Ingen `expect`-rad ändrad. Nytt fall HV1.3 läser bolagets rader
+  `crm.organization_distinction_saved` i `crm.audit_log` och kräver exakt
+  `[{ saved: 1 }]`: paret självt följer Nordic Vision Retail med kaskaden i 0092
+  när den slås in i C, så auditraden är beviset.
+  **Körning:** provfilen var röd före fixturen (HV1.3: `[]`, 1 failed av 11) och
+  grön efter (11 av 11), med sammanslagningen B→C och `aliases_kept` 2 oförändrade.
+  `npm run typecheck` gav inga fel. Hela sviten och provvakten är inte körda
+  (Davids körregel); kedjan kör dem efter bygget. Ingen fil under `server/src`,
+  ingen migration, vy eller annan provfil är rörd. Regeln för människan slås på i 2.12.
+
 - **2026-12-07 — Story 2.14 (crm): kadens- och rollprovets fixturer skapar bolagsformsvarianten med `distinct_from` (FR-14, förberedande för 2.5):**
   Exakt tre fixturrader ändrade, plus kadensprovets hjälpare. `nyOrg` i
   `server/test/crm-cadence-merge-search.test.ts` har fått en valfri andra
