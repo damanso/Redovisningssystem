@@ -153,6 +153,29 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-09 — Story 2.16 (redovisningen): en betald AGI-period står inte som förfallen:**
+  **Ändrat:** fallen R1.1 och F1.2 i `server/test/skatt-agi-skuld.test.ts`,
+  `describe` «Kontant AB». Två kontantperioder, 2026-07 och 2026-08. 2026-07 är betald
+  med `book_payroll_tax` och `payment_date` 2026-08-12, genom kön. Bolaget har också
+  en bokförd leverantörsfaktura på 100 000 öre med förfallodag 2026-08-31. Nya
+  hjälpare: `kalla(f, id)`, där `agiKalla(f)` nu är `kalla(f, 'agi')`, och
+  `leverantorsfaktura(bolag, datum, forfallodag, netto)` efter mönstret i
+  steering-liquidity. Leverantören och fakturan skapas direkt, och bara
+  `book_supplier_invoice` går genom kön. Ingen kod: kriteriet bärs av
+  `unpaidPayrollPeriods` och `agiLiability` ur 2.2.
+  **Prov:** R1.1 (as_of 2026-09-20): AGI-skulden och prognosens AGI-källa är
+  2026-08 en gång, hink 0 är fakturan plus 2026-08, och leverantörskällan är
+  fakturan. F1.2 (as_of 2026-09-10, efter 2026-07:s förfallodag 2026-08-17 och före
+  2026-08:s 2026-09-12): AGI-skulden är 2026-08 en gång, hink 0 är bara fakturan,
+  och den betalda perioden står inte som förfallen.
+  **Körning:** 1b — skatt-agi-skuld grön, 3 av 3, och `npm run typecheck` utan fel.
+  2b — skatt-agi-skuld grön, 4 av 4, och `npm run typecheck` utan fel. Ingen röd
+  fas, eftersom fallen är regressionsbevis på koden ur 2.2. steering-liquidity är
+  inte kört: byggets grind släpper bara typkontrollen och skatt-agi-skuld. Hela
+  sviten och provvakten är inte körda; kedjan kör dem efter bygget.
+  **Driftnot:** ingen kod ändras, och antalet actions är oförändrat. Ingen migration,
+  åtgärd, rutt eller vyändring.
+
 - **2026-12-09 — Story 2.5, del 1 av 3 (crm): gravstensprovets kedjefixtur skapar bolagsformsvarianten med `distinct_from` (FR-14):**
   Den sjunde och sista fixturen med en handskapad variant. `nyOrg` i
   `server/test/crm-name-alias.test.ts` har fått en valfri andra parameter, som

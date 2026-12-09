@@ -75,11 +75,35 @@ async function skuld(bolag: string, asOf: string): Promise<Skuld> {
   return res.body.result.liability as Skuld;
 }
 
+/** Prognosens källa `id`, som måste finnas. */
+function kalla(f: Forecast, id: string): { id: string; amount_ore: number | null } {
+  const funnen = f.sources.find((s) => s.id === id);
+  expect(funnen, `källan ${id} saknas: ${JSON.stringify(f.sources.map((s) => s.id))}`).toBeDefined();
+  return funnen!;
+}
+
 /** Prognosens AGI-källa, som måste finnas. */
 function agiKalla(f: Forecast): { id: string; amount_ore: number | null } {
-  const kalla = f.sources.find((s) => s.id === 'agi');
-  expect(kalla, `källan agi saknas: ${JSON.stringify(f.sources.map((s) => s.id))}`).toBeDefined();
-  return kalla!;
+  return kalla(f, 'agi');
+}
+
+/**
+ * En bokförd leverantörsfaktura (mönstret i steering-liquidity.test.ts):
+ * leverantören och fakturan skapas direkt, bara bokföringen går genom kön.
+ * Svarar med fakturans totalbelopp i ören.
+ */
+async function leverantorsfaktura(bolag: Lonebolag, datum: string, forfallodag: string, netto: number): Promise<number> {
+  const lev = await api.post(`${co(bolag.companyId)}/actions/create_supplier`).set(auth()).send({ name: 'Leverantören AB' });
+  expect(lev.status, JSON.stringify(lev.body)).toBe(200);
+  const faktura = await api.post(`${co(bolag.companyId)}/actions/create_supplier_invoice`).set(auth()).send({
+    supplier_id: lev.body.result.id, invoice_date: datum, due_date: forfallodag, net_ore: netto, vat_rate: 25, expense_account: 6110,
+  });
+  expect(faktura.status, JSON.stringify(faktura.body)).toBe(200);
+  const res = await godkann(bolag.companyId, await koa(bolag.companyId, 'book_supplier_invoice', {
+    supplier_invoice_id: faktura.body.result.id, fiscal_year_id: bolag.fiscalYearId,
+  }));
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return Number(faktura.body.result.total_ore);
 }
 
 beforeAll(async () => {
@@ -138,5 +162,56 @@ describe('Bruttolön AB', () => {
     expect(skulden.employee_tax_ore, krav).toBe(skatt['2026-09']);
     expect(skulden.employer_contribution_ore, krav).toBe(avgift['2026-09']);
     expect(agiKalla(f).amount_ore, krav).toBe(skulden.agi_total_ore);
+  });
+});
+
+// Kontantperioderna (före 2026-09) står inte på 2710/2731, så en obetald period
+// räknas bara som lönebesked — en gång. En period med en betalningsrad senast
+// as_of är betald och får inte stå som förfallen. Fakturan är en annan förfallen
+// skuld som ska stå kvar orörd i hink 0.
+describe('Kontant AB', () => {
+  const lev = 100_000;
+  let b: Lonebolag;
+  let betalning: Awaited<ReturnType<typeof godkann>>;
+  beforeAll(async () => {
+    b = await nyttLonebolag('Kontant AB', ['2026-07', '2026-08']);
+    betalning = await godkann(b.companyId, await koa(b.companyId, 'book_payroll_tax', { period: '2026-07', payment_date: '2026-08-12' }));
+    expect(betalning.status, JSON.stringify(betalning.body)).toBe(200);
+    expect(await leverantorsfaktura(b, '2026-08-01', '2026-08-31', 80_000)).toBe(lev);
+  });
+
+  it('R1.1 kontantperioden en gång, den betalda inte förfallen och fakturan orörd', async () => {
+    // Given Kontant AB med lönebesked 2026-07 och 2026-08, book_payroll_tax för 2026-07 med payment_date 2026-08-12 och en bokförd leverantörsfaktura på lev öre med förfallodag 2026-08-31
+    // When tax_overview och liquidity_forecast läses med as_of 2026-09-20
+    // Then AGI-skulden är 2026-08 en gång i båda, hink 0 är fakturan plus 2026-08, och leverantörskällan är fakturan
+    const krav = 'kontantperioden en gång, den betalda inte förfallen och fakturan orörd';
+    const { agi } = b;
+    const skulden = await skuld(b.companyId, '2026-09-20');
+    const f = await prognos(b.companyId, '2026-09-20');
+    expect(agi['2026-08'], krav).toBeGreaterThan(0);
+    expect(skulden.agi_total_ore, krav).toBe(agi['2026-08']);
+    expect(agiKalla(f).amount_ore, krav).toBe(agi['2026-08']);
+    expect(forfallet(f), krav).toBe(lev + agi['2026-08']!);
+    expect(kalla(f, 'leverantorsfakturor').amount_ore, krav).toBe(lev);
+  });
+
+  it('F1.2 den betalda perioden är inte förfallen och fakturan orörd', async () => {
+    // Given samma bolag, där den 10 september bara den betalda perioden 2026-07 har passerat sin förfallodag
+    // When tax_overview och liquidity_forecast läses med as_of 2026-09-10
+    // Then AGI-skulden är 2026-08 en gång i båda, och hink 0 är bara fakturan: den betalda perioden räknas inte som förfallen
+    const krav = 'den betalda perioden är inte förfallen och fakturan orörd';
+    const AS_OF = '2026-09-10';
+    // Förutsättningen: 2026-07 har passerat sin förfallodag, 2026-08 inte, och betalningen ligger före as_of.
+    expect(agiDueDateForPeriod('2026-07') < AS_OF, agiDueDateForPeriod('2026-07')).toBe(true);
+    expect(AS_OF < agiDueDateForPeriod('2026-08'), agiDueDateForPeriod('2026-08')).toBe(true);
+    expect(betalning.body.result.payment_date <= AS_OF, JSON.stringify(betalning.body.result)).toBe(true);
+    const { agi } = b;
+    const s10 = await skuld(b.companyId, AS_OF);
+    const f10 = await prognos(b.companyId, AS_OF);
+    expect(agi['2026-08'], krav).toBeGreaterThan(0);
+    expect(s10.agi_total_ore, krav).toBe(agi['2026-08']);
+    expect(agiKalla(f10).amount_ore, krav).toBe(agi['2026-08']);
+    expect(forfallet(f10), krav).toBe(lev);
+    expect(kalla(f10, 'leverantorsfakturor').amount_ore, krav).toBe(lev);
   });
 });
