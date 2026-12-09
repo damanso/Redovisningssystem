@@ -55,8 +55,8 @@ const mailFran = (orgNamn: string, ref: string): Record<string, unknown> => ({
   source_ref: ref,
 });
 
-async function nyOrg(namn: string): Promise<string> {
-  const r = await act('upsert_crm_organization', { name: namn });
+async function nyOrg(namn: string, distinctFrom?: string): Promise<string> {
+  const r = await act('upsert_crm_organization', { name: namn, ...(distinctFrom ? { distinct_from: distinctFrom } : {}) });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body.result.id as string;
 }
@@ -129,7 +129,7 @@ describe('gravstenen: en hopslagen organisation återuppstår inte vid nästa sy
     const a = (await act('list_crm_organizations', {})).body.result
       .find((o: { name: string }) => o.name === 'NVR-piloten');
     const b = await nyOrg('Nordic Vision Retail');
-    const c = await nyOrg('Nordic Vision Retail AB');
+    const c = await nyOrg('Nordic Vision Retail AB', b);
 
     await slaIhop(b, a.id);
     const andra = await slaIhop(c, b);
@@ -139,6 +139,20 @@ describe('gravstenen: en hopslagen organisation återuppstår inte vid nästa sy
     expect(r.organizations_created, 'utan arvet hade NVR-piloten återuppstått').toBe(0);
     expect(r.redirected_organizations).toEqual(['NVR-piloten → Nordic Vision Retail AB']);
     expect(await orgNamn()).not.toContain('NVR-piloten');
+  });
+
+  it('HV1.3 kedjans handskapade variant sparar sitt par genom distinct_from', async () => {
+    // Given testet «kedjan håller», där fixturen skapar Nordic Vision Retail AB efter Nordic Vision Retail, och inget test före det skickar distinct_from
+    // When fixturen skickar distinct_from med Nordic Vision Retails id och testet går igenom med oförändrade assertioner
+    // Then bär bolagets auditlogg exakt en rad crm.organization_distinction_saved, med saved 1
+    // Paret självt följde Nordic Vision Retail med kaskaden när den slogs in i C,
+    // så beslutet läses ur auditraden, som bara bär antalet.
+    const beslut = await withAdmin(async (a) => (await a.query<{ details: Record<string, unknown> }>(
+      `SELECT details FROM crm.audit_log
+       WHERE company_id = $1 AND action = 'crm.organization_distinction_saved'`,
+      [companyId])).rows.map((rad) => rad.details));
+    // krav: fixturen skapade varianten utan distinct_from
+    expect(beslut, 'fixturen skapade varianten utan distinct_from').toEqual([{ saved: 1 }]);
   });
 });
 
