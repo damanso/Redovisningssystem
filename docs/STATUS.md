@@ -153,6 +153,27 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-09 — Story 6.7 (crm): de ovalda grunderna får ingen tabell och inga åtgärder (FR-41):**
+  Davids besked 2026-10-16 är kostnaden, så grenarna kostnad plus buffert och
+  ARR-mål byggs inte, och frånvaron är nu ett prov. Ingen produktionskod,
+  migration, åtgärd, rutt eller vy ändras; registret, `executeAction`,
+  migrationerna och `docs/MCP_ACTIONS.md` är orörda. Nya fall i
+  `server/test/steering-liquidity.test.ts`, gruppen `6.7 JG2`, med den enda nya
+  importen `loadMigrations`: JG2.1 (tabellen `steering_coverage_basis` saknas
+  enligt `to_regclass`, med `companies` som positiv kontroll; ingen fil i
+  migrationskedjan nämner tabellen, `cost_plus_buffer` eller `arr_target`
+  enligt den rena kontrollen `migrationsBrister`, och en planterad migration
+  fälls) och JG2.2 (bolagets ägare får 404 `not_found` på
+  `set_steering_coverage_basis` och `get_steering_coverage_basis` medan
+  `liquidity_by_month` på samma rutt ger 200; inget av namnen står i registret
+  eller åtgärdsdokumentet enligt `atgardsBrister`, och en planterad registerpost
+  fälls). Kört: `npm run typecheck` exit 0; provfilen röd före kontrollerna
+  (JG2.1 med stubbad `migrationsBrister`, 1 av 98 rött; JG2.2 med stubbad
+  `atgardsBrister`, 1 av 99 rött, båda på planteringen) och grön med dem och
+  posten (99 av 99). Inte kört: hela sviten, befintliga prov och provvakten,
+  enligt Davids körregel; kedjan kör dem efter bygget. I drift ändras
+  ingenting, så kedjan har inget att kontrollera där.
+
 - **2026-12-09 — Story 2.16 (redovisningen): en betald AGI-period står inte som förfallen:**
   **Ändrat:** fallen R1.1 och F1.2 i `server/test/skatt-agi-skuld.test.ts`,
   `describe` «Kontant AB». Två kontantperioder, 2026-07 och 2026-08. 2026-07 är betald
