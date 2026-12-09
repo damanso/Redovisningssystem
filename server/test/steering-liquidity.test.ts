@@ -6,6 +6,7 @@
 // 6.3: styrvyn visar likviditeten per kalendermånad ur samma funktion som läsåtgärden, med okänt och det obelagda i ord.
 // 7.5: pipen bär sitt eget läge ur affärsläsningen, räknas aldrig in i schablonen eller gapet, och står på egen rad i styrvyn — okänd aldrig som 0 kr.
 // 6.4: grunden är tre månaders kostnad enligt Davids besked, per bolag, okänd utan kostnad.
+// 6.7: de ovalda grunderna får ingen tabell i migrationskedjan och inga åtgärder i registret eller åtgärdsdokumentet.
 import supertest from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -28,6 +29,7 @@ import { setTenantContext } from '../src/db/tx.js';
 import type { Liquidity, LiquidityByMonth } from '../src/services/reports.js';
 import { readFile } from 'node:fs/promises';
 import { ACTIONS } from '../src/actions/registry.js';
+import { loadMigrations } from '../src/db/migrate.js';
 
 const SOURCES = [{ id: 'kundfakturor', side: 'in' }, { id: 'leverantorsfakturor', side: 'out' }] as const;
 const base = (): LiquidityRollInput => ({
@@ -2387,5 +2389,84 @@ describe('jämförelsegrunden enligt Davids besked (6.4 JG1)', () => {
     // Negativ kontroll: loggen med posten bortklippt har ingen post om 6.4.
     const posterUtan64 = om64(posterna(loggen.replace(poster64[0]!, '')));
     expect(posterUtan64, krav).toHaveLength(0);
+  });
+});
+
+/** Tabellen och de två grunder som Davids besked kostnaden valde bort (FR-41). */
+const OVALDA_GRUNDER = ['steering_coverage_basis', 'cost_plus_buffer', 'arr_target'];
+/**
+ * Migrationskedjans brister, rent: en per fil vars SQL nämner tabellen för en
+ * ovald grund eller någon av dess två grunder.
+ */
+function migrationsBrister(filer: readonly { filename: string; sql: string }[]): string[] {
+  const brister: string[] = [];
+  for (const fil of filer) {
+    // Postgres viker okvoterade namn till gemener, så jämförelsen görs i gemener.
+    const traffar = OVALDA_GRUNDER.filter((s) => fil.sql.toLowerCase().includes(s));
+    if (traffar.length > 0) brister.push(`${fil.filename} nämner ${traffar.join(', ')}`);
+  }
+  return brister;
+}
+/** De två åtgärder som Davids besked kostnaden valde bort (FR-41). */
+const OVALDA_ATGARDER = ['set_steering_coverage_basis', 'get_steering_coverage_basis'];
+/**
+ * Registrets och dokumentets brister, rent: en per ovald åtgärd som står i
+ * namnlistan och en per ovald åtgärd som står i åtgärdsdokumentet.
+ */
+function atgardsBrister(namn: readonly string[], dokument: string): string[] {
+  const brister: string[] = [];
+  for (const atgard of OVALDA_ATGARDER) {
+    if (namn.includes(atgard)) brister.push(`${atgard} står i registret`);
+    if (dokument.includes(atgard)) brister.push(`${atgard} står i åtgärdsdokumentet`);
+  }
+  return brister;
+}
+
+describe('de ovalda grunderna byggs inte (6.7 JG2)', () => {
+  let agare: TestUser;
+  let bolag: string;
+  beforeAll(async () => {
+    agare = await registerUser('ovald67');
+    bolag = await createCompany(agare.token, 'Ovald AB');
+    await createFiscalYear(bolag, auth(agare), { label: '2026', start_date: '2026-01-01', end_date: '2026-12-31' });
+  });
+  it('JG2.1: beskedet kostnaden ger ingen tabell för en ovald grund', async () => {
+    // Given Davids besked kostnaden, inte kostnad plus buffert eller ett ARR-mål
+    // When testdatabasen är byggd ur migrationskedjan och kontrollen läser kedjans filer genom loadMigrations
+    // Then tabellen saknas, ingen migration nämner den eller dess två grunder, och en planterad migration fälls
+    const krav = 'beskedet kostnaden ger ingen tabell för en ovald grund';
+    const regclass = await pool.query<{ t: string | null; kontroll: string | null }>(
+      "SELECT to_regclass('public.steering_coverage_basis')::text AS t, to_regclass('public.companies')::text AS kontroll",
+    );
+    // Positiv kontroll: samma uppslag hittar en tabell som finns, så null betyder att tabellen saknas.
+    expect(regclass.rows[0]?.kontroll).toBe('companies');
+    expect(regclass.rows[0]?.t, krav).toBeNull();
+    const migrationer = await loadMigrations();
+    expect(migrationer.length).toBeGreaterThan(0);
+    expect(migrationsBrister(migrationer), krav).toEqual([]);
+    // Negativ kontroll: kedjan med en planterad migration fälls.
+    const planterad = [...migrationer, { filename: '9999_plantering.sql', sql: 'CREATE TABLE steering_coverage_basis ()' }];
+    expect(migrationsBrister(planterad).length, krav).toBeGreaterThan(0);
+  });
+  it('JG2.2: beskedet kostnaden ger inga åtgärder för en ovald grund', async () => {
+    // Given Davids besked kostnaden, så att ingen av de två åtgärderna byggs
+    // When bolagets ägare anropar dem och en befintlig läsåtgärd på samma rutt, och kontrollen läser registret och åtgärdsdokumentet
+    // Then båda anropen ger 404 medan läsåtgärden ger 200, inget av namnen står i registret eller dokumentet, och en planterad registerpost fälls
+    const krav = 'beskedet kostnaden ger inga åtgärder för en ovald grund';
+    const satt = await api.post(`${co(bolag)}/actions/set_steering_coverage_basis`).set(auth(agare)).send({ amount_ore: 100000 });
+    const hamta = await api.post(`${co(bolag)}/actions/get_steering_coverage_basis`).set(auth(agare)).send({});
+    const kontroll = await api.post(`${co(bolag)}/actions/liquidity_by_month`).set(auth(agare)).send({ as_of: '2026-11-20' });
+    // executeAction kastar NotFoundError när getAction inte hittar namnet, före schemat och människospärren.
+    expect(satt.status, `${JSON.stringify(satt.body)} · ${krav}`).toBe(404);
+    expect(satt.body).toStrictEqual({ error: 'not_found' });
+    expect(hamta.status, `${JSON.stringify(hamta.body)} · ${krav}`).toBe(404);
+    expect(hamta.body).toStrictEqual({ error: 'not_found' });
+    // Kontrollen på samma rutt: en befintlig läsåtgärd ger 200, så 404 kommer från registret och inte från vägen.
+    expect(kontroll.status, JSON.stringify(kontroll.body)).toBe(200);
+    const namn = ACTIONS.map((a) => a.name);
+    const dokument = await readFile(new URL('../../docs/MCP_ACTIONS.md', import.meta.url), 'utf8');
+    expect(atgardsBrister(namn, dokument), krav).toEqual([]);
+    // Negativ kontroll: registret med en planterad post fälls.
+    expect(atgardsBrister([...namn, 'set_steering_coverage_basis'], dokument).length, krav).toBeGreaterThan(0);
   });
 });
