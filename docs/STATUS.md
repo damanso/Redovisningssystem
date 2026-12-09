@@ -153,6 +153,30 @@ eller **den serverrenderade webbvyn** (`/app`, JS-fri HTML). Känsliga åtgärde
 
 ## Sessionslogg (nyaste överst — FYLL PÅ HÄR)
 
+- **2026-12-09 — Story 6.8 (crm): grundraden står kvar som kostnad, och okänt räknas aldrig mot noll (FR-41):**
+  Davids besked 2026-10-16 är kostnaden, så grundraden i kostnadstäckningen
+  heter fortsatt *Kostnad tre månader* med beloppet −3 × snittkostnaden, och
+  gapet räknas mot den. Ingen produktionskod ändras: `kostnadstackning`,
+  `steeringOverview`, `coverageGapOre` och styrvyns rutt är orörda. Nya fall i
+  `server/test/steering-liquidity.test.ts`, gruppen `6.8 JG3`, med de rena
+  hjälparna `beloppOre` (ett belopp i husets form i ören, annars null) och
+  `grundradBrister`: JG3.1 (överskottet och underskottet har grundraden med
+  minustecken, och slutraden är Schablon plus grundraden; en kopia där
+  slutradens belopp är bytt mot +1,00 och en där grundraden heter *Kostnad tre
+  månader + buffert* fälls), JG3.2 (utan bokförd kostnad står grunden och gapet
+  som *Okänt*; en kopia med 0,00 på grundraden och en med slutraden som ett
+  överskott räknat mot noll fälls) och JG3.3 (styrvyns sida för ett bolag utan
+  räkenskapsår och verifikat svarar 200 med grunden och gapet som *Okänt* och
+  inget ovalt namn; tjänstens snittkostnad är 0 och gapet null, och sidan med
+  0,00 på grundraden fälls). Kört: `npm run typecheck` exit 0; provfilen röd
+  före kontrollerna (JG3.1 och JG3.2 med stubbad `grundradBrister`, 2 av 101
+  rött på planteringarna; JG3.3 mot den planterade sidan, 1 av 102 rött på
+  grundradens 0,00) och grön med dem och posten (101 av 101 efter uppgift 1,
+  102 av 102 efter uppgift 2). Inte kört:
+  hela sviten, befintliga prov och provvakten, enligt Davids körregel; kedjan
+  kör dem efter bygget. I drift ändras ingenting, så kedjan har inget att
+  kontrollera där.
+
 - **2026-12-09 — Story 6.7 (crm): de ovalda grunderna får ingen tabell och inga åtgärder (FR-41):**
   Davids besked 2026-10-16 är kostnaden, så grenarna kostnad plus buffert och
   ARR-mål byggs inte, och frånvaron är nu ett prov. Ingen produktionskod,
